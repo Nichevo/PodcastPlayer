@@ -63,6 +63,8 @@ private enum class StatsRange(val label: String) { WEEK("7 days"), MONTH("30 day
 @Composable
 fun StatsScreen(
     stats: ListeningStats?,
+    error: String? = null,
+    onRetry: () -> Unit = {},
     onBack: () -> Unit,
     onOpenEpisode: (Long) -> Unit,
     onOpenRecap: (Int) -> Unit,
@@ -78,8 +80,25 @@ fun StatsScreen(
                 IconButton(onClick = { export.launch("podcastplayer-stats.zip") }) { Icon(Icons.Filled.FileDownload, "Export as CSV") }
             },
         )
+        if (error != null) {
+            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                Text("Couldn't work out the stats", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error)
+                Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedButton(onClick = onRetry, modifier = Modifier.padding(top = 6.dp)) { Text("Try again") }
+            }
+        }
         if (stats == null) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            if (error == null) {
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator()
+                    Text(
+                        "Going through your listening history…",
+                        Modifier.padding(top = 12.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             return
         }
         val report = remember(stats, range) {
