@@ -63,6 +63,12 @@ fun SettingsScreen(
     onStopTranscription: () -> Unit = {},
     onTranscriptionChanged: () -> Unit = {},
     onOpenClips: () -> Unit = {},
+    onOpenStats: () -> Unit = {},
+    onExportSettings: ((app.podcastplayer.data.ExportSettings) -> app.podcastplayer.data.ExportSettings) -> Unit = {},
+    onPickExportFolder: (Uri) -> Unit = {},
+    onConnectDropbox: (String) -> Unit = {},
+    onFinishDropbox: (String) -> Unit = {},
+    onExportNow: (Boolean) -> Unit = {},
 ) {
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-opml")) { uri -> uri?.let(onExportOpml) }
     val d = settings.download
@@ -228,12 +234,25 @@ fun SettingsScreen(
             )
 
             Section("Your data")
-            OutlinedButton(onClick = { export.launch("podcastplayer-subscriptions.opml") }) { Text("Export subscriptions (OPML)") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onOpenStats) { Text("Listening stats") }
+                OutlinedButton(onClick = { export.launch("podcastplayer-subscriptions.opml") }) { Text("Export OPML") }
+            }
             Text(
-                "$eventCount listening events recorded for future statistics.",
+                "$eventCount listening events recorded.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 8.dp),
+            )
+
+            Section("Nightly export")
+            ExportSection(
+                s = settings.export,
+                onChange = onExportSettings,
+                onPickFolder = onPickExportFolder,
+                onConnectDropbox = onConnectDropbox,
+                onFinishDropbox = onFinishDropbox,
+                onExportNow = onExportNow,
             )
             Spacer(Modifier.height(16.dp))
             Text("PodcastPlayer ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

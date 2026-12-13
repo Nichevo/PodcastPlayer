@@ -36,7 +36,38 @@ data class AppSettings(
     val transcribeOnlyWhileCharging: Boolean = true,
     /** Mark ad breaks found in transcripts and chapters. */
     val detectAds: Boolean = true,
+    val export: ExportSettings = ExportSettings(),
 )
+
+object ExportTargetKind {
+    const val OFF = "off"
+    const val FOLDER = "folder"
+    const val DROPBOX = "dropbox"
+}
+
+/** The nightly export of pages, stats and data to a folder or Dropbox. */
+data class ExportSettings(
+    val target: String = ExportTargetKind.OFF,
+    /** A folder picked with the system picker (content:// tree URI). */
+    val folderUri: String = "",
+    val folderName: String = "",
+    /** From the user's own Dropbox app (App folder access). */
+    val dropboxAppKey: String = "",
+    val dropboxRefreshToken: String = "",
+    /** PKCE verifier between opening the Dropbox page and pasting the code. */
+    val dropboxVerifier: String = "",
+    val wifiOnly: Boolean = true,
+    val includeTranscripts: Boolean = true,
+    val lastExportAt: Long = 0,
+    val lastExportMessage: String = "",
+) {
+    val dropboxConnected: Boolean get() = dropboxAppKey.isNotBlank() && dropboxRefreshToken.isNotBlank()
+    val ready: Boolean get() = when (target) {
+        ExportTargetKind.FOLDER -> folderUri.isNotBlank()
+        ExportTargetKind.DROPBOX -> dropboxConnected
+        else -> false
+    }
+}
 
 class SettingsStore(private val context: Context) {
     private object K {
@@ -60,6 +91,16 @@ class SettingsStore(private val context: Context) {
         val whisperModel = stringPreferencesKey("whisper_model")
         val transcribeCharging = booleanPreferencesKey("transcribe_only_charging")
         val detectAds = booleanPreferencesKey("detect_ads")
+        val exportTarget = stringPreferencesKey("export_target")
+        val exportFolderUri = stringPreferencesKey("export_folder_uri")
+        val exportFolderName = stringPreferencesKey("export_folder_name")
+        val dropboxAppKey = stringPreferencesKey("dropbox_app_key")
+        val dropboxRefresh = stringPreferencesKey("dropbox_refresh_token")
+        val dropboxVerifier = stringPreferencesKey("dropbox_verifier")
+        val exportWifiOnly = booleanPreferencesKey("export_wifi_only")
+        val exportTranscripts = booleanPreferencesKey("export_transcripts")
+        val lastExportAt = longPreferencesKey("last_export_at")
+        val lastExportMessage = stringPreferencesKey("last_export_message")
     }
 
     val flow: Flow<AppSettings> = context.dataStore.data.map { it.toSettings() }
@@ -91,6 +132,18 @@ class SettingsStore(private val context: Context) {
             whisperModel = this[K.whisperModel] ?: "base.en",
             transcribeOnlyWhileCharging = this[K.transcribeCharging] ?: true,
             detectAds = this[K.detectAds] ?: true,
+            export = ExportSettings(
+                target = this[K.exportTarget] ?: ExportTargetKind.OFF,
+                folderUri = this[K.exportFolderUri] ?: "",
+                folderName = this[K.exportFolderName] ?: "",
+                dropboxAppKey = this[K.dropboxAppKey] ?: "",
+                dropboxRefreshToken = this[K.dropboxRefresh] ?: "",
+                dropboxVerifier = this[K.dropboxVerifier] ?: "",
+                wifiOnly = this[K.exportWifiOnly] ?: true,
+                includeTranscripts = this[K.exportTranscripts] ?: true,
+                lastExportAt = this[K.lastExportAt] ?: 0,
+                lastExportMessage = this[K.lastExportMessage] ?: "",
+            ),
         )
     }
 
@@ -117,6 +170,16 @@ class SettingsStore(private val context: Context) {
             p[K.whisperModel] = s.whisperModel
             p[K.transcribeCharging] = s.transcribeOnlyWhileCharging
             p[K.detectAds] = s.detectAds
+            p[K.exportTarget] = s.export.target
+            p[K.exportFolderUri] = s.export.folderUri
+            p[K.exportFolderName] = s.export.folderName
+            p[K.dropboxAppKey] = s.export.dropboxAppKey.trim()
+            p[K.dropboxRefresh] = s.export.dropboxRefreshToken
+            p[K.dropboxVerifier] = s.export.dropboxVerifier
+            p[K.exportWifiOnly] = s.export.wifiOnly
+            p[K.exportTranscripts] = s.export.includeTranscripts
+            p[K.lastExportAt] = s.export.lastExportAt
+            p[K.lastExportMessage] = s.export.lastExportMessage
         }
     }
 }

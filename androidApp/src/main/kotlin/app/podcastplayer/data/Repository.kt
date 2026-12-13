@@ -54,6 +54,9 @@ class Repository(
     /** Transcripts, transcript search and detected ads. */
     val transcripts: TranscriptStore by lazy { TranscriptStore(db, this) }
 
+    /** Listening statistics. */
+    val stats: StatsStore by lazy { StatsStore(db) }
+
     /** Saved clips and their audio. */
     val clips: ClipStore by lazy { ClipStore(context, db, this, transcripts) }
     private val playlistLock = Mutex()
@@ -137,6 +140,18 @@ class Repository(
 
     suspend fun unsubscribe(podcastId: Long) = withContext(Dispatchers.IO) {
         val eps = db.episodes().forPodcast(podcastId)
+        // Keep the names of episodes with listening history, so stats and the export can still show them.
+        db.podcasts().get(podcastId)?.let { p ->
+            val withHistory = db.stats().episodeIdsWithEvents().toSet()
+            db.stats().archive(
+                eps.filter { it.id in withHistory || it.favourite }.map {
+                    EpisodeArchiveEntity(
+                        episodeId = it.id, podcastTitle = p.title, feedUrl = p.feedUrl, title = it.title, guid = it.guid,
+                        durationSec = it.durationSec, publishedAt = it.publishedAt, played = it.played, favourite = it.favourite,
+                    )
+                }
+            )
+        }
         eps.mapNotNull { it.downloadPath }.forEach { File(it).delete() }
         removeFromUpNext(eps.map { it.id }, logRemoval = false)
         eps.map { it.id }.chunked(500).forEach { db.playlists().removeEpisodesEverywhere(it) }
@@ -493,6 +508,10 @@ class Repository(
         db.episodes().setFavourite(id, fav)
         log(id, if (fav) PlaybackEventType.FAVOURITED else PlaybackEventType.UNFAVOURITED)
     }
+
+    /** Chapters already stored with the episode; never fetches. */
+    fun storedChapters(e: EpisodeEntity): List<Chapter> =
+        e.chaptersJson?.let { runCatching { json.decodeFromString(ListSerializer(Chapter.serializer()), it) }.getOrNull() }.orEmpty()
 
     suspend fun chapters(e: EpisodeEntity): List<Chapter> = withContext(Dispatchers.IO) {
         e.chaptersJson?.let { runCatching { json.decodeFromString(ListSerializer(Chapter.serializer()), it) }.getOrNull() }

@@ -361,10 +361,14 @@ class PlaybackService : MediaLibraryService() {
                 publishExtras()
             }
             if (newId != null && reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+                val continuing = newId != previous && exo.playWhenReady
                 scope.launch {
                     startEpisode(newId)
                     // Ads load after the episode's settings, so the right skip mode applies.
                     currentIdFlow.value = newId
+                    // Moving straight on to another episode doesn't toggle play/pause, so mark
+                    // where listening to this one starts (after any resume position or intro trim).
+                    if (continuing && exo.playWhenReady && currentEpisodeId == newId) log(PlaybackEventType.PLAY, newId)
                 }
             } else if (newId == null) {
                 currentIdFlow.value = null
