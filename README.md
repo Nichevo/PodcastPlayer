@@ -44,5 +44,7 @@ Requires JDK 17+ and the Android SDK.
 ./gradlew :androidApp:assembleDebug        # debug APK
 ```
 
-Every push builds a debug APK in GitHub Actions (see the **Build** workflow's artifacts),
-which can be installed with `adb install`.
+Every push builds APKs in GitHub Actions (see the **Build** workflow's artifacts), which can
+be installed with `adb install` or by opening the file on the phone. Once a release key is set
+up as repository secrets, `podcastplayer-release-apk` is signed with it and each build installs
+over the previous one. See [docs/SIGNING.md](docs/SIGNING.md).
