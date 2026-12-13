@@ -84,6 +84,13 @@ fun PodcastSettingsDialog(
                     NumberField("Outro", p.trimOutroSec, Modifier.weight(1f)) { p = p.copy(trimOutroSec = it?.takeIf { s -> s > 0 }) }
                 }
 
+                SwitchRow("Skip ads automatically", p.autoSkipAds) { p = p.copy(autoSkipAds = it) }
+                Text(
+                    "Skips ads found in this podcast's episodes, with an undo. Needs on-device transcription; otherwise ads are only marked.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
                 if (p.autoAddToUpNext) {
                     NumberField("Remove auto-added episodes not started after … days", p.expireAfterDays, Modifier.fillMaxWidth()) {
                         p = p.copy(expireAfterDays = it?.takeIf { d -> d > 0 })

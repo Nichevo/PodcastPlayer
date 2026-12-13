@@ -11,8 +11,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     entities = [
         PodcastEntity::class, EpisodeEntity::class, QueueEntry::class, PlaybackEventEntity::class,
         PlaylistEntity::class, PlaylistEntry::class, RuleEntity::class,
+        TranscriptEntity::class, TranscriptSegmentEntity::class, AdSegmentEntity::class, ClipEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -22,12 +23,30 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun events(): PlaybackEventDao
     abstract fun playlists(): PlaylistDao
     abstract fun rules(): RuleDao
+    abstract fun transcripts(): TranscriptDao
+    abstract fun ads(): AdDao
+    abstract fun clips(): ClipDao
 
     companion object {
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "podcastplayer.db")
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addCallback(object : Callback() {
+                    override fun onOpen(db: SupportSQLiteDatabase) = createSearchTable(db)
+                })
                 .build()
+
+        /**
+         * Full-text index over transcript lines (docid = transcript_segments.id). Room doesn't
+         * manage it, so it is created here on every open and kept in step by TranscriptStore.
+         */
+        fun createSearchTable(db: SupportSQLiteDatabase) {
+            try {
+                db.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS transcript_fts USING fts4(text, tokenize=unicode61)")
+            } catch (e: Exception) {
+                db.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS transcript_fts USING fts4(text)")
+            }
+        }
 
         /** Phase 2: playlists, auto-add rules, expiry and per-podcast trim. */
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -50,6 +69,38 @@ abstract class AppDatabase : RoomDatabase() {
                     "CREATE TABLE IF NOT EXISTS rules (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, name TEXT NOT NULL, " +
                         "enabled INTEGER NOT NULL, position INTEGER NOT NULL, conditionsJson TEXT NOT NULL, actionJson TEXT NOT NULL)"
                 )
+            }
+        }
+
+        /** Phase 3: transcripts, transcript search, detected ads, clips and per-podcast ad skipping. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE podcasts ADD COLUMN autoSkipAds INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS transcripts (episodeId INTEGER NOT NULL, status INTEGER NOT NULL, source TEXT, " +
+                        "detail TEXT, timed INTEGER NOT NULL, progress REAL NOT NULL, error TEXT, segmentCount INTEGER NOT NULL, " +
+                        "updatedAt INTEGER NOT NULL, PRIMARY KEY(episodeId))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS transcript_segments (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "episodeId INTEGER NOT NULL, position INTEGER NOT NULL, startMs INTEGER NOT NULL, endMs INTEGER NOT NULL, " +
+                        "text TEXT NOT NULL, speaker TEXT)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_transcript_segments_episodeId ON transcript_segments (episodeId)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS ad_segments (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, episodeId INTEGER NOT NULL, " +
+                        "startMs INTEGER NOT NULL, endMs INTEGER NOT NULL, source TEXT NOT NULL, confidence REAL NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_ad_segments_episodeId ON ad_segments (episodeId)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS clips (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, episodeId INTEGER NOT NULL, " +
+                        "startMs INTEGER NOT NULL, endMs INTEGER NOT NULL, text TEXT NOT NULL, note TEXT, audioPath TEXT, " +
+                        "createdAt INTEGER NOT NULL, podcastTitle TEXT NOT NULL, episodeTitle TEXT NOT NULL, episodeGuid TEXT NOT NULL, " +
+                        "feedUrl TEXT NOT NULL, episodeLink TEXT, artworkUrl TEXT)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_clips_episodeId ON clips (episodeId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_clips_createdAt ON clips (createdAt)")
+                createSearchTable(db)
             }
         }
     }

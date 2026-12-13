@@ -8,6 +8,7 @@ import app.podcastplayer.core.download.DownloadRules
 import app.podcastplayer.core.download.StoragePlanner
 import app.podcastplayer.core.download.StoredEpisode
 import app.podcastplayer.data.DownloadState
+import app.podcastplayer.transcribe.Transcription
 import java.io.File
 
 /**
@@ -22,6 +23,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         repo.refreshAll()
         repo.expireOld()
         applyStoragePlan(app)
+        runCatching { Transcription.schedule(app) }
         return Result.success()
     }
 

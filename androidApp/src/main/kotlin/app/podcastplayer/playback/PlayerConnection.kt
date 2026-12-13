@@ -32,7 +32,16 @@ data class PlayerUiState(
     val speed: Float = 1f,
     val sleepAtMillis: Long = 0,
     val sleepEndOfEpisode: Boolean = false,
-)
+    /** The detected ad playing now, if any (ms). */
+    val adStartMs: Long = 0,
+    val adEndMs: Long = 0,
+    /** The last ad skipped automatically, and when (wall clock), for the undo prompt. */
+    val skippedAdStartMs: Long = 0,
+    val skippedAdEndMs: Long = 0,
+    val skippedAdAt: Long = 0,
+) {
+    val inAd: Boolean get() = adEndMs > 0
+}
 
 /** UI-side connection to [PlaybackService] through a MediaController. */
 class PlayerConnection(private val context: Context) {
@@ -51,6 +60,11 @@ class PlayerConnection(private val context: Context) {
                     _state.value = _state.value.copy(
                         sleepAtMillis = extras.getLong(Commands.EXTRA_SLEEP_AT, 0),
                         sleepEndOfEpisode = extras.getBoolean(Commands.EXTRA_SLEEP_END_OF_EPISODE, false),
+                        adStartMs = extras.getLong(Commands.EXTRA_AD_START, 0),
+                        adEndMs = extras.getLong(Commands.EXTRA_AD_END, 0),
+                        skippedAdStartMs = extras.getLong(Commands.EXTRA_SKIPPED_AD_START, 0),
+                        skippedAdEndMs = extras.getLong(Commands.EXTRA_SKIPPED_AD_END, 0),
+                        skippedAdAt = extras.getLong(Commands.EXTRA_SKIPPED_AD_AT, 0),
                     )
                 }
             })
@@ -111,7 +125,21 @@ class PlayerConnection(private val context: Context) {
     fun setSpeed(speed: Float) { controller?.playbackParameters = PlaybackParameters(speed); publish() }
 
     fun skipAd() = send(Commands.skipAd)
-    fun nextEpisode() = send(Commands.nextEpisode)
+    fun undoAdSkip() = send(Commands.undoAdSkip)
+
+    /** Seeks within [episodeId] if it is the loaded episode, and plays. Returns false if another episode is loaded. */
+    fun seekIfCurrent(episodeId: Long, positionMs: Long): Boolean {
+        val c = controller ?: return false
+        if (c.currentMediaItem?.mediaId != episodeId.toString()) return false
+        c.seekTo(positionMs)
+        if (!c.isPlaying) {
+            if (c.playbackState == Player.STATE_IDLE) c.prepare()
+            c.play()
+        }
+        publish()
+        return true
+    }
+
     fun sleep(minutes: Int) = send(Commands.sleep, Bundle().apply { putInt(Commands.ARG_MINUTES, minutes) })
 
     private fun send(cmd: androidx.media3.session.SessionCommand, args: Bundle = Bundle.EMPTY) {

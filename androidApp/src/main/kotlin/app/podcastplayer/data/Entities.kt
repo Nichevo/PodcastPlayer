@@ -30,6 +30,8 @@ data class PodcastEntity(
     val trimOutroSec: Int? = null,
     /** Auto-added episodes leave Up Next, if unstarted, this many days after release. */
     val expireAfterDays: Int? = null,
+    /** Skip detected ads without asking (with an undo). Off: ads are only marked, with a tap to skip. */
+    @ColumnInfo(defaultValue = "0") val autoSkipAds: Boolean = false,
 )
 
 object DownloadState {
@@ -183,6 +185,88 @@ data class EpisodeFactsRow(
     val favourite: Boolean,
     val downloadState: Int,
     val episodeType: String?,
+)
+
+object TranscriptStatus {
+    const val QUEUED = 1
+    const val WORKING = 2
+    const val DONE = 3
+    const val FAILED = 4
+}
+
+/** One row per episode that has, or is getting, a transcript. */
+@Entity(tableName = "transcripts")
+data class TranscriptEntity(
+    @PrimaryKey val episodeId: Long,
+    val status: Int,
+    /** TranscriptSource: "feed" or "on-device". */
+    val source: String? = null,
+    /** Feed format (vtt, json…) or the Whisper model used. */
+    val detail: String? = null,
+    /** False for plain-text transcripts: no follow-along or tap to seek. */
+    val timed: Boolean = true,
+    val progress: Float = 0f,
+    val error: String? = null,
+    val segmentCount: Int = 0,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+/** A line of a transcript. Full-text search lives in the transcript_fts table (docid = id). */
+@Entity(tableName = "transcript_segments", indices = [Index("episodeId")])
+data class TranscriptSegmentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val episodeId: Long,
+    val position: Int,
+    val startMs: Long,
+    val endMs: Long,
+    val text: String,
+    val speaker: String? = null,
+)
+
+/** A detected ad break in one downloaded file (positions differ per download). */
+@Entity(tableName = "ad_segments", indices = [Index("episodeId")])
+data class AdSegmentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val episodeId: Long,
+    val startMs: Long,
+    val endMs: Long,
+    val source: String,
+    val confidence: Float,
+)
+
+/**
+ * A saved clip. Episode and podcast details are copied in, so clips outlive
+ * unsubscribing and deleted episodes.
+ */
+@Entity(tableName = "clips", indices = [Index("episodeId"), Index("createdAt")])
+data class ClipEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val episodeId: Long,
+    val startMs: Long,
+    val endMs: Long,
+    val text: String,
+    val note: String? = null,
+    /** The cut audio, if the episode was downloaded when the clip was saved. */
+    val audioPath: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val podcastTitle: String,
+    val episodeTitle: String,
+    val episodeGuid: String,
+    val feedUrl: String,
+    val episodeLink: String? = null,
+    val artworkUrl: String? = null,
+)
+
+/** A search hit in a transcript line. */
+data class TranscriptHit(
+    val segmentId: Long,
+    val episodeId: Long,
+    val startMs: Long,
+    val text: String,
+    val episodeTitle: String,
+    val podcastTitle: String,
+    val artworkUrl: String?,
+    val publishedAt: Long,
 )
 
 data class EpisodeNotesRow(val id: Long, val showNotes: String?)

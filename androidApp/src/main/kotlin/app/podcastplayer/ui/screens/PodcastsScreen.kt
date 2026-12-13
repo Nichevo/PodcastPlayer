@@ -12,7 +12,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Badge
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -31,11 +33,21 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PodcastsScreen(podcasts: List<PodcastWithCounts>, onOpen: (Long) -> Unit, onRefresh: () -> Unit) {
+fun PodcastsScreen(
+    podcasts: List<PodcastWithCounts>,
+    onOpen: (Long) -> Unit,
+    onRefresh: () -> Unit,
+    onSearchTranscripts: () -> Unit = {},
+    onOpenClips: () -> Unit = {},
+) {
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             title = { Text("Podcasts") },
-            actions = { IconButton(onClick = onRefresh) { Icon(Icons.Filled.Refresh, "Refresh feeds") } },
+            actions = {
+                IconButton(onClick = onSearchTranscripts) { Icon(Icons.Filled.Search, "Search transcripts") }
+                IconButton(onClick = onOpenClips) { Icon(Icons.Filled.ContentCut, "Clips") }
+                IconButton(onClick = onRefresh) { Icon(Icons.Filled.Refresh, "Refresh feeds") }
+            },
         )
         if (podcasts.isEmpty()) {
             EmptyState("No podcasts yet", "Use Add to search, paste a feed link, or import an OPML file from your old app.")

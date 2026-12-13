@@ -50,6 +50,12 @@ class Repository(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val queueLock = Mutex()
+
+    /** Transcripts, transcript search and detected ads. */
+    val transcripts: TranscriptStore by lazy { TranscriptStore(db, this) }
+
+    /** Saved clips and their audio. */
+    val clips: ClipStore by lazy { ClipStore(context, db, this, transcripts) }
     private val playlistLock = Mutex()
 
     // ---------- Subscriptions ----------
@@ -134,6 +140,9 @@ class Repository(
         eps.mapNotNull { it.downloadPath }.forEach { File(it).delete() }
         removeFromUpNext(eps.map { it.id }, logRemoval = false)
         eps.map { it.id }.chunked(500).forEach { db.playlists().removeEpisodesEverywhere(it) }
+        // Clips keep their own copy of the episode details, so they stay.
+        val ids = eps.map { it.id }.toSet()
+        db.transcripts().all().filter { it.episodeId in ids }.forEach { transcripts.delete(it.episodeId) }
         db.episodes().deleteForPodcast(podcastId)
         db.podcasts().delete(podcastId)
     }

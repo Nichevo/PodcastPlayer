@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Delete
@@ -34,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -51,7 +53,11 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import app.podcastplayer.core.feed.Chapter
 import app.podcastplayer.core.feed.Person
+import app.podcastplayer.core.transcript.TranscriptSource
 import app.podcastplayer.core.util.Durations
+import app.podcastplayer.data.ClipEntity
+import app.podcastplayer.data.TranscriptEntity
+import app.podcastplayer.data.TranscriptStatus
 import app.podcastplayer.data.DownloadState
 import app.podcastplayer.data.EpisodeWithPodcast
 import app.podcastplayer.ui.components.Artwork
@@ -76,6 +82,14 @@ fun EpisodeScreen(
     onFavourite: (Boolean) -> Unit,
     onSetPlayed: (Boolean) -> Unit,
     onSeek: (Long) -> Unit,
+    transcript: TranscriptEntity? = null,
+    hasFeedTranscript: Boolean = false,
+    clips: List<ClipEntity> = emptyList(),
+    onOpenTranscript: () -> Unit = {},
+    onGetTranscript: () -> Unit = {},
+    onPlayClip: (ClipEntity) -> Unit = {},
+    onShareClip: (ClipEntity) -> Unit = {},
+    onDeleteClip: (ClipEntity) -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
@@ -123,7 +137,7 @@ fun EpisodeScreen(
                 listOfNotNull(e.season?.let { "S$it" }, e.episodeNumber?.let { "E$it" }).joinToString(" ").ifEmpty { null },
                 e.episodeType?.takeIf { it != "full" }?.replaceFirstChar { it.uppercase() },
                 if (e.played) "Played" else null,
-                if (!e.transcriptsJson.isNullOrEmpty()) "Transcript available" else null,
+                if (transcript?.status == TranscriptStatus.DONE) "Transcript" else if (hasFeedTranscript) "Transcript available" else null,
             )
             Text(facts.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
@@ -155,6 +169,38 @@ fun EpisodeScreen(
                 else AssistChip(onClick = { onSetPlayed(true) }, label = { Text("Mark played") }, leadingIcon = { Icon(Icons.Filled.Done, null) })
             }
             e.downloadError?.let { Text("Download problem: $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
+
+            // Transcript: open it, or get one.
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.AutoMirrored.Filled.Notes, null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    when (transcript?.status) {
+                        TranscriptStatus.DONE -> "Transcript ready" + if (transcript!!.source == TranscriptSource.ON_DEVICE) " (made on this phone)" else ""
+                        TranscriptStatus.WORKING -> "Transcribing… ${(transcript!!.progress * 100).toInt()}%"
+                        TranscriptStatus.QUEUED -> "Waiting to transcribe"
+                        TranscriptStatus.FAILED -> "Transcript failed: ${transcript!!.error ?: "unknown error"}"
+                        else -> if (hasFeedTranscript) "The publisher has a transcript" else "No transcript"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                when (transcript?.status) {
+                    TranscriptStatus.DONE, TranscriptStatus.WORKING, TranscriptStatus.QUEUED -> TextButton(onClick = onOpenTranscript) { Text("Open") }
+                    else -> TextButton(onClick = onGetTranscript) { Text(if (hasFeedTranscript) "Get" else "Transcribe") }
+                }
+            }
+
+            if (clips.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                Text("Your clips", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(6.dp))
+                clips.forEach { c ->
+                    ClipCard(c, onPlayClip, onShareClip, onEdit = {}, onDelete = { onDeleteClip(c) })
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
 
             if (chapters.isNotEmpty()) {
                 Spacer(Modifier.height(16.dp))

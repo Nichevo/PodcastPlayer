@@ -1,5 +1,7 @@
 package app.podcastplayer.ui.screens
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -14,7 +16,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Notes
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Forward30
@@ -24,6 +30,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
@@ -43,11 +50,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.podcastplayer.core.playback.Speed
 import app.podcastplayer.core.util.Durations
+import app.podcastplayer.data.AdSegmentEntity
 import app.podcastplayer.playback.Commands
 import app.podcastplayer.playback.PlayerUiState
 import app.podcastplayer.ui.components.Artwork
@@ -73,6 +83,16 @@ fun PlayerScreen(
     onSaveSpeedForPodcast: (Float) -> Unit,
     onSleep: (Int) -> Unit,
     onOpenEpisode: (Long) -> Unit,
+    ads: List<AdSegmentEntity> = emptyList(),
+    /** The transcript line being spoken, if there is a transcript. */
+    currentLine: String? = null,
+    /** Start of a clip being marked in this episode, or null. */
+    clipStartMs: Long? = null,
+    onUndoAdSkip: () -> Unit = {},
+    onOpenTranscript: (Long) -> Unit = {},
+    onToggleClip: () -> Unit = {},
+    onClipLast: (Int) -> Unit = {},
+    onCancelClip: () -> Unit = {},
 ) {
     if (state.episodeId == null) {
         EmptyState("Nothing playing", "Pick an episode from Up Next or a podcast page.")
@@ -98,9 +118,32 @@ fun PlayerScreen(
         Spacer(Modifier.height(16.dp))
         Text(state.title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
         Text(state.podcastTitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+        if (currentLine != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                currentLine,
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().clickable { onOpenTranscript(state.episodeId) }.padding(horizontal = 8.dp),
+            )
+        }
         Spacer(Modifier.height(12.dp))
 
         val dur = state.durationMs.coerceAtLeast(1)
+        // Ad breaks, marked above the progress bar.
+        if (ads.isNotEmpty()) {
+            val adColor = MaterialTheme.colorScheme.tertiary
+            Canvas(Modifier.fillMaxWidth().height(4.dp).padding(horizontal = 10.dp)) {
+                ads.forEach { a ->
+                    val x0 = size.width * (a.startMs.toFloat() / dur).coerceIn(0f, 1f)
+                    val x1 = size.width * (a.endMs.toFloat() / dur).coerceIn(0f, 1f)
+                    drawRect(adColor, topLeft = Offset(x0, 0f), size = Size((x1 - x0).coerceAtLeast(2f), size.height))
+                }
+            }
+        }
         Slider(
             value = if (scrubbing) scrubPos else (state.positionMs.toFloat() / dur).coerceIn(0f, 1f),
             onValueChange = { scrubbing = true; scrubPos = it },
@@ -132,10 +175,43 @@ fun PlayerScreen(
         }
 
         Spacer(Modifier.height(12.dp))
-        // Manual ad skip: one tap jumps past a typical sponsor read.
-        FilledTonalButton(onClick = onSkipAd, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-            Icon(Icons.Filled.FastForward, null)
-            Text("  Skip ad (${adSkipSeconds}s)")
+        val justSkipped = state.skippedAdAt > 0 && System.currentTimeMillis() - state.skippedAdAt < 10_000
+        when {
+            justSkipped -> OutlinedButton(onClick = onUndoAdSkip, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                Icon(Icons.AutoMirrored.Filled.Undo, null)
+                Text("  Skipped an ad (${Durations.short((state.skippedAdEndMs - state.skippedAdStartMs) / 1000)}) · Undo")
+            }
+            // A detected ad is playing: the button jumps to its end.
+            state.inAd -> Button(onClick = onSkipAd, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                Icon(Icons.Filled.FastForward, null)
+                Text("  Skip ad · ${Durations.clock(((state.adEndMs - state.positionMs) / 1000).coerceAtLeast(0))} left")
+            }
+            // Manual ad skip: one tap jumps past a typical sponsor read.
+            else -> FilledTonalButton(onClick = onSkipAd, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                Icon(Icons.Filled.FastForward, null)
+                Text("  Skip ad (${adSkipSeconds}s)")
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (clipStartMs != null) {
+                Button(onClick = onToggleClip, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Filled.ContentCut, null)
+                    Text(" Save clip (${Durations.clock(((state.positionMs - clipStartMs) / 1000).coerceAtLeast(0))})")
+                }
+                IconButton(onClick = onCancelClip) { Icon(Icons.Filled.Close, "Cancel clip") }
+            } else {
+                OutlinedButton(onClick = onToggleClip, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Filled.ContentCut, null)
+                    Text(" Clip")
+                }
+                OutlinedButton(onClick = { onClipLast(30) }, modifier = Modifier.weight(1f)) { Text("Last 30s") }
+            }
+            OutlinedButton(onClick = { onOpenTranscript(state.episodeId) }, modifier = Modifier.weight(1f)) {
+                Icon(Icons.AutoMirrored.Filled.Notes, null)
+                Text(" Text")
+            }
         }
 
         Spacer(Modifier.height(12.dp))
