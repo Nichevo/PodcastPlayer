@@ -11,6 +11,8 @@ data class StoredEpisode(
     val inUpNext: Boolean,
     val favourite: Boolean,
     val lastPlayedAtMillis: Long? = null,
+    /** In a manual playlist that downloads its episodes. */
+    val inPlaylist: Boolean = false,
 )
 
 data class StoragePlan(
@@ -22,7 +24,7 @@ data class StoragePlan(
 
 /**
  * Applies the keep rule: keep the latest N unplayed episodes of every podcast,
- * plus everything in Up Next (and favourites, if enabled). Then enforces the
+ * plus everything in Up Next, then unplayed episodes in playlists (and favourites, if enabled). Then enforces the
  * storage cap by deleting the oldest played files first; Up Next is never touched.
  */
 object StoragePlanner {
@@ -49,6 +51,7 @@ object StoragePlanner {
         val wanted = LinkedHashSet<Long>()
         queued.forEach { wanted += it.id }
         latest.sortedByDescending { it.publishedAtMillis }.forEach { wanted += it.id }
+        episodes.filter { it.inPlaylist && !it.played }.sortedByDescending { it.publishedAtMillis }.forEach { wanted += it.id }
         val protected = wanted + favourites.filter { it.downloadedBytes > 0 }.map { it.id }
 
         val downloaded = episodes.filter { it.downloadedBytes > 0 }

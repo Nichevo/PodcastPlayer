@@ -24,6 +24,12 @@ data class PodcastEntity(
     val speed: Float? = null,
     /** New episodes go straight to the end of Up Next. */
     val autoAddToUpNext: Boolean = false,
+    /** Seconds skipped at the start of every episode. */
+    val trimIntroSec: Int? = null,
+    /** Seconds skipped at the end of every episode. */
+    val trimOutroSec: Int? = null,
+    /** Auto-added episodes leave Up Next, if unstarted, this many days after release. */
+    val expireAfterDays: Int? = null,
 )
 
 object DownloadState {
@@ -82,8 +88,48 @@ data class EpisodeEntity(
 data class QueueEntry(
     @PrimaryKey val episodeId: Long,
     val position: Int,
-    /** Why it was added: "user", "auto" (new episode rule). Shown in the Up Next list. */
+    /** Why it was added: "user", "auto" (podcast setting) or "rule:<name>". Shown in the Up Next list. */
     val source: String = "user",
+    /** Removed automatically after this time if still unstarted. */
+    val expiresAt: Long? = null,
+)
+
+/** A manual playlist (episodes added by hand or by rules) or a smart one (a saved filter). */
+@Entity(tableName = "playlists")
+data class PlaylistEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val smart: Boolean,
+    /** JSON SmartPlaylistQuery for smart playlists. */
+    val queryJson: String? = null,
+    /** Manual playlists: download their episodes like Up Next (within the storage cap). */
+    val download: Boolean = true,
+    val position: Int = 0,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+    tableName = "playlist_entries",
+    primaryKeys = ["playlistId", "episodeId"],
+    indices = [Index("episodeId")],
+)
+data class PlaylistEntry(
+    val playlistId: Long,
+    val episodeId: Long,
+    val position: Int,
+    val source: String = "user",
+    val expiresAt: Long? = null,
+)
+
+/** An auto-add rule. Conditions and action are JSON of the shared rule model. */
+@Entity(tableName = "rules")
+data class RuleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val enabled: Boolean = true,
+    val position: Int = 0,
+    val conditionsJson: String,
+    val actionJson: String,
 )
 
 @Entity(tableName = "playback_events", indices = [Index("episodeId"), Index("atMillis")])
@@ -113,6 +159,7 @@ data class QueuedEpisode(
     @ColumnInfo(name = "podcastImageUrl") val podcastImageUrl: String?,
     @ColumnInfo(name = "position") val position: Int,
     @ColumnInfo(name = "source") val source: String,
+    @ColumnInfo(name = "expiresAt") val expiresAt: Long?,
 ) {
     val artworkUrl: String? get() = episode.imageUrl ?: podcastImageUrl
 }
@@ -123,3 +170,21 @@ data class PodcastWithCounts(
     @ColumnInfo(name = "latestAt") val latestAt: Long?,
     @ColumnInfo(name = "downloadedBytes") val downloadedBytes: Long,
 )
+
+/** The few columns rules and smart playlists look at, so all episodes can be scanned cheaply. */
+data class EpisodeFactsRow(
+    val id: Long,
+    val podcastId: Long,
+    val title: String,
+    val publishedAt: Long,
+    val durationSec: Long?,
+    val played: Boolean,
+    val positionMs: Long,
+    val favourite: Boolean,
+    val downloadState: Int,
+    val episodeType: String?,
+)
+
+data class EpisodeNotesRow(val id: Long, val showNotes: String?)
+
+data class PlaylistCount(val playlistId: Long, val n: Int)

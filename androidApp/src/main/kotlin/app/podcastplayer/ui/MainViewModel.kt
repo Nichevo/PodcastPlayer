@@ -13,7 +13,18 @@ import app.podcastplayer.data.EpisodeEntity
 import app.podcastplayer.data.PodcastEntity
 import app.podcastplayer.download.Downloads
 import app.podcastplayer.download.SyncWorker
+import app.podcastplayer.core.rules.AutoAddRule
+import app.podcastplayer.core.rules.SmartPlaylistQuery
+import app.podcastplayer.data.EpisodeWithPodcast
+import app.podcastplayer.data.PlaylistEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +45,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val settings = repo.settings.flow.stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
     val downloadedBytes = repo.db.episodes().observeDownloadedBytes().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
     val eventCount = repo.db.events().observeCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+    val playlists = repo.db.playlists().observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val playlistCounts = repo.db.playlists().observeCounts().map { list -> list.associate { it.playlistId to it.n } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+    val rules = repo.db.rules().observeAll().map { list -> list.map(repo::ruleOf) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
@@ -170,6 +186,58 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         say("Subscriptions exported")
     }
+
+    // ----- Playlists -----
+    fun playlist(id: Long) = repo.db.playlists().observe(id)
+    fun playlistEntries(id: Long) = repo.db.playlists().observeEntries(id)
+
+    /** A smart playlist's episodes, re-evaluated whenever episodes or the playlist change. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun smartEpisodes(id: Long): Flow<List<EpisodeWithPodcast>> =
+        combine(repo.db.playlists().observe(id), repo.db.episodes().observeFacts()) { p, rows -> p to rows }
+            .conflate()
+            .mapLatest { (p, rows) -> if (p == null || !p.smart) emptyList() else repo.evaluate(repo.queryOf(p), rows) }
+            .flowOn(Dispatchers.Default)
+
+    suspend fun previewSmart(query: SmartPlaylistQuery): List<EpisodeWithPodcast> =
+        withContext(Dispatchers.Default) { repo.evaluate(query) }
+
+    fun queryOf(p: PlaylistEntity) = repo.queryOf(p)
+
+    fun createPlaylist(name: String, query: SmartPlaylistQuery?, then: (Long) -> Unit = {}) = viewModelScope.launch {
+        val id = repo.createPlaylist(name, query)
+        then(id)
+    }
+
+    fun saveSmartPlaylist(p: PlaylistEntity, name: String, query: SmartPlaylistQuery) = viewModelScope.launch {
+        repo.updatePlaylist(p.copy(name = name.trim().ifEmpty { p.name }, queryJson = repo.encodeQuery(query)))
+    }
+
+    fun updatePlaylist(p: PlaylistEntity) = viewModelScope.launch { repo.updatePlaylist(p) }
+
+    fun deletePlaylist(id: Long) = viewModelScope.launch { repo.deletePlaylist(id); say("Playlist deleted") }
+
+    fun addToPlaylist(playlistId: Long, ids: List<Long>) = viewModelScope.launch {
+        repo.addToPlaylist(playlistId, ids, atTop = false)
+        val name = repo.db.playlists().get(playlistId)?.name ?: "playlist"
+        say(if (ids.size == 1) "Added to $name" else "${ids.size} episodes added to $name")
+    }
+
+    fun newPlaylistWith(name: String, ids: List<Long>) = viewModelScope.launch {
+        val id = repo.createPlaylist(name, null)
+        repo.addToPlaylist(id, ids, atTop = false)
+        say("Added to ${name.trim().ifEmpty { "Playlist" }}")
+    }
+
+    fun removeFromPlaylist(playlistId: Long, id: Long) = viewModelScope.launch { repo.removeFromPlaylist(playlistId, listOf(id)) }
+    fun reorderPlaylist(playlistId: Long, ids: List<Long>) = viewModelScope.launch { repo.setPlaylistOrder(playlistId, ids) }
+
+    // ----- Rules -----
+    fun saveRule(rule: AutoAddRule) = viewModelScope.launch { repo.saveRule(rule); say("Rule saved") }
+    fun deleteRule(id: Long) = viewModelScope.launch { repo.deleteRule(id); say("Rule deleted") }
+    fun setRuleEnabled(id: Long, enabled: Boolean) = viewModelScope.launch { repo.setRuleEnabled(id, enabled) }
+    fun moveRule(id: Long, up: Boolean) = viewModelScope.launch { repo.moveRule(id, up) }
+    suspend fun previewRule(rule: AutoAddRule): List<EpisodeWithPodcast> = withContext(Dispatchers.Default) { repo.previewRule(rule) }
 
     // ----- Details -----
     suspend fun chapters(e: EpisodeEntity): List<Chapter> = repo.chapters(e)

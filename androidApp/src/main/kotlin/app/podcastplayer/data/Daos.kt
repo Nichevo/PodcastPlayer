@@ -124,6 +124,27 @@ interface EpisodeDao {
     @Query("SELECT COALESCE(SUM(downloadedBytes), 0) FROM episodes")
     fun observeDownloadedBytes(): Flow<Long>
 
+    @Query(
+        """SELECT e.*, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
+           FROM episodes e JOIN podcasts p ON p.id = e.podcastId WHERE e.id IN (:ids)"""
+    )
+    suspend fun withPodcastByIds(ids: List<Long>): List<EpisodeWithPodcast>
+
+    @Query("SELECT id, podcastId, title, publishedAt, durationSec, played, positionMs, favourite, downloadState, episodeType FROM episodes")
+    fun observeFacts(): Flow<List<EpisodeFactsRow>>
+
+    @Query("SELECT id, podcastId, title, publishedAt, durationSec, played, positionMs, favourite, downloadState, episodeType FROM episodes")
+    suspend fun facts(): List<EpisodeFactsRow>
+
+    @Query("SELECT id, podcastId, title, publishedAt, durationSec, played, positionMs, favourite, downloadState, episodeType FROM episodes WHERE id IN (:ids)")
+    suspend fun factsFor(ids: List<Long>): List<EpisodeFactsRow>
+
+    @Query("SELECT id, showNotes FROM episodes WHERE showNotes IS NOT NULL")
+    suspend fun allNotes(): List<EpisodeNotesRow>
+
+    @Query("SELECT id, showNotes FROM episodes WHERE id IN (:ids)")
+    suspend fun notesFor(ids: List<Long>): List<EpisodeNotesRow>
+
     /** Marks everything published before [before] as played, e.g. right after an OPML import. */
     @Query("UPDATE episodes SET played = 1, playedAt = :now WHERE podcastId = :podcastId AND publishedAt < :before AND played = 0")
     suspend fun markOlderPlayed(podcastId: Long, before: Long, now: Long)
@@ -132,7 +153,7 @@ interface EpisodeDao {
 @Dao
 interface QueueDao {
     @Query(
-        """SELECT e.*, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl, q.position AS position, q.source AS source
+        """SELECT e.*, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl, q.position AS position, q.source AS source, q.expiresAt AS expiresAt
            FROM up_next q JOIN episodes e ON e.id = q.episodeId JOIN podcasts p ON p.id = e.podcastId
            ORDER BY q.position"""
     )
@@ -153,11 +174,11 @@ interface QueueDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(entries: List<QueueEntry>)
 
-    /** Replaces the whole queue with [ids] in order, keeping each entry's source. */
+    /** Replaces the whole queue with [ids] in order; [old] supplies each entry's source and expiry. */
     @Transaction
-    suspend fun replace(ids: List<Long>, sources: Map<Long, String>) {
+    suspend fun replace(ids: List<Long>, old: Map<Long, QueueEntry>) {
         clear()
-        insertAll(ids.mapIndexed { i, id -> QueueEntry(id, i, sources[id] ?: "user") })
+        insertAll(ids.mapIndexed { i, id -> (old[id] ?: QueueEntry(id, i)).copy(episodeId = id, position = i) })
     }
 }
 
@@ -171,4 +192,87 @@ interface PlaybackEventDao {
 
     @Query("SELECT COUNT(*) FROM playback_events")
     fun observeCount(): Flow<Int>
+}
+
+@Dao
+interface PlaylistDao {
+    @Query("SELECT * FROM playlists ORDER BY position, id")
+    fun observeAll(): Flow<List<PlaylistEntity>>
+
+    @Query("SELECT * FROM playlists ORDER BY position, id")
+    suspend fun all(): List<PlaylistEntity>
+
+    @Query("SELECT playlistId, COUNT(*) AS n FROM playlist_entries GROUP BY playlistId")
+    fun observeCounts(): Flow<List<PlaylistCount>>
+
+    @Query("SELECT * FROM playlists WHERE id = :id")
+    fun observe(id: Long): Flow<PlaylistEntity?>
+
+    @Query("SELECT * FROM playlists WHERE id = :id")
+    suspend fun get(id: Long): PlaylistEntity?
+
+    @Insert
+    suspend fun insert(p: PlaylistEntity): Long
+
+    @Update
+    suspend fun update(p: PlaylistEntity)
+
+    @Query("DELETE FROM playlists WHERE id = :id")
+    suspend fun deletePlaylist(id: Long)
+
+    @Query(
+        """SELECT e.*, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl, x.position AS position, x.source AS source, x.expiresAt AS expiresAt
+           FROM playlist_entries x JOIN episodes e ON e.id = x.episodeId JOIN podcasts p ON p.id = e.podcastId
+           WHERE x.playlistId = :playlistId ORDER BY x.position"""
+    )
+    fun observeEntries(playlistId: Long): Flow<List<QueuedEpisode>>
+
+    @Query("SELECT * FROM playlist_entries WHERE playlistId = :playlistId ORDER BY position")
+    suspend fun entries(playlistId: Long): List<PlaylistEntry>
+
+    @Query("SELECT * FROM playlist_entries")
+    suspend fun allEntries(): List<PlaylistEntry>
+
+    @Query("DELETE FROM playlist_entries WHERE playlistId = :playlistId")
+    suspend fun clearEntries(playlistId: Long)
+
+    @Query("DELETE FROM playlist_entries WHERE episodeId IN (:episodeIds)")
+    suspend fun removeEpisodesEverywhere(episodeIds: List<Long>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEntries(entries: List<PlaylistEntry>)
+
+    /** Replaces a playlist's entries with [ids] in order; [old] supplies each entry's source and expiry. */
+    @Transaction
+    suspend fun replaceEntries(playlistId: Long, ids: List<Long>, old: Map<Long, PlaylistEntry>) {
+        clearEntries(playlistId)
+        insertEntries(ids.mapIndexed { i, id -> (old[id] ?: PlaylistEntry(playlistId, id, i)).copy(playlistId = playlistId, episodeId = id, position = i) })
+    }
+
+    @Transaction
+    suspend fun delete(id: Long) {
+        clearEntries(id)
+        deletePlaylist(id)
+    }
+}
+
+@Dao
+interface RuleDao {
+    @Query("SELECT * FROM rules ORDER BY position, id")
+    fun observeAll(): Flow<List<RuleEntity>>
+
+    @Query("SELECT * FROM rules ORDER BY position, id")
+    suspend fun all(): List<RuleEntity>
+
+    @Query("SELECT * FROM rules WHERE id = :id")
+    suspend fun get(id: Long): RuleEntity?
+
+    @Insert
+    suspend fun insert(r: RuleEntity): Long
+
+    @Update
+    suspend fun update(r: RuleEntity)
+
+    @Query("DELETE FROM rules WHERE id = :id")
+    suspend fun delete(id: Long)
 }

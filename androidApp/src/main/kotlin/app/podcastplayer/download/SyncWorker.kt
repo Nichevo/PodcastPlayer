@@ -11,7 +11,8 @@ import app.podcastplayer.data.DownloadState
 import java.io.File
 
 /**
- * Refreshes every feed, then applies the keep rule and storage cap:
+ * Refreshes every feed (which runs the auto-add rules), removes expired episodes from
+ * Up Next and playlists, then applies the keep rule and storage cap:
  * queues downloads for what should be on the phone and deletes what should not.
  */
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -19,6 +20,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         val app = applicationContext as PodcastApp
         val repo = app.repository
         repo.refreshAll()
+        repo.expireOld()
         applyStoragePlan(app)
         return Result.success()
     }
@@ -31,6 +33,8 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             val queue = repo.db.queue().ids()
             val queueSet = queue.toSet()
             val episodes = repo.db.episodes().everything()
+            val downloadingPlaylists = repo.db.playlists().all().filter { !it.smart && it.download }.map { it.id }.toSet()
+            val inPlaylists = repo.db.playlists().allEntries().filter { it.playlistId in downloadingPlaylists }.map { it.episodeId }.toSet()
 
             val plan = StoragePlanner.plan(
                 episodes = episodes.map {
@@ -43,6 +47,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                         inUpNext = it.id in queueSet,
                         favourite = it.favourite,
                         lastPlayedAtMillis = it.lastPlayedAt,
+                        inPlaylist = it.id in inPlaylists,
                     )
                 },
                 settings = settings.download,
