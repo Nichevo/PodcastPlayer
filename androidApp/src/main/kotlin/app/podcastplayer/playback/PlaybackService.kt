@@ -40,6 +40,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
@@ -120,6 +124,7 @@ class PlaybackService : MediaLibraryService() {
         scope.launch { savePositionLoop() }
         scope.launch { tickLoop() }
         scope.launch { observeAds() }
+        scope.launch { observeSpeed() }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
@@ -291,6 +296,33 @@ class PlaybackService : MediaLibraryService() {
                 adState = AdSkipState(segments, autoSkipAds)
                 offeredAd = null
                 publishExtras()
+            }
+    }
+
+    /**
+     * Keeps the current episode at its podcast's speed, or the default speed, when either setting
+     * changes while it's loaded (for example the default is changed in Settings mid-episode).
+     * A speed picked by hand in the player stays until one of those settings changes again.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun observeSpeed() {
+        currentIdFlow
+            .flatMapLatest { id ->
+                if (id == null) {
+                    emptyFlow()
+                } else {
+                    flow {
+                        val podcastId = repo.db.episodes().get(id)?.podcastId
+                        val podcast = podcastId?.let { repo.db.podcasts().observe(it) } ?: flowOf(null)
+                        emitAll(combine(podcast, repo.settings.flow) { p, s -> id to (p?.speed ?: s.defaultSpeed) })
+                    }
+                }
+            }
+            .distinctUntilChanged()
+            .collect { (id, speed) ->
+                if (currentEpisodeId == id && exo.playbackParameters.speed != speed) {
+                    exo.playbackParameters = PlaybackParameters(speed)
+                }
             }
     }
 

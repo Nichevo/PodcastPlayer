@@ -136,12 +136,25 @@ fun SettingsScreen(
             }
 
             Section("Playback")
-            Text("Default speed ${Speed.label(settings.defaultSpeed)}", style = MaterialTheme.typography.labelLarge)
+            // Dragging moves a local value; the setting is saved once, on release, so the thumb
+            // doesn't fight the stored value while saves are in flight.
+            var speedDraft by remember(settings.defaultSpeed) { mutableStateOf(settings.defaultSpeed) }
+            Text("Default speed ${Speed.label(speedDraft)}", style = MaterialTheme.typography.labelLarge)
             Slider(
-                value = settings.defaultSpeed,
-                onValueChange = { v -> onUpdate { it.copy(defaultSpeed = Speed.normalize(v)) } },
+                value = speedDraft,
+                onValueChange = { v -> speedDraft = Speed.normalize(v) },
+                onValueChangeFinished = { val v = speedDraft; onUpdate { it.copy(defaultSpeed = v) } },
                 valueRange = Speed.MIN..Speed.MAX,
             )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(1.0f, 1.5f, 2.0f, 2.5f).forEach { s ->
+                    FilterChip(
+                        selected = speedDraft == s,
+                        onClick = { speedDraft = s; onUpdate { it.copy(defaultSpeed = s) } },
+                        label = { Text(Speed.label(s)) },
+                    )
+                }
+            }
             SwitchRow("Skip silence", settings.skipSilence) { v -> onUpdate { it.copy(skipSilence = v) } }
             SwitchRow("Rewind a little after a long pause", settings.rewindOnResume) { v -> onUpdate { it.copy(rewindOnResume = v) } }
             SecondsChooser("Skip back", settings.skipBackSeconds, listOf(5, 10, 15, 30)) { v -> onUpdate { it.copy(skipBackSeconds = v) } }

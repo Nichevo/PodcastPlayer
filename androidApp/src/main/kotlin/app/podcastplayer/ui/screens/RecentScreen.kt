@@ -64,6 +64,8 @@ import app.podcastplayer.data.EpisodeWithPodcast
 import app.podcastplayer.ui.components.AddedBadges
 import app.podcastplayer.ui.components.EpisodeRow
 import app.podcastplayer.ui.components.EpisodeSwipe
+import app.podcastplayer.ui.components.SelectionAction
+import app.podcastplayer.ui.components.SelectionTopBar
 import app.podcastplayer.ui.components.SwipeSetup
 import java.text.DateFormat
 import java.util.Date
@@ -157,20 +159,21 @@ fun RecentScreen(
                 },
             )
         } else {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                title = { Text("${selected.size} selected") },
-                navigationIcon = { IconButton(onClick = { selected = emptySet() }) { Icon(Icons.Filled.Close, "Clear selection") } },
-                actions = {
-                    // Queue in the order shown.
-                    val ids = shown.map { it.episode.id }.filter { it in selected }
-                    IconButton(onClick = { selected = shown.map { it.episode.id }.toSet() }) { Icon(Icons.Filled.DoneAll, "Select all shown") }
-                    IconButton(onClick = { onPlayNext(ids); selected = emptySet() }) { Icon(Icons.Filled.VerticalAlignTop, "Play next") }
-                    IconButton(onClick = { onPlayLast(ids); selected = emptySet() }) { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, "Add to Up Next") }
-                    IconButton(onClick = { onAddToPlaylist(ids); selected = emptySet() }) { Icon(Icons.AutoMirrored.Filled.QueueMusic, "Add to playlist") }
-                    IconButton(onClick = { onSetPlayed(ids, true); selected = emptySet() }) { Icon(Icons.Filled.Done, "Mark played") }
-                    IconButton(onClick = { onDownload(ids); selected = emptySet() }) { Icon(Icons.Filled.Download, "Download") }
-                },
+            // Queue in the order shown.
+            val ids = shown.map { it.episode.id }.filter { it in selected }
+            fun act(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, run: () -> Unit) =
+                SelectionAction(label, icon) { run(); selected = emptySet() }
+            SelectionTopBar(
+                count = selected.size,
+                onClear = { selected = emptySet() },
+                actions = listOf(
+                    act("Play next", Icons.Filled.VerticalAlignTop) { onPlayNext(ids) },
+                    act("Add to Up Next", Icons.AutoMirrored.Filled.PlaylistAdd) { onPlayLast(ids) },
+                    act("Add to playlist", Icons.AutoMirrored.Filled.QueueMusic) { onAddToPlaylist(ids) },
+                    act("Download", Icons.Filled.Download) { onDownload(ids) },
+                    act("Mark played", Icons.Filled.Done) { onSetPlayed(ids, true) },
+                    SelectionAction("Select all shown", Icons.Filled.DoneAll) { selected = shown.map { it.episode.id }.toSet() },
+                ),
             )
         }
 

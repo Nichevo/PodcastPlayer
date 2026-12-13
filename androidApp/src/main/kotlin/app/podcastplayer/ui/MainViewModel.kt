@@ -427,12 +427,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun scheduleTranscription() = viewModelScope.launch { Transcription.schedule(getApplication()) }
 
     // ----- Listening stats -----
-    /** Recomputed whenever the listening log grows. */
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val stats: StateFlow<ListeningStats?> = repo.db.events().observeCount()
+    private val statsRetry = MutableStateFlow(0)
+    private val _statsError = MutableStateFlow<String?>(null)
+    /** Why the stats couldn't be worked out, shown instead of a spinner that never ends. */
+    val statsError: StateFlow<String?> = _statsError.asStateFlow()
+    private var lastStats: ListeningStats? = null
+
+    /**
+     * Recomputed whenever the listening log grows. Each computation runs to the end (new events
+     * during it are folded into one more run), so frequent events can't keep restarting it.
+     */
+    val stats: StateFlow<ListeningStats?> = combine(repo.db.events().observeCount(), statsRetry) { n, r -> n to r }
         .conflate()
-        .mapLatest { repo.stats.stats() }
+        .map {
+            try {
+                repo.stats.stats().also { s -> lastStats = s; _statsError.value = null }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                android.util.Log.e("Stats", "Couldn't compute stats", e)
+                _statsError.value = "${e.javaClass.simpleName}: ${e.message ?: "no details"}"
+                lastStats
+            }
+        }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    fun retryStats() { statsRetry.value++ }
 
     fun exportStatsZip(uri: Uri) = viewModelScope.launch {
         runCatching { Exporter(getApplication(), repo).writeStatsZip(uri) }

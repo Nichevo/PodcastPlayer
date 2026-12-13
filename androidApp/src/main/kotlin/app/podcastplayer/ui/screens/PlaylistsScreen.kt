@@ -18,7 +18,6 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.AutoMode
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FilterList
@@ -35,7 +34,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +50,8 @@ import app.podcastplayer.ui.components.AddedBadges
 import app.podcastplayer.ui.components.EpisodeRow
 import app.podcastplayer.ui.components.EpisodeSwipe
 import app.podcastplayer.ui.components.SwipeSetup
+import app.podcastplayer.ui.components.SelectionAction
+import app.podcastplayer.ui.components.SelectionTopBar
 import app.podcastplayer.ui.components.ToggleRow
 
 /** All playlists, plus the way in to the auto-add rules. */
@@ -248,17 +248,16 @@ fun SmartPlaylistScreen(
                 },
             )
         } else {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                title = { Text("${selected.size} selected") },
-                navigationIcon = { IconButton(onClick = { selected = emptySet() }) { Icon(Icons.Filled.Close, "Clear selection") } },
-                actions = {
-                    val ids = list.map { it.episode.id }.filter { it in selected }
-                    IconButton(onClick = { selected = list.map { it.episode.id }.toSet() }) { Icon(Icons.Filled.DoneAll, "Select all") }
-                    IconButton(onClick = { onPlayNext(ids); selected = emptySet() }) { Icon(Icons.Filled.VerticalAlignTop, "Play next") }
-                    IconButton(onClick = { onPlayLast(ids); selected = emptySet() }) { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, "Play last") }
-                    IconButton(onClick = { onAddToPlaylist(ids); selected = emptySet() }) { Icon(Icons.AutoMirrored.Filled.QueueMusic, "Add to playlist") }
-                },
+            val ids = list.map { it.episode.id }.filter { it in selected }
+            SelectionTopBar(
+                count = selected.size,
+                onClear = { selected = emptySet() },
+                actions = listOf(
+                    SelectionAction("Play next", Icons.Filled.VerticalAlignTop) { onPlayNext(ids); selected = emptySet() },
+                    SelectionAction("Add to Up Next", Icons.AutoMirrored.Filled.PlaylistAdd) { onPlayLast(ids); selected = emptySet() },
+                    SelectionAction("Add to playlist", Icons.AutoMirrored.Filled.QueueMusic) { onAddToPlaylist(ids); selected = emptySet() },
+                    SelectionAction("Select all", Icons.Filled.DoneAll) { selected = list.map { it.episode.id }.toSet() },
+                ),
             )
         }
         if (episodes != null && list.isEmpty()) {
