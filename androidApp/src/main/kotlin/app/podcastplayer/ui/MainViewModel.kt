@@ -18,6 +18,7 @@ import app.podcastplayer.core.rules.SmartPlaylistQuery
 import app.podcastplayer.data.EpisodeWithPodcast
 import app.podcastplayer.core.library.RecentOptions
 import app.podcastplayer.core.library.RecentWindow
+import app.podcastplayer.data.SwipeAction
 import app.podcastplayer.data.PlaylistEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -81,7 +82,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val message: StateFlow<String?> = _message.asStateFlow()
     fun clearMessage() { _message.value = null }
     private fun say(msg: String) { _message.value = msg }
-    fun notify(msg: String) = say(msg)
 
     private val _busy = MutableStateFlow<String?>(null)
     val busy: StateFlow<String?> = _busy.asStateFlow()
@@ -95,7 +95,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         repo.db.episodes().observeSince(window.since(System.currentTimeMillis()), RECENT_LIMIT)
 
     fun updateRecent(transform: (RecentOptions) -> RecentOptions) = updateSettings { it.copy(recent = transform(it.recent)) }
-    fun setSwipePlaylist(id: Long) = updateSettings { it.copy(swipePlaylistId = id) }
+    fun setSwipes(right: SwipeAction, left: SwipeAction, playlistId: Long) =
+        updateSettings { it.copy(swipeRight = right, swipeLeft = left, swipePlaylistId = playlistId) }
+
+    fun removeFromUpNextWithNote(id: Long) = viewModelScope.launch {
+        repo.removeFromUpNext(listOf(id))
+        say("Removed from Up Next")
+    }
 
     // ----- Playback -----
     fun play(episodeId: Long) = player.play(episodeId)

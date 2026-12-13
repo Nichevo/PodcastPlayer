@@ -42,9 +42,20 @@ data class AppSettings(
     val export: ExportSettings = ExportSettings(),
     /** Sort and filters on the New tab. */
     val recent: RecentOptions = RecentOptions(),
-    /** Playlist that swiping left on the New tab adds to; 0 = ask each time. */
+    /** What swiping an episode right / left does in episode lists. */
+    val swipeRight: SwipeAction = SwipeAction.PLAY_NEXT,
+    val swipeLeft: SwipeAction = SwipeAction.PLAY_LAST,
+    /** Playlist that the "Add to playlist" swipe uses; 0 = ask each time. */
     val swipePlaylistId: Long = 0,
 )
+
+/** A swipe on an episode row. The Up Next actions remove an episode that's already queued. */
+enum class SwipeAction(val label: String, val verb: String, val upNext: Boolean) {
+    PLAY_NEXT("Play next", "play next", true),
+    PLAY_LAST("End of Up Next", "add to the end of Up Next", true),
+    PLAYLIST("Add to playlist", "add to a playlist", false),
+    NONE("Nothing", "do nothing", false),
+}
 
 object ExportTargetKind {
     const val OFF = "off"
@@ -113,6 +124,8 @@ class SettingsStore(private val context: Context) {
         val recentUnplayed = booleanPreferencesKey("recent_unplayed_only")
         val recentHideQueued = booleanPreferencesKey("recent_hide_queued")
         val swipePlaylist = longPreferencesKey("swipe_playlist_id")
+        val swipeRight = stringPreferencesKey("swipe_right")
+        val swipeLeft = stringPreferencesKey("swipe_left")
     }
 
     val flow: Flow<AppSettings> = context.dataStore.data.map { it.toSettings() }
@@ -162,6 +175,8 @@ class SettingsStore(private val context: Context) {
                 unplayedOnly = this[K.recentUnplayed] ?: true,
                 hideQueued = this[K.recentHideQueued] ?: false,
             ),
+            swipeRight = this[K.swipeRight]?.let { runCatching { SwipeAction.valueOf(it) }.getOrNull() } ?: SwipeAction.PLAY_NEXT,
+            swipeLeft = this[K.swipeLeft]?.let { runCatching { SwipeAction.valueOf(it) }.getOrNull() } ?: SwipeAction.PLAY_LAST,
             swipePlaylistId = this[K.swipePlaylist] ?: 0L,
         )
     }
@@ -204,6 +219,8 @@ class SettingsStore(private val context: Context) {
             p[K.recentUnplayed] = s.recent.unplayedOnly
             p[K.recentHideQueued] = s.recent.hideQueued
             p[K.swipePlaylist] = s.swipePlaylistId
+            p[K.swipeRight] = s.swipeRight.name
+            p[K.swipeLeft] = s.swipeLeft.name
         }
     }
 }

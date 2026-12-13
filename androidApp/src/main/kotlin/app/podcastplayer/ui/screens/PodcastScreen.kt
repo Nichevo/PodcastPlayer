@@ -49,7 +49,10 @@ import app.podcastplayer.data.DownloadState
 import app.podcastplayer.data.EpisodeEntity
 import app.podcastplayer.data.PodcastEntity
 import app.podcastplayer.ui.components.Artwork
+import app.podcastplayer.ui.components.AddedBadges
 import app.podcastplayer.ui.components.EpisodeRow
+import app.podcastplayer.ui.components.EpisodeSwipe
+import app.podcastplayer.ui.components.SwipeSetup
 
 private val filterLabels = linkedMapOf(
     EpisodeFilter.ALL to "All",
@@ -78,6 +81,7 @@ fun PodcastScreen(
     onDownload: (List<Long>) -> Unit,
     onOpenSettings: () -> Unit,
     onAddToPlaylist: (List<Long>) -> Unit = {},
+    swipe: SwipeSetup? = null,
 ) {
     var filter by remember { mutableStateOf(EpisodeFilter.ALL) }
     var newestFirst by remember { mutableStateOf(true) }
@@ -157,16 +161,19 @@ fun PodcastScreen(
                 item { Text("Nothing here.", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             items(shown, key = { it.id }) { e ->
-                EpisodeRow(
-                    e = e,
-                    selected = e.id in selected,
-                    onClick = {
-                        if (selected.isNotEmpty()) selected = if (e.id in selected) selected - e.id else selected + e.id
-                        else onOpenEpisode(e.id)
-                    },
-                    onLongClick = { selected = if (e.id in selected) selected - e.id else selected + e.id },
-                    onPlay = { onPlay(e.id) },
-                )
+                EpisodeSwipe(e.id, swipe, enabled = selected.isEmpty()) {
+                    EpisodeRow(
+                        e = e,
+                        selected = e.id in selected,
+                        onClick = {
+                            if (selected.isNotEmpty()) selected = if (e.id in selected) selected - e.id else selected + e.id
+                            else onOpenEpisode(e.id)
+                        },
+                        onLongClick = { selected = if (e.id in selected) selected - e.id else selected + e.id },
+                        onPlay = { onPlay(e.id) },
+                        badges = { AddedBadges(e.id, swipe) },
+                    )
+                }
             }
         }
     }

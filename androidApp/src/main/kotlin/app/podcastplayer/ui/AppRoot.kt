@@ -72,6 +72,9 @@ import app.podcastplayer.ui.screens.StatsScreen
 import app.podcastplayer.ui.screens.RecapScreen
 import app.podcastplayer.ui.screens.UpNextScreen
 import app.podcastplayer.ui.screens.RecentScreen
+import app.podcastplayer.data.SwipeAction
+import app.podcastplayer.ui.components.SwipeSettingsDialog
+import app.podcastplayer.ui.components.SwipeSetup
 
 private data class Tab(val route: String, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
 
@@ -106,6 +109,20 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
     val clips by vm.clips.collectAsStateWithLifecycle()
     val hits by vm.hits.collectAsStateWithLifecycle()
     var addToPlaylist by remember { mutableStateOf<List<Long>?>(null) }
+    val upIds by vm.upNextIds.collectAsStateWithLifecycle()
+    val inPlaylists by vm.playlistEpisodeIds.collectAsStateWithLifecycle()
+    var editSwipes by remember { mutableStateOf(false) }
+    val swipePlaylist = playlists.firstOrNull { it.id == settings.swipePlaylistId && !it.smart }
+    val swipe = SwipeSetup(settings.swipeRight, settings.swipeLeft, upIds, inPlaylists, swipePlaylist?.name) { id, action ->
+        when {
+            action.upNext && id in upIds -> vm.removeFromUpNextWithNote(id)
+            action == SwipeAction.PLAY_NEXT -> vm.playNext(listOf(id))
+            action == SwipeAction.PLAY_LAST -> vm.playLast(listOf(id))
+            action == SwipeAction.PLAYLIST ->
+                if (swipePlaylist != null) vm.addToPlaylist(swipePlaylist.id, listOf(id)) else addToPlaylist = listOf(id)
+            else -> Unit
+        }
+    }
     val snackbar = remember { SnackbarHostState() }
 
     // Unfolded inner screen: show Up Next and the player side by side.
@@ -198,24 +215,14 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                 composable("recent") {
                     val opts = settings.recent
                     val recent by remember(opts.window) { vm.recent(opts.window) }.collectAsStateWithLifecycle(null)
-                    val upIds by vm.upNextIds.collectAsStateWithLifecycle()
-                    val inPlaylists by vm.playlistEpisodeIds.collectAsStateWithLifecycle()
                     RecentScreen(
                         loaded = recent,
                         options = opts,
-                        upNextIds = upIds,
-                        inPlaylistIds = inPlaylists,
-                        playlists = playlists,
-                        swipePlaylistId = settings.swipePlaylistId,
+                        swipe = swipe,
                         onOptions = vm::updateRecent,
-                        onSetSwipePlaylist = vm::setSwipePlaylist,
+                        onEditSwipes = { editSwipes = true },
                         onOpenEpisode = { nav.navigate("episode/$it") },
                         onPlay = vm::play,
-                        onSwipeUpNext = { id -> if (id in upIds) vm.notify("Already in Up Next") else vm.playLast(listOf(id)) },
-                        onSwipePlaylist = { id ->
-                            val target = playlists.firstOrNull { it.id == settings.swipePlaylistId && !it.smart }
-                            if (target != null) vm.addToPlaylist(target.id, listOf(id)) else addToPlaylist = listOf(id)
-                        },
                         onPlayNext = { vm.playNext(it) },
                         onPlayLast = { vm.playLast(it) },
                         onAddToPlaylist = { addToPlaylist = it },
@@ -271,6 +278,7 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                             onPlayNext = { vm.playNext(it) },
                             onPlayLast = { vm.playLast(it) },
                             onAddToPlaylist = { addToPlaylist = it },
+                            swipe = swipe,
                         )
                     } else if (p != null) {
                         val entries by remember(id) { vm.playlistEntries(id) }.collectAsStateWithLifecycle(emptyList())
@@ -402,6 +410,7 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                         onConnectDropbox = vm::connectDropbox,
                         onFinishDropbox = vm::finishDropbox,
                         onExportNow = vm::exportNow,
+                        onEditSwipes = { editSwipes = true },
                     )
                 }
                 composable("player") {
@@ -424,6 +433,7 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                         onDownload = { vm.download(it, getNow = false) },
                         onOpenSettings = { showSettings = true },
                         onAddToPlaylist = { addToPlaylist = it },
+                        swipe = swipe,
                     )
                     val p = podcast
                     if (showSettings && p != null) {
@@ -520,6 +530,16 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                 }
             }
             if (busy != null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        if (editSwipes) {
+            SwipeSettingsDialog(
+                right = settings.swipeRight,
+                left = settings.swipeLeft,
+                playlists = playlists.filter { !it.smart },
+                playlistId = settings.swipePlaylistId,
+                onSave = { r, l, pid -> vm.setSwipes(r, l, pid); editSwipes = false },
+                onDismiss = { editSwipes = false },
+            )
         }
         addToPlaylist?.let { ids ->
             AddToPlaylistDialog(

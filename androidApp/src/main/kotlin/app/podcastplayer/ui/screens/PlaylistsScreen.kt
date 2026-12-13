@@ -48,7 +48,10 @@ import app.podcastplayer.core.rules.AutoAddRule
 import app.podcastplayer.core.util.Durations
 import app.podcastplayer.data.EpisodeWithPodcast
 import app.podcastplayer.data.PlaylistEntity
+import app.podcastplayer.ui.components.AddedBadges
 import app.podcastplayer.ui.components.EpisodeRow
+import app.podcastplayer.ui.components.EpisodeSwipe
+import app.podcastplayer.ui.components.SwipeSetup
 import app.podcastplayer.ui.components.ToggleRow
 
 /** All playlists, plus the way in to the auto-add rules. */
@@ -216,6 +219,7 @@ fun SmartPlaylistScreen(
     onPlayNext: (List<Long>) -> Unit,
     onPlayLast: (List<Long>) -> Unit,
     onAddToPlaylist: (List<Long>) -> Unit,
+    swipe: SwipeSetup? = null,
 ) {
     var selected by remember { mutableStateOf(setOf<Long>()) }
     val list = episodes.orEmpty()
@@ -264,15 +268,18 @@ fun SmartPlaylistScreen(
         LazyColumn(Modifier.fillMaxSize()) {
             items(list, key = { it.episode.id }) { item ->
                 val id = item.episode.id
-                EpisodeRow(
-                    e = item.episode,
-                    selected = id in selected,
-                    onClick = { if (selected.isNotEmpty()) selected = if (id in selected) selected - id else selected + id else onOpenEpisode(id) },
-                    onLongClick = { selected = if (id in selected) selected - id else selected + id },
-                    onPlay = { onPlay(id) },
-                    showArtworkUrl = item.artworkUrl,
-                    subtitle = item.podcastTitle,
-                )
+                EpisodeSwipe(id, swipe, enabled = selected.isEmpty()) {
+                    EpisodeRow(
+                        e = item.episode,
+                        selected = id in selected,
+                        onClick = { if (selected.isNotEmpty()) selected = if (id in selected) selected - id else selected + id else onOpenEpisode(id) },
+                        onLongClick = { selected = if (id in selected) selected - id else selected + id },
+                        onPlay = { onPlay(id) },
+                        showArtworkUrl = item.artworkUrl,
+                        subtitle = item.podcastTitle,
+                        badges = { AddedBadges(id, swipe) },
+                    )
+                }
             }
         }
     }

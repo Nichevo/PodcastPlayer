@@ -34,9 +34,12 @@ platforms can reuse the core later.
   weekday headings with the publish time on each row. Sort newest first (default), oldest first,
   shortest, longest, or by podcast; show the last 24 hours, 3 days, week, month or everything;
   hide played episodes and ones already added.
-- **Swipe to add**: swipe right to add an episode to Up Next, swipe left to add it to a playlist
-  (pick one each time, or set a default playlist from the menu). Rows show whether an episode is
-  already in Up Next or a playlist. Long-press to pick several and queue, add, mark or download them.
+- **Swipe actions** (New tab, podcast pages, smart playlists): by default swipe right to play
+  next (top of Up Next) and swipe left to add to the end of Up Next. Swiping an episode that's
+  already in Up Next removes it. Either direction can instead add to a playlist (ask each time or a
+  default playlist) or do nothing; change them in Settings or the New tab menu. Rows show whether an
+  episode is already in Up Next or a playlist. Long-press to pick several and queue, add, mark or
+  download them.
 - Adding a podcast moved from its own tab to the + button on the Podcasts tab.
 
 ## What works (Phase 2: rules and playlists)
