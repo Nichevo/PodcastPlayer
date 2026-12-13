@@ -2,6 +2,8 @@ package app.podcastplayer.ui.screens
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +16,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Done
@@ -23,7 +27,9 @@ import androidx.compose.material.icons.filled.RemoveDone
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.VerticalAlignTop
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -38,6 +44,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.fromHtml
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,6 +59,7 @@ import app.podcastplayer.core.library.EpisodeState
 import app.podcastplayer.data.DownloadState
 import app.podcastplayer.data.EpisodeEntity
 import app.podcastplayer.data.PodcastEntity
+import app.podcastplayer.data.isSubscribed
 import app.podcastplayer.ui.components.Artwork
 import app.podcastplayer.ui.components.AddedBadges
 import app.podcastplayer.ui.components.EpisodeRow
@@ -83,6 +96,8 @@ fun PodcastScreen(
     onOpenSettings: () -> Unit,
     onAddToPlaylist: (List<Long>) -> Unit = {},
     swipe: SwipeSetup? = null,
+    /** Subscribes to a show that's only here for an episode picked from guest search. */
+    onSubscribe: () -> Unit = {},
 ) {
     var filter by remember { mutableStateOf(EpisodeFilter.ALL) }
     var newestFirst by remember { mutableStateOf(true) }
@@ -148,6 +163,7 @@ fun PodcastScreen(
                             }
                         }
                     }
+                    PodcastAbout(podcast, onSubscribe)
                 }
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
@@ -175,6 +191,53 @@ fun PodcastScreen(
                         onPlay = { onPlay(e.id) },
                         badges = { AddedBadges(e.id, swipe) },
                     )
+                }
+            }
+        }
+    }
+}
+
+/** The show's own description (with its links), website, and a Subscribe button if not subscribed. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PodcastAbout(podcast: PodcastEntity, onSubscribe: () -> Unit) {
+    val linkColor = MaterialTheme.colorScheme.primary
+    val about = remember(podcast.description) {
+        podcast.description?.takeIf { it.isNotBlank() }?.let { d ->
+            AnnotatedString.fromHtml(
+                if ('<' in d) d else d.replace("\n", "<br>"),
+                linkStyles = TextLinkStyles(style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)),
+            )
+        }
+    }
+    var expanded by remember(podcast.id) { mutableStateOf(false) }
+    val uri = LocalUriHandler.current
+    Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
+        if (!podcast.isSubscribed) {
+            Text(
+                "You're not subscribed. Only episodes you picked from guest search are here.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(onClick = onSubscribe, modifier = Modifier.padding(vertical = 8.dp)) {
+                Icon(Icons.Filled.Add, null); Spacer(Modifier.width(6.dp)); Text("Subscribe")
+            }
+        }
+        if (about != null) {
+            Text(
+                about,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = if (expanded) Int.MAX_VALUE else 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (about != null) {
+                TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Less" else "More about the show") }
+            }
+            podcast.link?.takeIf { it.startsWith("http") }?.let { url ->
+                TextButton(onClick = { runCatching { uri.openUri(url) } }) {
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, null); Spacer(Modifier.width(6.dp)); Text("Website")
                 }
             }
         }

@@ -258,7 +258,8 @@ fun SettingsScreen(
 
             Section("Search")
             Text(
-                "Search uses Apple's free podcast directory. Add a free Podcast Index key (podcastindex.org) to search that instead.",
+                "Search uses Apple's free podcast directory. Add a free Podcast Index key (podcastindex.org) to search that " +
+                    "instead; Find a guest then also finds episodes where the publisher lists someone as a guest.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

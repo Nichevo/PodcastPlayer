@@ -18,12 +18,17 @@ interface PodcastDao {
            (SELECT COUNT(*) FROM episodes e WHERE e.podcastId = p.id AND e.played = 0) AS unplayedCount,
            (SELECT MAX(publishedAt) FROM episodes e WHERE e.podcastId = p.id) AS latestAt,
            (SELECT COALESCE(SUM(downloadedBytes), 0) FROM episodes e WHERE e.podcastId = p.id) AS downloadedBytes
-           FROM podcasts p ORDER BY latestAt DESC"""
+           FROM podcasts p WHERE p.subscribedAt > 0 ORDER BY latestAt DESC"""
     )
     fun observeAllWithCounts(): Flow<List<PodcastWithCounts>>
 
+    /** Every podcast row, including shows kept only for an episode picked from guest search. */
     @Query("SELECT * FROM podcasts ORDER BY title COLLATE NOCASE")
     suspend fun all(): List<PodcastEntity>
+
+    /** Podcasts actually subscribed to (refreshed, exported, listed). */
+    @Query("SELECT * FROM podcasts WHERE subscribedAt > 0 ORDER BY title COLLATE NOCASE")
+    suspend fun subscribed(): List<PodcastEntity>
 
     @Query("SELECT * FROM podcasts WHERE id = :id")
     fun observe(id: Long): Flow<PodcastEntity?>
@@ -72,7 +77,7 @@ interface EpisodeDao {
     @Query(
         """SELECT e.*, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
            FROM episodes e JOIN podcasts p ON p.id = e.podcastId
-           WHERE e.publishedAt >= :since ORDER BY e.publishedAt DESC LIMIT :limit"""
+           WHERE e.publishedAt >= :since AND p.subscribedAt > 0 ORDER BY e.publishedAt DESC LIMIT :limit"""
     )
     fun observeSince(since: Long, limit: Int): Flow<List<EpisodeWithPodcast>>
 
@@ -92,6 +97,18 @@ interface EpisodeDao {
 
     @Query("SELECT * FROM episodes WHERE id = :id")
     suspend fun get(id: Long): EpisodeEntity?
+
+    @Query("SELECT * FROM episodes WHERE podcastId = :podcastId AND (guid = :guid OR audioUrl = :audioUrl) LIMIT 1")
+    suspend fun find(podcastId: Long, guid: String, audioUrl: String): EpisodeEntity?
+
+    /** Candidates for guest search; [like] is a LIKE pattern, refined in code. */
+    @Query(
+        """SELECT e.*, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
+           FROM episodes e JOIN podcasts p ON p.id = e.podcastId
+           WHERE e.personsJson LIKE :like OR e.title LIKE :like OR e.showNotes LIKE :like
+           ORDER BY e.publishedAt DESC LIMIT 600"""
+    )
+    suspend fun mentioning(like: String): List<EpisodeWithPodcast>
 
     @Query("SELECT * FROM episodes WHERE id IN (:ids)")
     suspend fun getAll(ids: List<Long>): List<EpisodeEntity>

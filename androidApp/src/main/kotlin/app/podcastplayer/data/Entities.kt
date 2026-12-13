@@ -14,6 +14,10 @@ data class PodcastEntity(
     val description: String? = null,
     val imageUrl: String? = null,
     val link: String? = null,
+    /**
+     * When the podcast was subscribed. 0 means not subscribed: the show is only kept because an
+     * episode of it was picked from guest search, so it isn't listed, refreshed or exported.
+     */
     val subscribedAt: Long = System.currentTimeMillis(),
     val lastRefreshedAt: Long = 0,
     val lastRefreshError: String? = null,
@@ -33,6 +37,9 @@ data class PodcastEntity(
     /** Skip detected ads without asking (with an undo). Off: ads are only marked, with a tap to skip. */
     @ColumnInfo(defaultValue = "0") val autoSkipAds: Boolean = false,
 )
+
+/** False for a show kept only for episodes picked from guest search. */
+val PodcastEntity.isSubscribed: Boolean get() = subscribedAt > 0
 
 object DownloadState {
     const val NONE = 0
