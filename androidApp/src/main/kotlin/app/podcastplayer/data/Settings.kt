@@ -11,6 +11,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import app.podcastplayer.core.download.DownloadSettings
 import app.podcastplayer.core.download.NetworkPolicy
+import app.podcastplayer.core.library.RecentOptions
+import app.podcastplayer.core.library.RecentSort
+import app.podcastplayer.core.library.RecentWindow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -37,7 +40,22 @@ data class AppSettings(
     /** Mark ad breaks found in transcripts and chapters. */
     val detectAds: Boolean = true,
     val export: ExportSettings = ExportSettings(),
+    /** Sort and filters on the New tab. */
+    val recent: RecentOptions = RecentOptions(),
+    /** What swiping an episode right / left does in episode lists. */
+    val swipeRight: SwipeAction = SwipeAction.PLAY_NEXT,
+    val swipeLeft: SwipeAction = SwipeAction.PLAY_LAST,
+    /** Playlist that the "Add to playlist" swipe uses; 0 = ask each time. */
+    val swipePlaylistId: Long = 0,
 )
+
+/** A swipe on an episode row. The Up Next actions remove an episode that's already queued. */
+enum class SwipeAction(val label: String, val verb: String, val upNext: Boolean) {
+    PLAY_NEXT("Play next", "play next", true),
+    PLAY_LAST("End of Up Next", "add to the end of Up Next", true),
+    PLAYLIST("Add to playlist", "add to a playlist", false),
+    NONE("Nothing", "do nothing", false),
+}
 
 object ExportTargetKind {
     const val OFF = "off"
@@ -101,6 +119,13 @@ class SettingsStore(private val context: Context) {
         val exportTranscripts = booleanPreferencesKey("export_transcripts")
         val lastExportAt = longPreferencesKey("last_export_at")
         val lastExportMessage = stringPreferencesKey("last_export_message")
+        val recentSort = stringPreferencesKey("recent_sort")
+        val recentWindow = stringPreferencesKey("recent_window")
+        val recentUnplayed = booleanPreferencesKey("recent_unplayed_only")
+        val recentHideQueued = booleanPreferencesKey("recent_hide_queued")
+        val swipePlaylist = longPreferencesKey("swipe_playlist_id")
+        val swipeRight = stringPreferencesKey("swipe_right")
+        val swipeLeft = stringPreferencesKey("swipe_left")
     }
 
     val flow: Flow<AppSettings> = context.dataStore.data.map { it.toSettings() }
@@ -144,6 +169,15 @@ class SettingsStore(private val context: Context) {
                 lastExportAt = this[K.lastExportAt] ?: 0,
                 lastExportMessage = this[K.lastExportMessage] ?: "",
             ),
+            recent = RecentOptions(
+                sort = this[K.recentSort]?.let { runCatching { RecentSort.valueOf(it) }.getOrNull() } ?: RecentSort.NEWEST,
+                window = this[K.recentWindow]?.let { runCatching { RecentWindow.valueOf(it) }.getOrNull() } ?: RecentWindow.WEEK,
+                unplayedOnly = this[K.recentUnplayed] ?: true,
+                hideQueued = this[K.recentHideQueued] ?: false,
+            ),
+            swipeRight = this[K.swipeRight]?.let { runCatching { SwipeAction.valueOf(it) }.getOrNull() } ?: SwipeAction.PLAY_NEXT,
+            swipeLeft = this[K.swipeLeft]?.let { runCatching { SwipeAction.valueOf(it) }.getOrNull() } ?: SwipeAction.PLAY_LAST,
+            swipePlaylistId = this[K.swipePlaylist] ?: 0L,
         )
     }
 
@@ -180,6 +214,13 @@ class SettingsStore(private val context: Context) {
             p[K.exportTranscripts] = s.export.includeTranscripts
             p[K.lastExportAt] = s.export.lastExportAt
             p[K.lastExportMessage] = s.export.lastExportMessage
+            p[K.recentSort] = s.recent.sort.name
+            p[K.recentWindow] = s.recent.window.name
+            p[K.recentUnplayed] = s.recent.unplayedOnly
+            p[K.recentHideQueued] = s.recent.hideQueued
+            p[K.swipePlaylist] = s.swipePlaylistId
+            p[K.swipeRight] = s.swipeRight.name
+            p[K.swipeLeft] = s.swipeLeft.name
         }
     }
 }
