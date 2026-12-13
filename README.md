@@ -45,16 +45,42 @@ platforms can reuse the core later.
 - Finished episodes leave playlists as well as Up Next. Expiry, trims and playlist changes are
   logged for future statistics.
 
+## What works (Phase 3: transcripts, clips and ads)
+
+- **Publisher transcripts**: Podcasting 2.0 transcript links (JSON, WebVTT, SRT, HTML, plain
+  text) are fetched when an episode downloads, or on request, and merged into readable lines.
+- **On-device transcription**: free and private, using [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
+  (MIT) built into the app. Pick and download a model in Settings (Tiny, Base, Small, or a
+  multilingual Base). Downloaded episodes are transcribed in the background, Up Next first,
+  only while charging by default; "Transcribe" on an episode does it right away.
+- **Follow-along transcript**: the current line is highlighted and kept in view, tap a line to
+  play from there, find within the episode, and the current line shows under the player title.
+- **Search across every transcript** (SQLite full-text index): words, prefixes or "a phrase";
+  tap a hit to play from that moment or open the transcript there.
+- **Clips**: in the player, tap Clip at the start and again at the end, or save the last 30
+  seconds; in a transcript, long-press a line and tap more lines to choose the words. Each clip
+  keeps its time range and transcript text, plus the audio cut from the downloaded file without
+  re-encoding (MP3 frames, or AAC / Opus / Vorbis remuxed). Share a clip's audio and text, add a
+  note, and export everything as a zip (`clips.md`, `clips.json` and the audio files).
+- **Ads**: ad breaks are found in on-device transcripts (sponsor phrases such as "brought to you
+  by" or "promo code", grown over the surrounding lines and ended by "back to the show") and in
+  chapters titled as ads. They show on the progress bar, "Skip ad" lights up and jumps to the
+  end of the break, and the notification, lock screen and car get a Skip ad button. Per podcast,
+  ads can be skipped automatically, with an undo. Ads are inserted per download, so detection
+  runs on each downloaded file, and podcasts with automatic skipping are always transcribed on
+  the phone rather than from the publisher's transcript.
+
 ## Project layout
 
 | Module | Contents |
 | --- | --- |
-| `shared` | Platform-independent Kotlin: XML, RSS and OPML parsing, Up Next operations, download and storage rules, auto-add rules, smart playlists, expiry and trim, playback event model. Unit-tested on the JVM. |
-| `androidApp` | Compose UI, Media3 playback service, Room database, WorkManager downloads. |
+| `shared` | Platform-independent Kotlin: XML, RSS and OPML parsing, Up Next operations, download and storage rules, auto-add rules, smart playlists, expiry and trim, transcript parsing and search queries, ad detection, MP3 frame cutting, clip export, playback event model. Unit-tested on the JVM. |
+| `androidApp` | Compose UI, Media3 playback service, Room database, WorkManager downloads and transcription, whisper.cpp JNI bridge (`src/main/cpp`, arm64 only). |
 
 ## Building
 
-Requires JDK 17+ and the Android SDK.
+Requires JDK 17+ and the Android SDK, with the NDK and CMake for the on-device transcription
+library (Gradle installs them if missing; CMake fetches whisper.cpp at a pinned commit).
 
 ```sh
 ./gradlew :shared:jvmTest                 # core tests
