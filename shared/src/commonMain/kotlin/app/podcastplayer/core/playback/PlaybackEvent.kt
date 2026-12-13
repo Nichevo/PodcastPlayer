@@ -13,6 +13,8 @@ enum class PlaybackEventType {
     FAVOURITED, UNFAVOURITED, SLEEP_TIMER_STOP,
     // Phase 2: rules, playlists and trimming
     EXPIRED, SKIP_INTRO, SKIP_OUTRO, ADDED_TO_PLAYLIST, REMOVED_FROM_PLAYLIST,
+    // Phase 3: transcripts, clips and ads
+    AD_AUTO_SKIPPED, AD_SKIP_UNDONE, CLIP_SAVED, TRANSCRIPT_SEEK,
 }
 
 /** Where the audio was going, useful for "how I listened" statistics. */
