@@ -20,7 +20,19 @@ data class DownloadSettings(
     val largeDownloadWarnBytes: Long = 200L * 1024 * 1024,
     val deleteAfterPlayed: Boolean = true,
     val keepFavourites: Boolean = true,
-)
+    /**
+     * Automatic downloads are paused until this time (epoch millis), e.g. on plane Wi-Fi.
+     * 0 = not paused; [PAUSED_UNTIL_TURNED_ON] = paused until the user turns them back on.
+     * "Get now" still works while paused.
+     */
+    val autoPausedUntil: Long = 0,
+) {
+    fun autoPaused(nowMillis: Long): Boolean = autoPausedUntil > nowMillis
+
+    companion object {
+        const val PAUSED_UNTIL_TURNED_ON = Long.MAX_VALUE
+    }
+}
 
 /** Per-podcast overrides; null means "use the global setting". */
 @Serializable
@@ -32,13 +44,14 @@ data class PodcastDownloadOverrides(
 
 enum class Network { NONE, WIFI, CELLULAR }
 
-enum class DownloadDecision { NOW, WAIT_FOR_WIFI, WAIT_FOR_CHARGING, NOT_ALLOWED }
+enum class DownloadDecision { NOW, WAIT_FOR_WIFI, WAIT_FOR_CHARGING, NOT_ALLOWED, PAUSED }
 
 object DownloadRules {
 
     /**
      * Whether an episode may download right now.
-     * [userOverride] is the per-episode "Get now" button: it downloads once on any network.
+     * [userOverride] is the per-episode "Get now" button: it downloads once on any network,
+     * even while automatic downloads are paused.
      */
     fun decide(
         settings: DownloadSettings,
@@ -46,9 +59,11 @@ object DownloadRules {
         network: Network,
         charging: Boolean,
         userOverride: Boolean,
+        nowMillis: Long = 0,
     ): DownloadDecision {
         if (network == Network.NONE) return DownloadDecision.WAIT_FOR_WIFI
         if (userOverride) return DownloadDecision.NOW
+        if (settings.autoPaused(nowMillis)) return DownloadDecision.PAUSED
         val policy = overrides?.network ?: settings.network
         if (policy == NetworkPolicy.NEVER) return DownloadDecision.NOT_ALLOWED
         if (policy == NetworkPolicy.WIFI_ONLY && network != Network.WIFI) return DownloadDecision.WAIT_FOR_WIFI

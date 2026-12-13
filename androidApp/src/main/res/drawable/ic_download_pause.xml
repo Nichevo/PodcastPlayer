@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Download arrow with a pause badge: used for the Quick Settings tile and the "paused" notification. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M11,3h2v8.2l2.6,-2.6 1.4,1.4 -5,5 -5,-5 1.4,-1.4 2.6,2.6z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M5,18h8v2h-8z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M15,15h2v6h-2zM19,15h2v6h-2z" />
+</vector>

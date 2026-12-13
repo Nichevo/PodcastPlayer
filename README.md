@@ -13,6 +13,8 @@ platforms can reuse the core later.
   charging-only, and a per-episode **Get now** that downloads once on any network.
   Keep rule: latest N episodes of each podcast (default 3) plus everything in Up Next.
   Storage cap, minimum free space, delete-after-played, favourites protected.
+  **Pause auto-downloads** (for plane or hotel Wi-Fi) from Settings, a Quick Settings tile or
+  the download notification, for 1/3/8/24 hours or until turned back on; **Get now** still works.
 - **Up Next**: drag to reorder, swipe to remove, play next / play last, auto-add new episodes
   per podcast. The player's playlist mirrors Up Next; finished episodes leave the queue.
 - **Podcast page**: All / Unplayed / In progress / Played / Favourites / Downloaded filters,

@@ -21,7 +21,14 @@ object Downloads {
     private const val SYNC_PERIODIC = "sync-periodic"
     private const val SYNC_NOW = "sync-now"
 
+    /** Tag on automatic (not "Get now") downloads, so pausing can cancel them. */
+    const val TAG_AUTO = "auto-download"
+    private const val EPISODE_TAG_PREFIX = "episode:"
+
     fun downloadName(episodeId: Long) = "download-$episodeId"
+
+    fun episodeIdOf(tags: Set<String>): Long? =
+        tags.firstOrNull { it.startsWith(EPISODE_TAG_PREFIX) }?.removePrefix(EPISODE_TAG_PREFIX)?.toLongOrNull()
 
     fun overridesOf(p: PodcastEntity?) = p?.let {
         PodcastDownloadOverrides(
@@ -48,6 +55,7 @@ object Downloads {
     /**
      * Queues a download. Automatic downloads wait for the network the rules allow;
      * [getNow] is the per-episode override that downloads once on any network.
+     * Returns false (and queues nothing) for an automatic download while automatic downloads are paused.
      */
     fun enqueue(
         context: Context,
@@ -55,7 +63,8 @@ object Downloads {
         settings: AppSettings,
         podcast: PodcastEntity?,
         getNow: Boolean,
-    ) {
+    ): Boolean {
+        if (!getNow && settings.download.autoPaused(System.currentTimeMillis())) return false
         val policy = overridesOf(podcast)?.network ?: settings.download.network
         val constraints = Constraints.Builder().apply {
             when {
@@ -68,12 +77,15 @@ object Downloads {
         }.build()
         val req = OneTimeWorkRequestBuilder<DownloadWorker>()
             .setConstraints(constraints)
-            .setInputData(workDataOf(DownloadWorker.KEY_EPISODE to episodeId))
+            .setInputData(workDataOf(DownloadWorker.KEY_EPISODE to episodeId, DownloadWorker.KEY_GET_NOW to getNow))
             .addTag("download")
+            .addTag("$EPISODE_TAG_PREFIX$episodeId")
+            .apply { if (!getNow) addTag(TAG_AUTO) }
             .apply { if (getNow) setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST) }
             .build()
         WorkManager.getInstance(context)
             .enqueueUniqueWork(downloadName(episodeId), if (getNow) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, req)
+        return true
     }
 
     fun cancel(context: Context, episodeId: Long) {

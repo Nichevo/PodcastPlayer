@@ -11,6 +11,7 @@ import app.podcastplayer.data.AppSettings
 import app.podcastplayer.data.DownloadState
 import app.podcastplayer.data.EpisodeEntity
 import app.podcastplayer.data.PodcastEntity
+import app.podcastplayer.download.DownloadPause
 import app.podcastplayer.download.Downloads
 import app.podcastplayer.download.SyncWorker
 import app.podcastplayer.core.rules.AutoAddRule
@@ -123,8 +124,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         for (e in repo.db.episodes().getAll(ids)) {
             if (e.downloadState == DownloadState.DONE || e.downloadState == DownloadState.DOWNLOADING) continue
             val p = repo.db.podcasts().get(e.podcastId)
-            repo.db.episodes().setDownload(e.id, DownloadState.QUEUED, 0f, null, 0, null)
-            Downloads.enqueue(getApplication(), e.id, s, p, getNow = false)
+            if (Downloads.enqueue(getApplication(), e.id, s, p, getNow = false)) {
+                repo.db.episodes().setDownload(e.id, DownloadState.QUEUED, 0f, null, 0, null)
+            }
         }
     }
 
@@ -137,12 +139,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ----- Downloads -----
     fun download(ids: List<Long>, getNow: Boolean) = viewModelScope.launch {
         val s = repo.settings.current()
+        var queued = 0
         for (e in repo.db.episodes().getAll(ids)) {
             if (e.downloadState == DownloadState.DONE) continue
-            repo.db.episodes().setDownload(e.id, DownloadState.QUEUED, 0f, null, 0, null)
-            Downloads.enqueue(getApplication(), e.id, s, repo.db.podcasts().get(e.podcastId), getNow)
+            if (Downloads.enqueue(getApplication(), e.id, s, repo.db.podcasts().get(e.podcastId), getNow)) {
+                repo.db.episodes().setDownload(e.id, DownloadState.QUEUED, 0f, null, 0, null)
+                queued++
+            }
         }
-        say(if (getNow) "Downloading now" else "Queued for download")
+        say(
+            when {
+                getNow -> "Downloading now"
+                queued == 0 && s.download.autoPaused(System.currentTimeMillis()) -> "Auto-downloads are paused. Use Get now to download anyway."
+                else -> "Queued for download"
+            }
+        )
+    }
+
+    /** Pause automatic downloads until [untilMillis] (or until turned back on), or resume them with 0. */
+    fun setAutoDownloadsPaused(untilMillis: Long) = podcastApp.appScope.launch {
+        if (untilMillis == 0L) DownloadPause.resume(podcastApp) else DownloadPause.pause(podcastApp, untilMillis)
     }
 
     fun deleteDownload(e: EpisodeEntity) = viewModelScope.launch(Dispatchers.IO) {
