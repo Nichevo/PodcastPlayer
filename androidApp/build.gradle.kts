@@ -1,5 +1,13 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
+// Release signing comes from environment variables (GitHub Actions secrets in CI).
+// Without them, builds still work and fall back to the debug key.
+val signingStoreFile: String? = System.getenv("SIGNING_STORE_FILE")?.takeIf { it.isNotBlank() }
+val hasReleaseKey = signingStoreFile != null && file(signingStoreFile).exists()
+
+// Every CI build gets a higher versionCode so a newer APK installs over an older one.
+val buildNumber: Int = System.getenv("BUILD_NUMBER")?.toIntOrNull() ?: 1
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -18,18 +26,35 @@ android {
         applicationId = "app.podcastplayer"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = buildNumber
+        versionName = "0.1.$buildNumber"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (hasReleaseKey) {
+            create("release") {
+                storeFile = file(signingStoreFile!!)
+                storePassword = System.getenv("SIGNING_STORE_PASSWORD")
+                keyAlias = System.getenv("SIGNING_KEY_ALIAS")
+                keyPassword = System.getenv("SIGNING_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            // Separate app id so a debug build can sit next to the release build on the phone.
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            if (hasReleaseKey) signingConfig = signingConfigs.getByName("release")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Sideloaded personal build: signed with the debug key unless a release key is configured locally.
-            signingConfig = signingConfigs.getByName("debug")
+            // Signed with the stable release key when configured, otherwise the debug key.
+            signingConfig = signingConfigs.getByName(if (hasReleaseKey) "release" else "debug")
         }
     }
 
