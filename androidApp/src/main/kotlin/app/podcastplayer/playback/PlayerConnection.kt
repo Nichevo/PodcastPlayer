@@ -126,6 +126,7 @@ class PlayerConnection(private val context: Context) {
 
     fun skipAd() = send(Commands.skipAd)
     fun undoAdSkip() = send(Commands.undoAdSkip)
+    fun nextEpisode() = send(Commands.nextEpisode)
 
     /** Seeks within [episodeId] if it is the loaded episode, and plays. Returns false if another episode is loaded. */
     fun seekIfCurrent(episodeId: Long, positionMs: Long): Boolean {
