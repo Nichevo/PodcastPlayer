@@ -1,0 +1,39 @@
+package app.podcastplayer.core.queue
+
+/**
+ * Pure operations on the Up Next queue, an ordered list of episode ids.
+ * Every operation returns a new list and keeps ids unique.
+ */
+object UpNext {
+
+    /** Insert right after the currently playing episode (or at the top if nothing is playing). */
+    fun playNext(queue: List<Long>, episodeIds: List<Long>, currentId: Long? = null): List<Long> {
+        val incoming = episodeIds.distinct().filter { it != currentId }
+        val rest = queue.filterNot { it in incoming }
+        val anchor = currentId?.let { rest.indexOf(it) } ?: -1
+        val at = anchor + 1
+        return rest.take(at) + incoming + rest.drop(at)
+    }
+
+    fun playLast(queue: List<Long>, episodeIds: List<Long>): List<Long> {
+        val incoming = episodeIds.distinct()
+        return queue.filterNot { it in incoming } + incoming
+    }
+
+    fun remove(queue: List<Long>, episodeIds: Collection<Long>): List<Long> = queue.filterNot { it in episodeIds }
+
+    /** Moves the item at [from] to [to], both indexes in the current list. */
+    fun move(queue: List<Long>, from: Int, to: Int): List<Long> {
+        if (from !in queue.indices || to !in queue.indices || from == to) return queue
+        val m = queue.toMutableList()
+        val item = m.removeAt(from)
+        m.add(to, item)
+        return m
+    }
+
+    /** What plays after [currentId] finishes: the next entry, or null at the end. */
+    fun nextAfter(queue: List<Long>, currentId: Long): Long? {
+        val i = queue.indexOf(currentId)
+        return if (i < 0) queue.firstOrNull() else queue.getOrNull(i + 1)
+    }
+}

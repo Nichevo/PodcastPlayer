@@ -1,0 +1,88 @@
+package app.podcastplayer.core.download
+
+/** What the storage planner needs to know about one episode. */
+data class StoredEpisode(
+    val id: Long,
+    val podcastId: Long,
+    val publishedAtMillis: Long,
+    /** Bytes on disk, 0 when not downloaded. */
+    val downloadedBytes: Long,
+    val played: Boolean,
+    val inUpNext: Boolean,
+    val favourite: Boolean,
+    val lastPlayedAtMillis: Long? = null,
+)
+
+data class StoragePlan(
+    /** Episodes that should be downloaded, most wanted first. */
+    val toDownload: List<Long>,
+    /** Downloaded episodes to delete, in deletion order. */
+    val toDelete: List<Long>,
+)
+
+/**
+ * Applies the keep rule: keep the latest N unplayed episodes of every podcast,
+ * plus everything in Up Next (and favourites, if enabled). Then enforces the
+ * storage cap by deleting the oldest played files first; Up Next is never touched.
+ */
+object StoragePlanner {
+
+    fun plan(
+        episodes: List<StoredEpisode>,
+        settings: DownloadSettings,
+        keepLatestByPodcast: (podcastId: Long) -> Int,
+        autoDownloadByPodcast: (podcastId: Long) -> Boolean,
+        upNextOrder: List<Long>,
+        averageEpisodeBytes: Long = 50L * 1024 * 1024,
+    ): StoragePlan {
+        val byId = episodes.associateBy { it.id }
+
+        val latest = episodes.groupBy { it.podcastId }.flatMap { (podcastId, list) ->
+            if (!autoDownloadByPodcast(podcastId)) emptyList()
+            else list.sortedByDescending { it.publishedAtMillis }.take(keepLatestByPodcast(podcastId))
+                .filterNot { it.played }
+        }
+        val queued = upNextOrder.mapNotNull { byId[it] }
+        val favourites = if (settings.keepFavourites) episodes.filter { it.favourite } else emptyList()
+
+        // Order matters: queued first (in queue order), then newest releases.
+        val wanted = LinkedHashSet<Long>()
+        queued.forEach { wanted += it.id }
+        latest.sortedByDescending { it.publishedAtMillis }.forEach { wanted += it.id }
+        val protected = wanted + favourites.filter { it.downloadedBytes > 0 }.map { it.id }
+
+        val downloaded = episodes.filter { it.downloadedBytes > 0 }
+        val toDelete = mutableListOf<Long>()
+
+        // 1) Played and not wanted: delete if the setting says so.
+        if (settings.deleteAfterPlayed) {
+            downloaded.filter { it.played && it.id !in protected }
+                .sortedBy { it.lastPlayedAtMillis ?: it.publishedAtMillis }
+                .forEach { toDelete += it.id }
+        }
+
+        // 2) Fit under the cap, counting planned downloads at an estimated size.
+        val queuedSet = queued.map { it.id }.toSet()
+        var used = downloaded.filter { it.id !in toDelete }.sumOf { it.downloadedBytes }
+        val toDownload = mutableListOf<Long>()
+        for (id in wanted) {
+            val e = byId[id] ?: continue
+            if (e.downloadedBytes > 0) continue
+            if (used + averageEpisodeBytes > settings.storageCapBytes) {
+                // Make room from unwanted files, oldest played first, then oldest unplayed.
+                val victims = downloaded.filter { it.id !in toDelete && it.id !in protected }
+                    .sortedWith(compareBy<StoredEpisode>({ !it.played }, { it.lastPlayedAtMillis ?: it.publishedAtMillis }))
+                for (v in victims) {
+                    if (used + averageEpisodeBytes <= settings.storageCapBytes) break
+                    toDelete += v.id
+                    used -= v.downloadedBytes
+                }
+            }
+            if (used + averageEpisodeBytes <= settings.storageCapBytes || id in queuedSet) {
+                toDownload += id
+                used += averageEpisodeBytes
+            }
+        }
+        return StoragePlan(toDownload, toDelete)
+    }
+}

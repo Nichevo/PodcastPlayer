@@ -1,0 +1,97 @@
+package app.podcastplayer.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import app.podcastplayer.core.download.NetworkPolicy
+import app.podcastplayer.core.playback.Speed
+import app.podcastplayer.data.AppSettings
+import app.podcastplayer.data.PodcastEntity
+
+/** Per-podcast overrides of the global download, speed and Up Next defaults. */
+@Composable
+fun PodcastSettingsDialog(
+    podcast: PodcastEntity,
+    global: AppSettings,
+    onSave: (PodcastEntity) -> Unit,
+    onUnsubscribe: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var p by remember { mutableStateOf(podcast) }
+    var confirmUnsub by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Settings for this podcast") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SwitchRow("Download new episodes", p.autoDownload) { p = p.copy(autoDownload = it) }
+                SwitchRow("Add new episodes to Up Next", p.autoAddToUpNext) { p = p.copy(autoAddToUpNext = it) }
+
+                Text("Download over", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = p.networkOverride == null, onClick = { p = p.copy(networkOverride = null) }, label = { Text("Default") })
+                    FilterChip(
+                        selected = p.networkOverride == NetworkPolicy.WIFI_ONLY.name,
+                        onClick = { p = p.copy(networkOverride = NetworkPolicy.WIFI_ONLY.name) },
+                        label = { Text("Wi-Fi") },
+                    )
+                    FilterChip(
+                        selected = p.networkOverride == NetworkPolicy.WIFI_AND_CELLULAR.name,
+                        onClick = { p = p.copy(networkOverride = NetworkPolicy.WIFI_AND_CELLULAR.name) },
+                        label = { Text("Any") },
+                    )
+                }
+
+                val keep = p.keepLatest ?: global.download.keepLatestPerPodcast
+                Text(
+                    "Keep latest $keep downloaded" + if (p.keepLatest == null) " (default)" else "",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Slider(value = keep.toFloat(), onValueChange = { p = p.copy(keepLatest = it.toInt()) }, valueRange = 0f..10f, steps = 9)
+
+                val speed = p.speed ?: global.defaultSpeed
+                Text("Speed ${Speed.label(speed)}" + if (p.speed == null) " (default)" else "", style = MaterialTheme.typography.labelLarge)
+                Slider(
+                    value = speed,
+                    onValueChange = { p = p.copy(speed = Speed.normalize(it)) },
+                    valueRange = Speed.MIN..Speed.MAX,
+                )
+                if (p.speed != null) TextButton(onClick = { p = p.copy(speed = null) }) { Text("Use default speed") }
+
+                TextButton(onClick = { confirmUnsub = true }) {
+                    Text(if (confirmUnsub) "Tap again to unsubscribe" else "Unsubscribe", color = MaterialTheme.colorScheme.error)
+                }
+                if (confirmUnsub) TextButton(onClick = onUnsubscribe) { Text("Unsubscribe and delete downloads", color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(p) }) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
