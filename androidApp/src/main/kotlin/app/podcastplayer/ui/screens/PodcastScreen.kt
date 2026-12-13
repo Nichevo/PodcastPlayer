@@ -16,7 +16,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
@@ -32,7 +31,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.podcastplayer.core.library.EpisodeFilter
@@ -50,6 +49,8 @@ import app.podcastplayer.data.EpisodeEntity
 import app.podcastplayer.data.PodcastEntity
 import app.podcastplayer.ui.components.Artwork
 import app.podcastplayer.ui.components.EpisodeRow
+import app.podcastplayer.ui.components.SelectionAction
+import app.podcastplayer.ui.components.SelectionTopBar
 
 private val filterLabels = linkedMapOf(
     EpisodeFilter.ALL to "All",
@@ -105,20 +106,21 @@ fun PodcastScreen(
                 },
             )
         } else {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                title = { Text("${selected.size} selected") },
-                navigationIcon = { IconButton(onClick = { selected = emptySet() }) { Icon(Icons.Filled.Close, "Clear selection") } },
-                actions = {
-                    val ids = shown.filter { it.id in selected }.map { it.id }.let { if (newestFirst) it.reversed() else it }
-                    IconButton(onClick = { selected = shown.map { it.id }.toSet() }) { Icon(Icons.Filled.DoneAll, "Select all shown") }
-                    IconButton(onClick = { onPlayNext(ids); selected = emptySet() }) { Icon(Icons.Filled.VerticalAlignTop, "Play next") }
-                    IconButton(onClick = { onPlayLast(ids); selected = emptySet() }) { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, "Play last") }
-                    IconButton(onClick = { onAddToPlaylist(ids); selected = emptySet() }) { Icon(Icons.AutoMirrored.Filled.QueueMusic, "Add to playlist") }
-                    IconButton(onClick = { onSetPlayed(ids, true); selected = emptySet() }) { Icon(Icons.Filled.Done, "Mark played") }
-                    IconButton(onClick = { onSetPlayed(ids, false); selected = emptySet() }) { Icon(Icons.Filled.RemoveDone, "Mark unplayed") }
-                    IconButton(onClick = { onDownload(ids); selected = emptySet() }) { Icon(Icons.Filled.Download, "Download") }
-                },
+            val ids = shown.filter { it.id in selected }.map { it.id }.let { if (newestFirst) it.reversed() else it }
+            fun act(label: String, icon: ImageVector, run: () -> Unit) = SelectionAction(label, icon) { run(); selected = emptySet() }
+            SelectionTopBar(
+                count = selected.size,
+                onClear = { selected = emptySet() },
+                // Most-used first; whatever doesn't fit the screen width goes into the overflow menu.
+                actions = listOf(
+                    act("Play next", Icons.Filled.VerticalAlignTop) { onPlayNext(ids) },
+                    act("Add to Up Next", Icons.AutoMirrored.Filled.PlaylistAdd) { onPlayLast(ids) },
+                    act("Download", Icons.Filled.Download) { onDownload(ids) },
+                    act("Mark played", Icons.Filled.Done) { onSetPlayed(ids, true) },
+                    act("Add to playlist", Icons.AutoMirrored.Filled.QueueMusic) { onAddToPlaylist(ids) },
+                    act("Mark unplayed", Icons.Filled.RemoveDone) { onSetPlayed(ids, false) },
+                    SelectionAction("Select all shown", Icons.Filled.DoneAll) { selected = shown.map { it.id }.toSet() },
+                ),
             )
         }
 
