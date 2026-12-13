@@ -17,7 +17,8 @@ interface PodcastDao {
         """SELECT p.*,
            (SELECT COUNT(*) FROM episodes e WHERE e.podcastId = p.id AND e.played = 0) AS unplayedCount,
            (SELECT MAX(publishedAt) FROM episodes e WHERE e.podcastId = p.id) AS latestAt,
-           (SELECT COALESCE(SUM(downloadedBytes), 0) FROM episodes e WHERE e.podcastId = p.id) AS downloadedBytes
+           (SELECT COALESCE(SUM(downloadedBytes), 0) FROM episodes e WHERE e.podcastId = p.id) AS downloadedBytes,
+           (SELECT COUNT(*) FROM transcripts t JOIN episodes e ON e.id = t.episodeId WHERE e.podcastId = p.id AND t.status = 3) AS transcriptCount
            FROM podcasts p ORDER BY latestAt DESC"""
     )
     fun observeAllWithCounts(): Flow<List<PodcastWithCounts>>
@@ -307,6 +308,10 @@ interface TranscriptDao {
 
     @Query("SELECT COUNT(*) FROM transcripts WHERE status = 3")
     fun observeDoneCount(): Flow<Int>
+
+    /** Every episode's transcript state, for the badges on episode lists. */
+    @Query("SELECT episodeId, status FROM transcripts")
+    fun observeStatuses(): Flow<List<TranscriptStatusRow>>
 
     @Upsert
     suspend fun upsert(t: TranscriptEntity)
