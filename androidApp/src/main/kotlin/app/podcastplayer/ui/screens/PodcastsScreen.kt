@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Refresh
@@ -41,11 +42,13 @@ fun PodcastsScreen(
     onSearchTranscripts: () -> Unit = {},
     onOpenClips: () -> Unit = {},
     onOpenStats: () -> Unit = {},
+    onAdd: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             title = { Text("Podcasts") },
             actions = {
+                IconButton(onClick = onAdd) { Icon(Icons.Filled.Add, "Add a podcast") }
                 IconButton(onClick = onOpenStats) { Icon(Icons.Filled.BarChart, "Listening stats") }
                 IconButton(onClick = onSearchTranscripts) { Icon(Icons.Filled.Search, "Search transcripts") }
                 IconButton(onClick = onOpenClips) { Icon(Icons.Filled.ContentCut, "Clips") }
@@ -53,7 +56,7 @@ fun PodcastsScreen(
             },
         )
         if (podcasts.isEmpty()) {
-            EmptyState("No podcasts yet", "Use Add to search, paste a feed link, or import an OPML file from your old app.")
+            EmptyState("No podcasts yet", "Tap + to search, paste a feed link, or import an OPML file from your old app.")
             return
         }
         LazyVerticalGrid(

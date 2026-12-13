@@ -28,6 +28,17 @@ platforms can reuse the core later.
   from day one for future statistics.
 - Large screens and unfolded foldables show Up Next and the player side by side.
 
+## New episodes tab
+
+- **New**: recent episodes from every podcast in one list, grouped under Today / Yesterday /
+  weekday headings with the publish time on each row. Sort newest first (default), oldest first,
+  shortest, longest, or by podcast; show the last 24 hours, 3 days, week, month or everything;
+  hide played episodes and ones already added.
+- **Swipe to add**: swipe right to add an episode to Up Next, swipe left to add it to a playlist
+  (pick one each time, or set a default playlist from the menu). Rows show whether an episode is
+  already in Up Next or a playlist. Long-press to pick several and queue, add, mark or download them.
+- Adding a podcast moved from its own tab to the + button on the Podcasts tab.
+
 ## What works (Phase 2: rules and playlists)
 
 - **Auto-add rules**: when feeds refresh, new episodes that match a rule go to the top or end of

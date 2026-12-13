@@ -68,6 +68,14 @@ interface EpisodeDao {
     )
     fun observeLatest(limit: Int): Flow<List<EpisodeWithPodcast>>
 
+    /** Episodes from every podcast published since a moment, newest first (the "New" feed). */
+    @Query(
+        """SELECT e.*, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
+           FROM episodes e JOIN podcasts p ON p.id = e.podcastId
+           WHERE e.publishedAt >= :since ORDER BY e.publishedAt DESC LIMIT :limit"""
+    )
+    fun observeSince(since: Long, limit: Int): Flow<List<EpisodeWithPodcast>>
+
     @Query(
         """SELECT e.*, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
            FROM episodes e JOIN podcasts p ON p.id = e.podcastId
@@ -232,6 +240,9 @@ interface PlaylistDao {
 
     @Query("SELECT * FROM playlist_entries WHERE playlistId = :playlistId ORDER BY position")
     suspend fun entries(playlistId: Long): List<PlaylistEntry>
+
+    @Query("SELECT DISTINCT episodeId FROM playlist_entries")
+    fun observeEntryEpisodeIds(): Flow<List<Long>>
 
     @Query("SELECT * FROM playlist_entries")
     suspend fun allEntries(): List<PlaylistEntry>

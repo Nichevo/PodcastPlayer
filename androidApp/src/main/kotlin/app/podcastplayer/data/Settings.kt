@@ -11,6 +11,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import app.podcastplayer.core.download.DownloadSettings
 import app.podcastplayer.core.download.NetworkPolicy
+import app.podcastplayer.core.library.RecentOptions
+import app.podcastplayer.core.library.RecentSort
+import app.podcastplayer.core.library.RecentWindow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -37,6 +40,10 @@ data class AppSettings(
     /** Mark ad breaks found in transcripts and chapters. */
     val detectAds: Boolean = true,
     val export: ExportSettings = ExportSettings(),
+    /** Sort and filters on the New tab. */
+    val recent: RecentOptions = RecentOptions(),
+    /** Playlist that swiping left on the New tab adds to; 0 = ask each time. */
+    val swipePlaylistId: Long = 0,
 )
 
 object ExportTargetKind {
@@ -101,6 +108,11 @@ class SettingsStore(private val context: Context) {
         val exportTranscripts = booleanPreferencesKey("export_transcripts")
         val lastExportAt = longPreferencesKey("last_export_at")
         val lastExportMessage = stringPreferencesKey("last_export_message")
+        val recentSort = stringPreferencesKey("recent_sort")
+        val recentWindow = stringPreferencesKey("recent_window")
+        val recentUnplayed = booleanPreferencesKey("recent_unplayed_only")
+        val recentHideQueued = booleanPreferencesKey("recent_hide_queued")
+        val swipePlaylist = longPreferencesKey("swipe_playlist_id")
     }
 
     val flow: Flow<AppSettings> = context.dataStore.data.map { it.toSettings() }
@@ -144,6 +156,13 @@ class SettingsStore(private val context: Context) {
                 lastExportAt = this[K.lastExportAt] ?: 0,
                 lastExportMessage = this[K.lastExportMessage] ?: "",
             ),
+            recent = RecentOptions(
+                sort = this[K.recentSort]?.let { runCatching { RecentSort.valueOf(it) }.getOrNull() } ?: RecentSort.NEWEST,
+                window = this[K.recentWindow]?.let { runCatching { RecentWindow.valueOf(it) }.getOrNull() } ?: RecentWindow.WEEK,
+                unplayedOnly = this[K.recentUnplayed] ?: true,
+                hideQueued = this[K.recentHideQueued] ?: false,
+            ),
+            swipePlaylistId = this[K.swipePlaylist] ?: 0L,
         )
     }
 
@@ -180,6 +199,11 @@ class SettingsStore(private val context: Context) {
             p[K.exportTranscripts] = s.export.includeTranscripts
             p[K.lastExportAt] = s.export.lastExportAt
             p[K.lastExportMessage] = s.export.lastExportMessage
+            p[K.recentSort] = s.recent.sort.name
+            p[K.recentWindow] = s.recent.window.name
+            p[K.recentUnplayed] = s.recent.unplayedOnly
+            p[K.recentHideQueued] = s.recent.hideQueued
+            p[K.swipePlaylist] = s.swipePlaylistId
         }
     }
 }

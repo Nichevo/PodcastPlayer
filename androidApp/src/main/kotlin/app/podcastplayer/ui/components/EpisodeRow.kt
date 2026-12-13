@@ -6,6 +6,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -55,6 +56,10 @@ fun EpisodeRow(
     onPlay: () -> Unit,
     showArtworkUrl: String? = null,
     subtitle: String? = null,
+    /** Replaces the relative date ("Today", "3 days ago"), e.g. with a time of day. */
+    dateText: String? = null,
+    /** Extra badges after the download state, e.g. "In Up Next". */
+    badges: @Composable RowScope.() -> Unit = {},
 ) {
     val bg = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
     Row(
@@ -72,7 +77,7 @@ fun EpisodeRow(
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    listOfNotNull(subtitle, Format.relativeDate(e.publishedAt).ifEmpty { null }).joinToString(" · "),
+                    listOfNotNull(subtitle, (dateText ?: Format.relativeDate(e.publishedAt)).ifEmpty { null }).joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -101,6 +106,7 @@ fun EpisodeRow(
                     )
                 }
                 DownloadBadge(e)
+                badges()
             }
             val d = e.durationSec
             if (!e.played && e.positionMs > 0 && d != null && d > 0) {

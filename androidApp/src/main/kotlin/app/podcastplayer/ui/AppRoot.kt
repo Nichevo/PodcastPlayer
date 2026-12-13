@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -71,14 +71,15 @@ import app.podcastplayer.ui.screens.SettingsScreen
 import app.podcastplayer.ui.screens.StatsScreen
 import app.podcastplayer.ui.screens.RecapScreen
 import app.podcastplayer.ui.screens.UpNextScreen
+import app.podcastplayer.ui.screens.RecentScreen
 
 private data class Tab(val route: String, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
 
 private val tabs = listOf(
     Tab("upnext", "Up Next", Icons.AutoMirrored.Filled.QueueMusic),
+    Tab("recent", "New", Icons.Filled.NewReleases),
     Tab("podcasts", "Podcasts", Icons.Filled.Podcasts),
     Tab("playlists", "Playlists", Icons.AutoMirrored.Filled.PlaylistPlay),
-    Tab("add", "Add", Icons.Filled.Add),
     Tab("settings", "Settings", Icons.Filled.Settings),
 )
 
@@ -191,6 +192,37 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                         onSearchTranscripts = { nav.navigate("search") },
                         onOpenClips = { nav.navigate("clips") },
                         onOpenStats = { nav.navigate("stats") },
+                        onAdd = { nav.navigate("add") { launchSingleTop = true } },
+                    )
+                }
+                composable("recent") {
+                    val opts = settings.recent
+                    val recent by remember(opts.window) { vm.recent(opts.window) }.collectAsStateWithLifecycle(null)
+                    val upIds by vm.upNextIds.collectAsStateWithLifecycle()
+                    val inPlaylists by vm.playlistEpisodeIds.collectAsStateWithLifecycle()
+                    RecentScreen(
+                        loaded = recent,
+                        options = opts,
+                        upNextIds = upIds,
+                        inPlaylistIds = inPlaylists,
+                        playlists = playlists,
+                        swipePlaylistId = settings.swipePlaylistId,
+                        onOptions = vm::updateRecent,
+                        onSetSwipePlaylist = vm::setSwipePlaylist,
+                        onOpenEpisode = { nav.navigate("episode/$it") },
+                        onPlay = vm::play,
+                        onSwipeUpNext = { id -> if (id in upIds) vm.notify("Already in Up Next") else vm.playLast(listOf(id)) },
+                        onSwipePlaylist = { id ->
+                            val target = playlists.firstOrNull { it.id == settings.swipePlaylistId && !it.smart }
+                            if (target != null) vm.addToPlaylist(target.id, listOf(id)) else addToPlaylist = listOf(id)
+                        },
+                        onPlayNext = { vm.playNext(it) },
+                        onPlayLast = { vm.playLast(it) },
+                        onAddToPlaylist = { addToPlaylist = it },
+                        onSetPlayed = { ids, played -> vm.setPlayed(ids, played) },
+                        onDownload = { vm.download(it, getNow = false) },
+                        onRefresh = vm::refreshAll,
+                        onAddPodcast = { nav.navigate("add") { launchSingleTop = true } },
                     )
                 }
                 composable("stats") {

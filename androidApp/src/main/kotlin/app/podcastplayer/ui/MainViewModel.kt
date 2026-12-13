@@ -16,6 +16,8 @@ import app.podcastplayer.download.SyncWorker
 import app.podcastplayer.core.rules.AutoAddRule
 import app.podcastplayer.core.rules.SmartPlaylistQuery
 import app.podcastplayer.data.EpisodeWithPodcast
+import app.podcastplayer.core.library.RecentOptions
+import app.podcastplayer.core.library.RecentWindow
 import app.podcastplayer.data.PlaylistEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -52,6 +54,8 @@ import app.podcastplayer.export.DropboxTarget
 import app.podcastplayer.export.Exporter
 import app.podcastplayer.export.Exports
 
+private const val RECENT_LIMIT = 3000
+
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val podcastApp = app as PodcastApp
     val repo = podcastApp.repository
@@ -61,6 +65,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val podcasts = repo.db.podcasts().observeAllWithCounts().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val latest = repo.db.episodes().observeLatest(100).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val settings = repo.settings.flow.stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+    val upNextIds = repo.db.queue().observeIds().map { it.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+    val playlistEpisodeIds = repo.db.playlists().observeEntryEpisodeIds().map { it.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
     val downloadedBytes = repo.db.episodes().observeDownloadedBytes().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
     val eventCount = repo.db.events().observeCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
     val playlists = repo.db.playlists().observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -73,6 +81,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val message: StateFlow<String?> = _message.asStateFlow()
     fun clearMessage() { _message.value = null }
     private fun say(msg: String) { _message.value = msg }
+    fun notify(msg: String) = say(msg)
 
     private val _busy = MutableStateFlow<String?>(null)
     val busy: StateFlow<String?> = _busy.asStateFlow()
@@ -80,6 +89,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun podcast(id: Long) = repo.db.podcasts().observe(id)
     fun episodes(podcastId: Long) = repo.db.episodes().observeForPodcast(podcastId)
     fun episode(id: Long) = repo.db.episodes().observeWithPodcast(id)
+
+    /** Recent episodes from every podcast for the New tab; sorting and filtering happen in [RecentFeed]. */
+    fun recent(window: RecentWindow): Flow<List<EpisodeWithPodcast>> =
+        repo.db.episodes().observeSince(window.since(System.currentTimeMillis()), RECENT_LIMIT)
+
+    fun updateRecent(transform: (RecentOptions) -> RecentOptions) = updateSettings { it.copy(recent = transform(it.recent)) }
+    fun setSwipePlaylist(id: Long) = updateSettings { it.copy(swipePlaylistId = id) }
 
     // ----- Playback -----
     fun play(episodeId: Long) = player.play(episodeId)
