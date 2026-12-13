@@ -195,8 +195,11 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                 }
                 composable("stats") {
                     val stats by vm.stats.collectAsStateWithLifecycle()
+                    val statsError by vm.statsError.collectAsStateWithLifecycle()
                     StatsScreen(
                         stats = stats,
+                        error = statsError,
+                        onRetry = vm::retryStats,
                         onBack = { nav.popBackStack() },
                         onOpenEpisode = { nav.navigate("episode/$it") },
                         onOpenRecap = { nav.navigate("recap/$it") },
