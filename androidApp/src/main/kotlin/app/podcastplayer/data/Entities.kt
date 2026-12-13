@@ -272,3 +272,34 @@ data class TranscriptHit(
 data class EpisodeNotesRow(val id: Long, val showNotes: String?)
 
 data class PlaylistCount(val playlistId: Long, val n: Int)
+
+/**
+ * Details of an episode whose podcast was unsubscribed, kept so listening stats and the
+ * export can still name it. Only episodes with listening history are archived.
+ */
+@Entity(tableName = "episode_archive")
+data class EpisodeArchiveEntity(
+    @PrimaryKey val episodeId: Long,
+    val podcastTitle: String,
+    val feedUrl: String,
+    val title: String,
+    val guid: String,
+    val durationSec: Long? = null,
+    val publishedAt: Long = 0,
+    val played: Boolean = false,
+    val favourite: Boolean = false,
+)
+
+/** What the stats need about an episode (live or archived). */
+data class StatsEpisodeRow(
+    val id: Long,
+    val podcastId: Long?,
+    val podcastTitle: String,
+    val title: String,
+    val durationSec: Long?,
+    val publishedAt: Long,
+    val played: Boolean,
+    val favourite: Boolean,
+    val guid: String,
+    val feedUrl: String,
+)

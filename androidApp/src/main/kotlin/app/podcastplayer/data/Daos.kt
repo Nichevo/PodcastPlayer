@@ -365,3 +365,29 @@ interface ClipDao {
     @Query("DELETE FROM clips WHERE id = :id")
     suspend fun delete(id: Long)
 }
+
+@Dao
+interface StatsDao {
+    /** Every episode with history, clips or a star, plus archived ones from unsubscribed podcasts. */
+    @Query(
+        """SELECT e.id AS id, e.podcastId AS podcastId, p.title AS podcastTitle, e.title AS title, e.durationSec AS durationSec,
+                  e.publishedAt AS publishedAt, e.played AS played, e.favourite AS favourite, e.guid AS guid, p.feedUrl AS feedUrl
+           FROM episodes e JOIN podcasts p ON p.id = e.podcastId
+           WHERE e.favourite = 1 OR e.id IN (SELECT episodeId FROM playback_events) OR e.id IN (SELECT episodeId FROM clips)
+           UNION ALL
+           SELECT a.episodeId AS id, NULL AS podcastId, a.podcastTitle AS podcastTitle, a.title AS title, a.durationSec AS durationSec,
+                  a.publishedAt AS publishedAt, a.played AS played, a.favourite AS favourite, a.guid AS guid, a.feedUrl AS feedUrl
+           FROM episode_archive a WHERE a.episodeId NOT IN (SELECT id FROM episodes)"""
+    )
+    suspend fun episodes(): List<StatsEpisodeRow>
+
+    /** Episodes with listening state worth carrying to another app or device. */
+    @Query("SELECT * FROM episodes WHERE played = 1 OR positionMs > 0 OR favourite = 1")
+    suspend fun episodesWithState(): List<EpisodeEntity>
+
+    @Upsert
+    suspend fun archive(list: List<EpisodeArchiveEntity>)
+
+    @Query("SELECT DISTINCT episodeId FROM playback_events")
+    suspend fun episodeIdsWithEvents(): List<Long>
+}

@@ -13,11 +13,13 @@ object SessionBuilder {
             val start = open
             when {
                 e.type == PlaybackEventType.PLAY -> {
-                    if (start != null) out += close(start, e, e.positionMs)
+                    if (start != null) {
+                        out += close(start, e, if (e.episodeId == start.episodeId) e.positionMs else estimate(start, e))
+                    }
                     open = e
                 }
                 start != null && e.episodeId != start.episodeId -> {
-                    out += close(start, e, start.positionMs + ((e.atMillis - start.atMillis) * start.speed).toLong())
+                    out += close(start, e, estimate(start, e))
                     open = null
                 }
                 start != null && e.type in stops -> {
@@ -40,6 +42,16 @@ object SessionBuilder {
         }
         return out.filter { it.wallClockMs > 0 }
     }
+
+    /**
+     * Where playback probably got to when the log moved on to another episode without a stop
+     * event. Capped, so a log that ends abruptly (the app was killed) doesn't count days of listening.
+     */
+    private fun estimate(start: PlaybackEvent, next: PlaybackEvent): Long =
+        start.positionMs + (minOf(next.atMillis - start.atMillis, MAX_ESTIMATE_MS) * start.speed).toLong()
+
+    /** The longest stretch counted when the end of a session has to be guessed. */
+    const val MAX_ESTIMATE_MS = 3 * 60 * 60 * 1000L
 
     private fun close(start: PlaybackEvent, end: PlaybackEvent, endPos: Long) = ListeningSession(
         episodeId = start.episodeId,

@@ -44,6 +44,14 @@ import app.podcastplayer.data.TranscriptHit
 import app.podcastplayer.transcribe.Transcription
 import app.podcastplayer.transcribe.WhisperModelStore
 
+import app.podcastplayer.core.export.DropboxAuth
+import app.podcastplayer.core.stats.ListeningStats
+import app.podcastplayer.data.ExportSettings
+import app.podcastplayer.data.ExportTargetKind
+import app.podcastplayer.export.DropboxTarget
+import app.podcastplayer.export.Exporter
+import app.podcastplayer.export.Exports
+
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val podcastApp = app as PodcastApp
     val repo = podcastApp.repository
@@ -395,4 +403,67 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteModel(m: WhisperModel) { WhisperModelStore.delete(getApplication(), m); say("${m.label} deleted") }
 
     fun scheduleTranscription() = viewModelScope.launch { Transcription.schedule(getApplication()) }
+
+    // ----- Listening stats -----
+    /** Recomputed whenever the listening log grows. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val stats: StateFlow<ListeningStats?> = repo.db.events().observeCount()
+        .conflate()
+        .mapLatest { repo.stats.stats() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    fun exportStatsZip(uri: Uri) = viewModelScope.launch {
+        runCatching { Exporter(getApplication(), repo).writeStatsZip(uri) }
+            .onSuccess { say("Stats exported") }
+            .onFailure { say("Export failed: ${it.message}") }
+    }
+
+    // ----- Nightly export -----
+    fun updateExportSettings(transform: (ExportSettings) -> ExportSettings) = viewModelScope.launch {
+        repo.settings.update { it.copy(export = transform(it.export)) }
+        Exports.schedule(getApplication(), repo.settings.current().export)
+    }
+
+    fun setExportFolder(uri: Uri) {
+        val context = getApplication<Application>()
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+        val name = uri.lastPathSegment?.substringAfterLast(':')?.ifBlank { null } ?: "the chosen folder"
+        updateExportSettings { it.copy(target = ExportTargetKind.FOLDER, folderUri = uri.toString(), folderName = name) }
+        say("Export folder set")
+    }
+
+    /** Opens Dropbox's consent page; the code it shows is pasted back into [finishDropbox]. */
+    fun connectDropbox(appKey: String) = viewModelScope.launch {
+        val random = java.security.SecureRandom()
+        val verifier = DropboxAuth.verifier { random.nextInt(it) }
+        val challenge = DropboxAuth.challenge(verifier) {
+            java.security.MessageDigest.getInstance("SHA-256").digest(it)
+        }
+        repo.settings.update { it.copy(export = it.export.copy(dropboxAppKey = appKey, dropboxVerifier = verifier, dropboxRefreshToken = "")) }
+        val url = DropboxAuth.authorizeUrl(appKey, challenge)
+        runCatching {
+            getApplication<Application>().startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { say("Couldn't open the browser") }
+    }
+
+    fun finishDropbox(code: String) = viewModelScope.launch {
+        val e = repo.settings.current().export
+        runCatching { DropboxTarget.exchange(e.dropboxAppKey, code, e.dropboxVerifier) }
+            .onSuccess { token ->
+                updateExportSettings { it.copy(target = ExportTargetKind.DROPBOX, dropboxRefreshToken = token, dropboxVerifier = "") }
+                say("Dropbox connected")
+            }
+            .onFailure { say(it.message ?: "Dropbox sign-in failed") }
+    }
+
+    fun exportNow(everything: Boolean) {
+        val e = settings.value.export
+        if (!e.ready) { say("Choose where to export first"); return }
+        Exports.runNow(getApplication(), e, everything)
+        say("Exporting in the background")
+    }
 }

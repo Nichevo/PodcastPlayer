@@ -12,8 +12,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PodcastEntity::class, EpisodeEntity::class, QueueEntry::class, PlaybackEventEntity::class,
         PlaylistEntity::class, PlaylistEntry::class, RuleEntity::class,
         TranscriptEntity::class, TranscriptSegmentEntity::class, AdSegmentEntity::class, ClipEntity::class,
+        EpisodeArchiveEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -26,11 +27,12 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun transcripts(): TranscriptDao
     abstract fun ads(): AdDao
     abstract fun clips(): ClipDao
+    abstract fun stats(): StatsDao
 
     companion object {
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "podcastplayer.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .addCallback(object : Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) = createSearchTable(db)
                 })
@@ -101,6 +103,17 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_clips_episodeId ON clips (episodeId)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_clips_createdAt ON clips (createdAt)")
                 createSearchTable(db)
+            }
+        }
+
+        /** Phase 4: keep the names of unsubscribed episodes that have listening history. */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS episode_archive (episodeId INTEGER NOT NULL, podcastTitle TEXT NOT NULL, " +
+                        "feedUrl TEXT NOT NULL, title TEXT NOT NULL, guid TEXT NOT NULL, durationSec INTEGER, " +
+                        "publishedAt INTEGER NOT NULL, played INTEGER NOT NULL, favourite INTEGER NOT NULL, PRIMARY KEY(episodeId))"
+                )
             }
         }
     }

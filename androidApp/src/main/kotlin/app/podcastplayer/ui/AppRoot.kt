@@ -68,6 +68,8 @@ import app.podcastplayer.ui.screens.PodcastScreen
 import app.podcastplayer.ui.screens.PodcastSettingsDialog
 import app.podcastplayer.ui.screens.PodcastsScreen
 import app.podcastplayer.ui.screens.SettingsScreen
+import app.podcastplayer.ui.screens.StatsScreen
+import app.podcastplayer.ui.screens.RecapScreen
 import app.podcastplayer.ui.screens.UpNextScreen
 
 private data class Tab(val route: String, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
@@ -188,6 +190,26 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                         onRefresh = vm::refreshAll,
                         onSearchTranscripts = { nav.navigate("search") },
                         onOpenClips = { nav.navigate("clips") },
+                        onOpenStats = { nav.navigate("stats") },
+                    )
+                }
+                composable("stats") {
+                    val stats by vm.stats.collectAsStateWithLifecycle()
+                    StatsScreen(
+                        stats = stats,
+                        onBack = { nav.popBackStack() },
+                        onOpenEpisode = { nav.navigate("episode/$it") },
+                        onOpenRecap = { nav.navigate("recap/$it") },
+                        onExportCsv = vm::exportStatsZip,
+                    )
+                }
+                composable("recap/{year}", arguments = listOf(navArgument("year") { type = NavType.IntType })) { entry ->
+                    val stats by vm.stats.collectAsStateWithLifecycle()
+                    RecapScreen(
+                        stats = stats,
+                        year = entry.arguments?.getInt("year") ?: 0,
+                        onBack = { nav.popBackStack() },
+                        onOpenEpisode = { nav.navigate("episode/$it") },
                     )
                 }
                 composable("playlists") {
@@ -342,6 +364,12 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                         onStopTranscription = { vm.stopTranscription() },
                         onTranscriptionChanged = { vm.scheduleTranscription() },
                         onOpenClips = { nav.navigate("clips") },
+                        onOpenStats = { nav.navigate("stats") },
+                        onExportSettings = vm::updateExportSettings,
+                        onPickExportFolder = vm::setExportFolder,
+                        onConnectDropbox = vm::connectDropbox,
+                        onFinishDropbox = vm::finishDropbox,
+                        onExportNow = vm::exportNow,
                     )
                 }
                 composable("player") {

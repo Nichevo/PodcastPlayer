@@ -70,11 +70,36 @@ platforms can reuse the core later.
   runs on each downloaded file, and podcasts with automatic skipping are always transcribed on
   the phone rather than from the publisher's transcript.
 
+## What works (Phase 4: statistics and export)
+
+- **Listening stats** (Podcasts › chart icon, or Settings › Your data): last 7 days, 30 days, this year
+  or all time. Time listened and audio covered, time saved by speed, average speed, a bar per day
+  (or week), streaks, top podcasts, when you listen (hour and weekday), how you listen (speaker,
+  Bluetooth, car… and at what speed), and what you chose: finished, dropped part-way (with how far
+  you got), and passed over without starting. "Stood out" ranks episodes by favourites, clips,
+  rewinds and transcript use. Time is counted from the audio actually covered, so a killed app or a
+  forgotten pause doesn't inflate it.
+- **Yearly recap**: the year's hours, top podcasts and episodes, biggest day, busiest month,
+  favourite day and time, usual speed, longest streak.
+- **CSV export** from the stats screen: sessions, episodes, days, podcasts and the raw event log.
+- **Nightly export** (Settings › Nightly export) to a folder chosen with the system picker or to
+  Dropbox, around 3 AM, battery permitting, only sending files that changed:
+  - `episodes/`: a readable page per episode listened to, starred or clipped, with what you did,
+    show notes, chapters, clips and notes, and the transcript; plus an index.
+  - `stats/`: a summary, a recap per year, and the CSVs.
+  - `data/`: the event log, subscriptions (OPML), and `library.json` with played, position and
+    favourite per episode (by feed URL and guid), so the history can move to another app or device.
+- **Dropbox** uses your own Dropbox app, so no keys are built into PodcastPlayer: create an app at
+  dropbox.com/developers/apps with "App folder" access and the `files.content.write` and
+  `files.content.read` permissions, paste its app key in Settings, tap Connect, approve, and paste
+  the code Dropbox shows. Files appear under Apps › (the app's name).
+- Unsubscribing keeps the names of episodes with history, so stats still show them.
+
 ## Project layout
 
 | Module | Contents |
 | --- | --- |
-| `shared` | Platform-independent Kotlin: XML, RSS and OPML parsing, Up Next operations, download and storage rules, auto-add rules, smart playlists, expiry and trim, transcript parsing and search queries, ad detection, MP3 frame cutting, clip export, playback event model. Unit-tested on the JVM. |
+| `shared` | Platform-independent Kotlin: XML, RSS and OPML parsing, Up Next operations, download and storage rules, auto-add rules, smart playlists, expiry and trim, transcript parsing and search queries, ad detection, MP3 frame cutting, clip export, playback event model, listening statistics, recaps, CSV and export pages. Unit-tested on the JVM. |
 | `androidApp` | Compose UI, Media3 playback service, Room database, WorkManager downloads and transcription, whisper.cpp JNI bridge (`src/main/cpp`, arm64 only). |
 
 ## Building

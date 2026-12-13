@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -39,11 +40,13 @@ fun PodcastsScreen(
     onRefresh: () -> Unit,
     onSearchTranscripts: () -> Unit = {},
     onOpenClips: () -> Unit = {},
+    onOpenStats: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             title = { Text("Podcasts") },
             actions = {
+                IconButton(onClick = onOpenStats) { Icon(Icons.Filled.BarChart, "Listening stats") }
                 IconButton(onClick = onSearchTranscripts) { Icon(Icons.Filled.Search, "Search transcripts") }
                 IconButton(onClick = onOpenClips) { Icon(Icons.Filled.ContentCut, "Clips") }
                 IconButton(onClick = onRefresh) { Icon(Icons.Filled.Refresh, "Refresh feeds") }
