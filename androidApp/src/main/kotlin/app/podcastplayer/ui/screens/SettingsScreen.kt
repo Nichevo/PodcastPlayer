@@ -82,6 +82,7 @@ fun SettingsScreen(
     onExportNow: (Boolean) -> Unit = {},
     /** Pause automatic downloads until a time (epoch millis), or resume them with 0. */
     onPauseAutoDownloads: (Long) -> Unit = {},
+    onEditSwipes: () -> Unit = {},
 ) {
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-opml")) { uri -> uri?.let(onExportOpml) }
     val d = settings.download
@@ -245,6 +246,15 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             OutlinedButton(onClick = onOpenClips, modifier = Modifier.padding(top = 8.dp)) { Text("Your clips") }
+
+            Section("Swipe actions")
+            Text(
+                "Swipe right: ${settings.swipeRight.label}. Swipe left: ${settings.swipeLeft.label}. " +
+                    "Used on the New tab, podcast pages and smart playlists.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(onClick = onEditSwipes, modifier = Modifier.padding(top = 8.dp)) { Text("Change swipe actions") }
 
             Section("Search")
             Text(
