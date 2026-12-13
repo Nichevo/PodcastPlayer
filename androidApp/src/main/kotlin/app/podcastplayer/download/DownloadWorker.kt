@@ -1,0 +1,129 @@
+package app.podcastplayer.download
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.ServiceInfo
+import android.os.StatFs
+import androidx.core.app.NotificationCompat
+import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
+import androidx.work.WorkerParameters
+import app.podcastplayer.PodcastApp
+import app.podcastplayer.R
+import app.podcastplayer.data.DownloadState
+import app.podcastplayer.data.Http
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import okhttp3.Request
+import java.io.File
+import java.io.IOException
+
+class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+
+    companion object {
+        const val KEY_EPISODE = "episodeId"
+        private const val CHANNEL = "downloads"
+    }
+
+    private val repo get() = (applicationContext as PodcastApp).repository
+
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val id = inputData.getLong(KEY_EPISODE, -1)
+        val dao = repo.db.episodes()
+        val episode = dao.get(id) ?: return@withContext Result.success()
+        if (episode.downloadState == DownloadState.DONE && episode.downloadPath?.let { File(it).exists() } == true) {
+            return@withContext Result.success()
+        }
+        val settings = repo.settings.current()
+        val dir = repo.episodesDir()
+
+        // Never eat into the minimum free space.
+        val free = StatFs(dir.path).availableBytes
+        val needed = episode.sizeBytes ?: (60L * 1024 * 1024)
+        if (free - needed < settings.download.minFreeBytes) {
+            dao.setDownload(id, DownloadState.FAILED, 0f, null, 0, "Not enough free space")
+            return@withContext Result.failure()
+        }
+
+        runCatching { setForeground(foregroundInfo(episode.title, 0)) }
+
+        val ext = when {
+            episode.mimeType?.contains("mp4") == true || episode.mimeType?.contains("m4a") == true -> "m4a"
+            episode.mimeType?.contains("ogg") == true -> "ogg"
+            episode.mimeType?.contains("opus") == true -> "opus"
+            else -> "mp3"
+        }
+        val target = File(dir, "$id.$ext")
+        val part = File(dir, "$id.$ext.part")
+        dao.setDownload(id, DownloadState.DOWNLOADING, 0f, null, 0, null)
+
+        try {
+            val req = Request.Builder().url(episode.audioUrl).build()
+            Http.client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+                val body = resp.body
+                val total = body.contentLength().takeIf { it > 0 } ?: episode.sizeBytes ?: -1
+                var read = 0L
+                var lastReport = 0L
+                body.byteStream().use { input ->
+                    part.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            read += n
+                            if (total > 0 && read - lastReport > 512 * 1024) {
+                                lastReport = read
+                                val pct = read.toFloat() / total
+                                dao.setProgress(id, pct)
+                                runCatching { setForeground(foregroundInfo(episode.title, (pct * 100).toInt())) }
+                            }
+                        }
+                    }
+                }
+            }
+            if (!part.renameTo(target)) throw IOException("Could not save file")
+            dao.setDownload(id, DownloadState.DONE, 1f, target.path, target.length(), null)
+            Result.success()
+        } catch (e: Exception) {
+            part.delete()
+            if (isStopped) {
+                dao.setDownload(id, DownloadState.QUEUED, 0f, null, 0, null)
+                Result.retry()
+            } else if (runAttemptCount < 3) {
+                dao.setDownload(id, DownloadState.QUEUED, 0f, null, 0, e.message)
+                Result.retry()
+            } else {
+                dao.setDownload(id, DownloadState.FAILED, 0f, null, 0, e.message ?: e.toString())
+                Result.failure()
+            }
+        }
+    }
+
+    override suspend fun getForegroundInfo(): ForegroundInfo = foregroundInfo("Downloading", 0)
+
+    private fun foregroundInfo(title: String, percent: Int): ForegroundInfo {
+        val nm = applicationContext.getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(CHANNEL) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL,
+                    applicationContext.getString(R.string.notification_channel_downloads),
+                    NotificationManager.IMPORTANCE_LOW,
+                )
+            )
+        }
+        val n = NotificationCompat.Builder(applicationContext, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .setProgress(100, percent, percent == 0)
+            .build()
+        return ForegroundInfo(id.hashCode(), n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    }
+}

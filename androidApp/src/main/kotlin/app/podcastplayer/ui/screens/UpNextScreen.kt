@@ -1,0 +1,210 @@
+package app.podcastplayer.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import app.podcastplayer.core.playback.Speed
+import app.podcastplayer.core.util.Durations
+import app.podcastplayer.data.DownloadState
+import app.podcastplayer.data.QueuedEpisode
+import app.podcastplayer.playback.PlayerUiState
+import app.podcastplayer.ui.components.Artwork
+import app.podcastplayer.ui.components.DownloadBadge
+import app.podcastplayer.ui.components.Format
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun UpNextScreen(
+    queue: List<QueuedEpisode>,
+    player: PlayerUiState,
+    onPlay: (Long) -> Unit,
+    onOpenEpisode: (Long) -> Unit,
+    onRemove: (Long) -> Unit,
+    onReorder: (List<Long>) -> Unit,
+    onGetNow: (Long) -> Unit,
+) {
+    // Local copy so drags feel instant; committed to the database when the drag ends.
+    val items = remember { mutableStateListOf<QueuedEpisode>() }
+    var dragging by remember { mutableStateOf<Long?>(null) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(queue) {
+        if (dragging == null) { items.clear(); items.addAll(queue) }
+    }
+    val listState = rememberLazyListState()
+
+    val remainingSec = items.sumOf { q ->
+        val d = q.episode.durationSec ?: 0
+        (d - q.episode.positionMs / 1000).coerceAtLeast(0)
+    }
+    val atSpeed = (remainingSec / player.speed.coerceAtLeast(0.5f)).toLong()
+
+    Column(Modifier.fillMaxSize()) {
+        TopAppBar(
+            title = {
+                Column {
+                    Text("Up Next")
+                    if (items.isNotEmpty()) {
+                        Text(
+                            "${items.size} episodes · ${Durations.short(atSpeed)} at ${Speed.label(player.speed)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+        )
+        if (items.isEmpty()) {
+            EmptyState("Up Next is empty", "Add episodes from a podcast page, or long-press several to queue them at once.")
+            return
+        }
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+            itemsIndexed(items, key = { _, q -> q.episode.id }) { index, q ->
+                val isDragging = dragging == q.episode.id
+                val dismiss = rememberSwipeToDismissBoxState()
+                LaunchedEffect(dismiss.currentValue) {
+                    if (dismiss.currentValue != SwipeToDismissBoxValue.Settled) onRemove(q.episode.id)
+                }
+                SwipeToDismissBox(
+                    state = dismiss,
+                    backgroundContent = {
+                        Box(
+                            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.errorContainer).padding(horizontal = 24.dp),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) { Icon(Icons.Filled.Delete, "Remove", tint = MaterialTheme.colorScheme.onErrorContainer) }
+                    },
+                    modifier = Modifier
+                        .zIndex(if (isDragging) 1f else 0f)
+                        .graphicsLayer { translationY = if (isDragging) dragOffset else 0f },
+                ) {
+                    QueueRow(
+                        q = q,
+                        isCurrent = player.episodeId == q.episode.id,
+                        isPlaying = player.isPlaying && player.episodeId == q.episode.id,
+                        onClick = { onOpenEpisode(q.episode.id) },
+                        onPlay = { onPlay(q.episode.id) },
+                        onGetNow = { onGetNow(q.episode.id) },
+                        dragModifier = Modifier.pointerInput(q.episode.id) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { dragging = q.episode.id; dragOffset = 0f },
+                                onDragEnd = {
+                                    dragging = null; dragOffset = 0f
+                                    onReorder(items.map { it.episode.id })
+                                },
+                                onDragCancel = { dragging = null; dragOffset = 0f },
+                                onDrag = { change, amount ->
+                                    change.consume()
+                                    dragOffset += amount.y
+                                    val from = items.indexOfFirst { it.episode.id == q.episode.id }
+                                    val info = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == from }
+                                        ?: return@detectDragGesturesAfterLongPress
+                                    val target = when {
+                                        dragOffset > info.size / 2 && from < items.lastIndex -> from + 1
+                                        dragOffset < -info.size / 2 && from > 0 -> from - 1
+                                        else -> from
+                                    }
+                                    if (target != from) {
+                                        val moved = items.removeAt(from)
+                                        items.add(target, moved)
+                                        dragOffset -= if (target > from) info.size else -info.size
+                                    }
+                                },
+                            )
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueueRow(
+    q: QueuedEpisode,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+    onPlay: () -> Unit,
+    onGetNow: () -> Unit,
+    dragModifier: Modifier,
+) {
+    val e = q.episode
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+            .clickable(onClick = onClick)
+            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.clickable(onClick = onPlay)) {
+            Artwork(q.artworkUrl, 56.dp)
+            if (isPlaying) Icon(Icons.Filled.GraphicEq, "Playing", Modifier.align(Alignment.Center), tint = MaterialTheme.colorScheme.primary)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(q.podcastTitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(e.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(Format.timeInfo(e.durationSec, e.positionMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                DownloadBadge(e)
+                if (q.source == "auto") {
+                    SuggestionChip(onClick = {}, label = { Text("Auto-added", style = MaterialTheme.typography.labelSmall) })
+                }
+                if (e.downloadState == DownloadState.QUEUED && !isCurrent) {
+                    AssistChip(onClick = onGetNow, label = { Text("Get now", style = MaterialTheme.typography.labelSmall) })
+                }
+            }
+        }
+        Box(dragModifier.padding(16.dp)) { Icon(Icons.Filled.DragHandle, "Hold and drag to reorder") }
+    }
+}
+
+@Composable
+fun EmptyState(title: String, body: String) {
+    Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.width(8.dp))
+        Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}

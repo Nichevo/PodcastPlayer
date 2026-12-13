@@ -1,0 +1,45 @@
+package app.podcastplayer.core.playback
+
+import kotlinx.serialization.Serializable
+
+/**
+ * Every playback action is logged from day one, so later statistics
+ * (hours, what was skipped, how listening happened) can be computed from history.
+ */
+@Serializable
+enum class PlaybackEventType {
+    PLAY, PAUSE, SEEK, SKIP_FORWARD, SKIP_BACK, SKIP_AD, SPEED_CHANGE,
+    COMPLETED, REMOVED_FROM_UP_NEXT, ADDED_TO_UP_NEXT, MARKED_PLAYED, MARKED_UNPLAYED,
+    FAVOURITED, UNFAVOURITED, SLEEP_TIMER_STOP,
+}
+
+/** Where the audio was going, useful for "how I listened" statistics. */
+@Serializable
+enum class AudioOutput { PHONE_SPEAKER, WIRED, BLUETOOTH, CAR, WATCH, CAST, UNKNOWN }
+
+@Serializable
+data class PlaybackEvent(
+    val episodeId: Long,
+    val type: PlaybackEventType,
+    val atMillis: Long,
+    /** Playback position when the event happened. */
+    val positionMs: Long,
+    /** For seeks and skips: where playback landed. */
+    val toPositionMs: Long? = null,
+    val speed: Float = 1f,
+    val output: AudioOutput = AudioOutput.UNKNOWN,
+)
+
+/** A continuous stretch of listening, derived from PLAY and PAUSE-like events. */
+@Serializable
+data class ListeningSession(
+    val episodeId: Long,
+    val startedAtMillis: Long,
+    val endedAtMillis: Long,
+    val startPositionMs: Long,
+    val endPositionMs: Long,
+    val speed: Float,
+    val output: AudioOutput,
+) {
+    val wallClockMs: Long get() = endedAtMillis - startedAtMillis
+}

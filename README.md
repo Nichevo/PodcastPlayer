@@ -1,3 +1,48 @@
 # PodcastPlayer
 
-A podcast player for Android, built with Kotlin Multiplatform.
+A personal podcast player for Android, built as a Kotlin Multiplatform project so other
+platforms can reuse the core later.
+
+## What works (Phase 1)
+
+- **Adding podcasts**: search (Apple's free directory, or Podcast Index with your own free key),
+  paste or share a feed / Apple Podcasts link, OPML import and export.
+- **Feeds**: RSS 2.0 with iTunes, Podlove chapters and Podcasting 2.0 tags (transcript links,
+  JSON chapters, people, season and episode). Refreshed every 3 hours in the background.
+- **Downloads**: Wi-Fi only / Wi-Fi + cellular / never, per-podcast override, optional
+  charging-only, and a per-episode **Get now** that downloads once on any network.
+  Keep rule: latest N episodes of each podcast (default 3) plus everything in Up Next.
+  Storage cap, minimum free space, delete-after-played, favourites protected.
+- **Up Next**: drag to reorder, swipe to remove, play next / play last, auto-add new episodes
+  per podcast. The player's playlist mirrors Up Next; finished episodes leave the queue.
+- **Podcast page**: All / Unplayed / In progress / Played / Favourites / Downloaded filters,
+  newest or oldest first, multi-select (long-press) to queue, mark played or download.
+- **Playback** (Media3): 0.5x–3x in 0.05 steps, per-podcast speed, skip silence, configurable
+  skip intervals, manual skip-ad button, sleep timer (minutes or end of episode), rewind a
+  little after a long pause, pause when headphones disconnect.
+- **Controls everywhere**: media notification, lock screen, Bluetooth / headset (next and
+  previous skip within the episode), Android Auto browse (Up Next, new, downloaded), watch
+  media controls.
+- **Episode details**: show notes with links, chapters, date, length, size, people, status.
+- **Listening log**: every play, pause, seek, skip, speed change and queue change is recorded
+  from day one for future statistics.
+- Large screens and unfolded foldables show Up Next and the player side by side.
+
+## Project layout
+
+| Module | Contents |
+| --- | --- |
+| `shared` | Platform-independent Kotlin: XML, RSS and OPML parsing, Up Next operations, download and storage rules, playback event model. Unit-tested on the JVM. |
+| `androidApp` | Compose UI, Media3 playback service, Room database, WorkManager downloads. |
+
+## Building
+
+Requires JDK 17+ and the Android SDK.
+
+```sh
+./gradlew :shared:jvmTest                 # core tests
+./gradlew :androidApp:assembleDebug        # debug APK
+```
+
+Every push builds a debug APK in GitHub Actions (see the **Build** workflow's artifacts),
+which can be installed with `adb install`.

@@ -1,0 +1,467 @@
+package app.podcastplayer.playback
+
+import android.app.PendingIntent
+import android.content.Intent
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Bundle
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import app.podcastplayer.MainActivity
+import app.podcastplayer.PodcastApp
+import app.podcastplayer.core.playback.AudioOutput
+import app.podcastplayer.core.playback.PlaybackEventType
+import app.podcastplayer.data.AppSettings
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.guava.future
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+
+/**
+ * Plays Up Next. The player's playlist mirrors the Up Next table: when the
+ * queue changes in the database, the playlist is reconciled around the
+ * episode that is playing. Finished episodes are marked played and leave the queue.
+ *
+ * Every play, pause, seek, skip and speed change is logged for statistics.
+ */
+class PlaybackService : MediaLibraryService() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val repo get() = (application as PodcastApp).repository
+
+    private lateinit var exo: ExoPlayer
+    private lateinit var player: PodcastForwardingPlayer
+    private var session: MediaLibrarySession? = null
+
+    @Volatile private var settings = AppSettings()
+    private var currentEpisodeId: Long? = null
+    private var pausedAt: Long = 0
+    private var sleepJob: Job? = null
+    private var sleepAt: Long = 0
+    private var pendingSeekType: PlaybackEventType? = null
+    private var carConnected = false
+
+    override fun onCreate() {
+        super.onCreate()
+        settings = runBlocking { repo.settings.current() }
+
+        exo = ExoPlayer.Builder(this)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+                    .build(),
+                /* handleAudioFocus = */ true,
+            )
+            .setHandleAudioBecomingNoisy(true) // pause when headphones disconnect
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+        exo.skipSilenceEnabled = settings.skipSilence
+        exo.addListener(Listener())
+
+        player = PodcastForwardingPlayer(exo)
+
+        val activityIntent = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        session = MediaLibrarySession.Builder(this, player, LibraryCallback())
+            .setSessionActivity(activityIntent)
+            .build()
+
+        scope.launch { repo.settings.flow.collect { s -> settings = s; exo.skipSilenceEnabled = s.skipSilence } }
+        scope.launch { repo.db.queue().observeIds().distinctUntilChanged().collect { reconcile(it) } }
+        scope.launch { savePositionLoop() }
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!exo.playWhenReady || exo.mediaItemCount == 0) {
+            stopSelf()
+        }
+    }
+
+    override fun onDestroy() {
+        saveCurrentPosition()
+        session?.release()
+        exo.release()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    // ---------- Queue mirroring ----------
+
+    private suspend fun reconcile(queue: List<Long>) {
+        val currentId = exo.currentMediaItem?.mediaId?.toLongOrNull()
+        val playlistIds = (0 until exo.mediaItemCount).map { exo.getMediaItemAt(it).mediaId.toLong() }
+
+        if (currentId == null) {
+            if (queue.isEmpty()) return
+            val first = repo.db.episodes().getWithPodcast(queue.first()) ?: return
+            val items = queue.mapNotNull { repo.db.episodes().getWithPodcast(it) }.map(MediaItems::playable)
+            exo.setMediaItems(items, 0, first.episode.positionMs)
+            exo.prepare()
+            return
+        }
+
+        val desired = if (currentId in queue) queue else listOf(currentId) + queue
+        if (desired == playlistIds) return
+
+        val idx = desired.indexOf(currentId)
+        val before = desired.subList(0, idx).mapNotNull { repo.db.episodes().getWithPodcast(it) }.map(MediaItems::playable)
+        val after = desired.subList(idx + 1, desired.size).mapNotNull { repo.db.episodes().getWithPodcast(it) }.map(MediaItems::playable)
+
+        val cur = exo.currentMediaItemIndex
+        if (cur + 1 < exo.mediaItemCount) exo.removeMediaItems(cur + 1, exo.mediaItemCount)
+        if (cur > 0) exo.removeMediaItems(0, cur)
+        exo.addMediaItems(after)
+        exo.addMediaItems(0, before)
+    }
+
+    private suspend fun resolveQueueFrom(episodeId: Long): MediaSession.MediaItemsWithStartPosition {
+        val queue = repo.db.queue().ids().let { q -> if (episodeId in q) q else listOf(episodeId) + q }
+        val items = queue.mapNotNull { repo.db.episodes().getWithPodcast(it) }
+        val start = items.indexOfFirst { it.episode.id == episodeId }.coerceAtLeast(0)
+        val startPos = items.getOrNull(start)?.episode?.let { if (it.played) 0 else it.positionMs } ?: 0
+        return MediaSession.MediaItemsWithStartPosition(items.map(MediaItems::playable), start, startPos)
+    }
+
+    // ---------- Listening state ----------
+
+    private suspend fun savePositionLoop() {
+        while (scope.isActive) {
+            delay(10_000)
+            if (exo.isPlaying) saveCurrentPosition()
+        }
+    }
+
+    private fun saveCurrentPosition() {
+        val id = exo.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        val pos = exo.currentPosition
+        scope.launch(Dispatchers.IO) { repo.db.episodes().savePosition(id, pos, System.currentTimeMillis()) }
+    }
+
+    private fun log(type: PlaybackEventType, episodeId: Long? = currentEpisodeId, pos: Long = exo.currentPosition, to: Long? = null) {
+        val id = episodeId ?: return
+        val speed = exo.playbackParameters.speed
+        val output = currentOutput()
+        scope.launch(Dispatchers.IO) { repo.log(id, type, pos, to, speed, output) }
+    }
+
+    private fun currentOutput(): AudioOutput {
+        if (carConnected) return AudioOutput.CAR
+        val am = getSystemService(AudioManager::class.java)
+        val types = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }.toSet()
+        return when {
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP in types || AudioDeviceInfo.TYPE_BLE_HEADSET in types -> AudioOutput.BLUETOOTH
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES in types || AudioDeviceInfo.TYPE_WIRED_HEADSET in types ||
+                AudioDeviceInfo.TYPE_USB_HEADSET in types -> AudioOutput.WIRED
+            else -> AudioOutput.PHONE_SPEAKER
+        }
+    }
+
+    private suspend fun applyPodcastSpeed(episodeId: Long) {
+        val ep = repo.db.episodes().get(episodeId) ?: return
+        val podcast = repo.db.podcasts().get(ep.podcastId)
+        val speed = podcast?.speed ?: settings.defaultSpeed
+        if (exo.playbackParameters.speed != speed) exo.playbackParameters = PlaybackParameters(speed)
+    }
+
+    private fun finishEpisode(id: Long) {
+        log(PlaybackEventType.COMPLETED, id, pos = exo.duration.takeIf { it > 0 } ?: 0)
+        scope.launch(Dispatchers.IO) {
+            repo.db.episodes().setPlayed(listOf(id), true, System.currentTimeMillis())
+            repo.removeFromUpNext(listOf(id), logRemoval = false)
+        }
+    }
+
+    private inner class Listener : Player.Listener {
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val previous = currentEpisodeId
+            val newId = mediaItem?.mediaId?.toLongOrNull()
+            if (previous != null && previous != newId && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                finishEpisode(previous)
+                if (sleepAt == END_OF_EPISODE) {
+                    exo.pause()
+                    clearSleepTimer()
+                    log(PlaybackEventType.SLEEP_TIMER_STOP, newId)
+                }
+            } else if (previous != null && previous != newId) {
+                saveCurrentPosition()
+            }
+            currentEpisodeId = newId
+            if (newId != null) {
+                scope.launch {
+                    applyPodcastSpeed(newId)
+                    if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                        val ep = repo.db.episodes().get(newId)
+                        if (ep != null && !ep.played && ep.positionMs > 0) exo.seekTo(ep.positionMs)
+                    }
+                }
+            }
+        }
+
+        override fun onPlaybackStateChanged(state: Int) {
+            if (state == Player.STATE_ENDED) {
+                currentEpisodeId?.let { finishEpisode(it) }
+                if (sleepAt == END_OF_EPISODE) clearSleepTimer()
+            }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady) {
+                log(PlaybackEventType.PLAY)
+            } else {
+                pausedAt = System.currentTimeMillis()
+                saveCurrentPosition()
+                if (reason != Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) log(PlaybackEventType.PAUSE)
+            }
+        }
+
+        override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK && old.mediaItemIndex == new.mediaItemIndex) {
+                log(pendingSeekType ?: PlaybackEventType.SEEK, pos = old.positionMs, to = new.positionMs)
+            }
+            pendingSeekType = null
+        }
+
+        override fun onPlaybackParametersChanged(params: PlaybackParameters) {
+            log(PlaybackEventType.SPEED_CHANGE)
+        }
+    }
+
+    // ---------- Sleep timer ----------
+
+    private fun setSleepTimer(minutes: Int) {
+        sleepJob?.cancel()
+        when {
+            minutes == Commands.SLEEP_END_OF_EPISODE -> sleepAt = END_OF_EPISODE
+            minutes <= 0 -> sleepAt = 0
+            else -> {
+                sleepAt = System.currentTimeMillis() + minutes * 60_000L
+                sleepJob = scope.launch {
+                    delay(minutes * 60_000L)
+                    exo.pause()
+                    log(PlaybackEventType.SLEEP_TIMER_STOP)
+                    clearSleepTimer()
+                }
+            }
+        }
+        publishExtras()
+    }
+
+    private fun clearSleepTimer() {
+        sleepJob?.cancel()
+        sleepAt = 0
+        publishExtras()
+    }
+
+    private fun publishExtras() {
+        session?.setSessionExtras(
+            Bundle().apply {
+                putLong(Commands.EXTRA_SLEEP_AT, if (sleepAt > 0) sleepAt else 0)
+                putBoolean(Commands.EXTRA_SLEEP_END_OF_EPISODE, sleepAt == END_OF_EPISODE)
+            }
+        )
+    }
+
+    // ---------- Player wrapper ----------
+
+    /**
+     * Headset, car and notification "next / previous" skip within the episode, as
+     * podcast listeners expect. Skip lengths follow the settings. Resuming after a
+     * long pause rewinds a few seconds.
+     */
+    private inner class PodcastForwardingPlayer(p: ExoPlayer) : ForwardingPlayer(p) {
+        override fun getAvailableCommands(): Player.Commands =
+            super.getAvailableCommands().buildUpon()
+                .add(Player.COMMAND_SEEK_TO_NEXT)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .add(Player.COMMAND_SEEK_FORWARD)
+                .add(Player.COMMAND_SEEK_BACK)
+                .build()
+
+        override fun isCommandAvailable(command: Int): Boolean =
+            command == Player.COMMAND_SEEK_TO_NEXT || command == Player.COMMAND_SEEK_TO_PREVIOUS ||
+                command == Player.COMMAND_SEEK_FORWARD || command == Player.COMMAND_SEEK_BACK ||
+                super.isCommandAvailable(command)
+
+        override fun getSeekBackIncrement(): Long = settings.skipBackSeconds * 1000L
+        override fun getSeekForwardIncrement(): Long = settings.skipForwardSeconds * 1000L
+
+        override fun seekBack() {
+            pendingSeekType = PlaybackEventType.SKIP_BACK
+            seekTo((currentPosition - seekBackIncrement).coerceAtLeast(0))
+        }
+
+        override fun seekForward() {
+            pendingSeekType = PlaybackEventType.SKIP_FORWARD
+            val d = duration
+            val target = currentPosition + seekForwardIncrement
+            seekTo(if (d != C.TIME_UNSET && d > 0) target.coerceAtMost(d - 1000) else target)
+        }
+
+        override fun seekToNext() = seekForward()
+        override fun seekToPrevious() = seekBack()
+
+        override fun play() {
+            if (settings.rewindOnResume && pausedAt > 0) {
+                val away = System.currentTimeMillis() - pausedAt
+                val rewind = when {
+                    away > 60 * 60_000L -> 10_000L
+                    away > 5 * 60_000L -> 3_000L
+                    else -> 0L
+                }
+                if (rewind > 0) seekTo((currentPosition - rewind).coerceAtLeast(0))
+            }
+            super.play()
+        }
+    }
+
+    // ---------- Session / Android Auto ----------
+
+    private inner class LibraryCallback : MediaLibrarySession.Callback {
+        override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+            if (controller.packageName == "com.google.android.projection.gearhead") carConnected = true
+            val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
+                .apply { Commands.all.forEach { add(it) } }
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(commands)
+                .build()
+        }
+
+        override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
+            if (controller.packageName == "com.google.android.projection.gearhead") carConnected = false
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            when (customCommand.customAction) {
+                Commands.SLEEP -> setSleepTimer(args.getInt(Commands.ARG_MINUTES, 0))
+                Commands.SKIP_AD -> {
+                    pendingSeekType = PlaybackEventType.SKIP_AD
+                    val d = exo.duration
+                    val target = exo.currentPosition + settings.adSkipSeconds * 1000L
+                    exo.seekTo(if (d != C.TIME_UNSET && d > 0) target.coerceAtMost(d - 1000) else target)
+                }
+                Commands.NEXT_EPISODE -> {
+                    currentEpisodeId?.let { id ->
+                        log(PlaybackEventType.REMOVED_FROM_UP_NEXT, id)
+                        scope.launch { repo.removeFromUpNext(listOf(id), logRemoval = false) }
+                    }
+                    if (exo.hasNextMediaItem()) exo.seekToNextMediaItem() else exo.stop()
+                }
+            }
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+
+        override fun onGetLibraryRoot(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<MediaItem>> =
+            Futures.immediateFuture(LibraryResult.ofItem(MediaItems.folder(MediaItems.ROOT, "PodcastPlayer"), params))
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String,
+        ): ListenableFuture<LibraryResult<MediaItem>> = scope.future {
+            val id = mediaId.toLongOrNull()
+            val e = id?.let { repo.db.episodes().getWithPodcast(it) }
+            if (e != null) LibraryResult.ofItem(MediaItems.playable(e), null)
+            else LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
+        }
+
+        override fun onGetChildren(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = scope.future {
+            val items: List<MediaItem> = when (parentId) {
+                MediaItems.ROOT -> listOf(
+                    MediaItems.folder(MediaItems.UP_NEXT, "Up Next"),
+                    MediaItems.folder(MediaItems.LATEST, "New episodes"),
+                    MediaItems.folder(MediaItems.DOWNLOADED, "Downloaded"),
+                )
+                MediaItems.UP_NEXT -> repo.db.queue().ids().mapNotNull { repo.db.episodes().getWithPodcast(it) }
+                    .map(MediaItems::playable)
+                MediaItems.LATEST -> repo.db.episodes().latest(50).filter { !it.episode.played }.map(MediaItems::playable)
+                MediaItems.DOWNLOADED -> repo.db.episodes().downloaded().map(MediaItems::playable)
+                else -> emptyList()
+            }
+            LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
+        }
+
+        override fun onAddMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: List<MediaItem>,
+        ): ListenableFuture<List<MediaItem>> = scope.future {
+            mediaItems.mapNotNull { item ->
+                item.mediaId.toLongOrNull()?.let { repo.db.episodes().getWithPodcast(it) }?.let(MediaItems::playable)
+            }
+        }
+
+        /** Choosing one episode (from the app or the car) plays Up Next from that episode. */
+        override fun onSetMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: List<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future {
+            val id = mediaItems.getOrNull(startIndex.coerceAtLeast(0))?.mediaId?.toLongOrNull()
+                ?: mediaItems.firstOrNull()?.mediaId?.toLongOrNull()
+            if (id == null) {
+                MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0)
+            } else {
+                if (id !in repo.db.queue().ids()) repo.addToUpNext(listOf(id), playNext = true, currentId = currentEpisodeId)
+                resolveQueueFrom(id)
+            }
+        }
+
+        /** Bluetooth "play" with nothing loaded resumes the head of Up Next. */
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            isForPlayback: Boolean,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future {
+            val head = repo.db.queue().ids().firstOrNull()
+            if (head == null) MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0) else resolveQueueFrom(head)
+        }
+    }
+
+    private companion object {
+        const val END_OF_EPISODE = -1L
+    }
+}

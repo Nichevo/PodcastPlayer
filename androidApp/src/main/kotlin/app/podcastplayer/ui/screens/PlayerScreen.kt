@@ -1,0 +1,179 @@
+package app.podcastplayer.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.Forward30
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.podcastplayer.core.playback.Speed
+import app.podcastplayer.core.util.Durations
+import app.podcastplayer.playback.Commands
+import app.podcastplayer.playback.PlayerUiState
+import app.podcastplayer.ui.components.Artwork
+
+/**
+ * Full player, laid out for one-handed use on a narrow cover screen:
+ * the big controls sit in the lower half, within thumb reach.
+ */
+@Composable
+fun PlayerScreen(
+    state: PlayerUiState,
+    adSkipSeconds: Int,
+    skipBackSeconds: Int,
+    skipForwardSeconds: Int,
+    onClose: (() -> Unit)?,
+    onPlayPause: () -> Unit,
+    onSkipBack: () -> Unit,
+    onSkipForward: () -> Unit,
+    onSkipAd: () -> Unit,
+    onNextEpisode: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onSpeed: (Float) -> Unit,
+    onSaveSpeedForPodcast: (Float) -> Unit,
+    onSleep: (Int) -> Unit,
+    onOpenEpisode: (Long) -> Unit,
+) {
+    if (state.episodeId == null) {
+        EmptyState("Nothing playing", "Pick an episode from Up Next or a podcast page.")
+        return
+    }
+    var scrubbing by remember { mutableStateOf(false) }
+    var scrubPos by remember { mutableFloatStateOf(0f) }
+    var speedOpen by remember { mutableStateOf(false) }
+    var sleepOpen by remember { mutableStateOf(false) }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (onClose != null) IconButton(onClick = onClose) { Icon(Icons.Filled.ExpandMore, "Close player") }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = { onOpenEpisode(state.episodeId) }) { Icon(Icons.Filled.Info, "Episode details") }
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Artwork(state.artworkUrl, (maxWidth * 0.75f).coerceAtMost(320.dp), corner = 16.dp)
+        }
+        Spacer(Modifier.height(16.dp))
+        Text(state.title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        Text(state.podcastTitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.height(12.dp))
+
+        val dur = state.durationMs.coerceAtLeast(1)
+        Slider(
+            value = if (scrubbing) scrubPos else (state.positionMs.toFloat() / dur).coerceIn(0f, 1f),
+            onValueChange = { scrubbing = true; scrubPos = it },
+            onValueChangeFinished = { onSeek((scrubPos * dur).toLong()); scrubbing = false },
+        )
+        Row(Modifier.fillMaxWidth()) {
+            val pos = if (scrubbing) (scrubPos * dur).toLong() else state.positionMs
+            Text(Durations.clock(pos / 1000), style = MaterialTheme.typography.labelMedium)
+            Spacer(Modifier.weight(1f))
+            val left = ((dur - pos) / 1000 / state.speed.coerceAtLeast(0.5f)).toLong()
+            Text("-${Durations.clock(left)} at ${Speed.label(state.speed)}", style = MaterialTheme.typography.labelMedium)
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onSkipBack, modifier = Modifier.size(64.dp)) {
+                Icon(Icons.Filled.Replay10, "Back $skipBackSeconds seconds", Modifier.size(40.dp))
+            }
+            FilledIconButton(onClick = onPlayPause, modifier = Modifier.size(88.dp), shape = CircleShape) {
+                Icon(
+                    if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    if (state.isPlaying) "Pause" else "Play",
+                    Modifier.size(52.dp),
+                )
+            }
+            IconButton(onClick = onSkipForward, modifier = Modifier.size(64.dp)) {
+                Icon(Icons.Filled.Forward30, "Forward $skipForwardSeconds seconds", Modifier.size(40.dp))
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        // Manual ad skip: one tap jumps past a typical sponsor read.
+        FilledTonalButton(onClick = onSkipAd, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+            Icon(Icons.Filled.FastForward, null)
+            Text("  Skip ad (${adSkipSeconds}s)")
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Column {
+                OutlinedButton(onClick = { speedOpen = true }) { Text(Speed.label(state.speed)) }
+                DropdownMenu(expanded = speedOpen, onDismissRequest = { speedOpen = false }) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp)) {
+                        TextButton(onClick = { onSpeed(Speed.step(state.speed, up = false)) }) { Text("−0.05") }
+                        Text(Speed.label(state.speed), style = MaterialTheme.typography.titleMedium)
+                        TextButton(onClick = { onSpeed(Speed.step(state.speed, up = true)) }) { Text("+0.05") }
+                    }
+                    Speed.presets.forEach { s ->
+                        DropdownMenuItem(text = { Text(Speed.label(s)) }, onClick = { onSpeed(s); speedOpen = false })
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Always use ${Speed.label(state.speed)} for this podcast") },
+                        onClick = { onSaveSpeedForPodcast(state.speed); speedOpen = false },
+                    )
+                }
+            }
+            Column {
+                val sleepLabel = when {
+                    state.sleepEndOfEpisode -> "End of episode"
+                    state.sleepAtMillis > 0 -> "Sleep ${((state.sleepAtMillis - System.currentTimeMillis()) / 60_000 + 1).coerceAtLeast(1)}m"
+                    else -> "Sleep"
+                }
+                AssistChip(onClick = { sleepOpen = true }, label = { Text(sleepLabel) }, leadingIcon = { Icon(Icons.Filled.Bedtime, null) })
+                DropdownMenu(expanded = sleepOpen, onDismissRequest = { sleepOpen = false }) {
+                    listOf(5, 15, 30, 45, 60).forEach { m ->
+                        DropdownMenuItem(text = { Text("$m minutes") }, onClick = { onSleep(m); sleepOpen = false })
+                    }
+                    DropdownMenuItem(text = { Text("End of episode") }, onClick = { onSleep(Commands.SLEEP_END_OF_EPISODE); sleepOpen = false })
+                    DropdownMenuItem(text = { Text("Off") }, onClick = { onSleep(0); sleepOpen = false })
+                }
+            }
+            AssistChip(onClick = onNextEpisode, label = { Text("Next") }, leadingIcon = { Icon(Icons.Filled.SkipNext, null) })
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}

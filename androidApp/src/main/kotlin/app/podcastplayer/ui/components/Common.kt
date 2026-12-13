@@ -1,0 +1,71 @@
+package app.podcastplayer.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Podcasts
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import app.podcastplayer.core.util.Durations
+import coil3.compose.AsyncImage
+import java.text.DateFormat
+import java.util.Date
+
+@Composable
+fun Artwork(url: String?, size: Dp, modifier: Modifier = Modifier, corner: Dp = 8.dp) {
+    Box(
+        modifier
+            .size(size)
+            .clip(RoundedCornerShape(corner))
+            .background(MaterialTheme.colorScheme.primaryContainer),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.Filled.Podcasts, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+        if (url != null) {
+            AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(size))
+        }
+    }
+}
+
+object Format {
+    private val dateFormat = DateFormat.getDateInstance(DateFormat.MEDIUM)
+
+    fun date(millis: Long): String = if (millis <= 0) "" else dateFormat.format(Date(millis))
+
+    fun relativeDate(millis: Long): String {
+        if (millis <= 0) return ""
+        val days = (System.currentTimeMillis() - millis) / 86_400_000
+        return when {
+            days < 1 -> "Today"
+            days < 2 -> "Yesterday"
+            days < 7 -> "$days days ago"
+            else -> date(millis)
+        }
+    }
+
+    fun bytes(b: Long): String = when {
+        b >= 1L shl 30 -> String.format("%.1f GB", b / (1L shl 30).toDouble())
+        b >= 1L shl 20 -> "${b / (1L shl 20)} MB"
+        b > 0 -> "${b / 1024} KB"
+        else -> "0 MB"
+    }
+
+    /** "42m left" for part-played, "1h 5m" otherwise. */
+    fun timeInfo(durationSec: Long?, positionMs: Long): String {
+        val d = durationSec ?: return ""
+        if (positionMs > 0 && d > 0) {
+            val left = (d - positionMs / 1000).coerceAtLeast(0)
+            return "${Durations.short(left)} left"
+        }
+        return Durations.short(d)
+    }
+}

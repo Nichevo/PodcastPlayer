@@ -1,0 +1,117 @@
+package app.podcastplayer.core.feed
+
+import app.podcastplayer.core.util.Durations
+import app.podcastplayer.core.util.Rfc822Date
+import app.podcastplayer.core.xml.XmlElement
+import app.podcastplayer.core.xml.XmlParser
+
+/**
+ * Parses RSS 2.0 podcast feeds, including the iTunes, content, Podlove Simple
+ * Chapters and Podcasting 2.0 namespaces. Namespace prefixes are matched by
+ * their usual spelling, plus a lookup of the declared prefix for the
+ * Podcasting 2.0 namespace, since some hosts use a different prefix.
+ */
+object RssParser {
+
+    private const val PODCAST_NS = "https://podcastindex.org/namespace/1.0"
+    private const val ITUNES_NS = "http://www.itunes.com/dtds/podcast-1.0.dtd"
+
+    fun parse(feedUrl: String, xml: String): ParsedPodcast {
+        val rss = XmlParser.parse(xml)
+        val channel = rss.childLocal("channel") ?: if (rss.localName == "channel") rss else
+            throw FeedException("Not an RSS feed: root element <${rss.name}>")
+
+        val podcastPrefix = prefixFor(rss, PODCAST_NS) ?: "podcast"
+        val itunesPrefix = prefixFor(rss, ITUNES_NS) ?: "itunes"
+        val ns = Prefixes(podcastPrefix, itunesPrefix)
+
+        val image = channel.child("${ns.itunes}:image")?.attr("href")?.trim()
+            ?: channel.child("image")?.childText("url")
+
+        val categories = channel.childrenNamed("${ns.itunes}:category").flatMap { cat ->
+            listOfNotNull(cat.attr("text")) + cat.childrenNamed("${ns.itunes}:category").mapNotNull { it.attr("text") }
+        }.distinct()
+
+        val episodes = channel.childrenNamed("item").mapNotNull { parseItem(it, ns) }
+
+        return ParsedPodcast(
+            feedUrl = feedUrl,
+            title = channel.childText("title") ?: feedUrl,
+            author = channel.childText("${ns.itunes}:author") ?: channel.childText("author")
+                ?: channel.childText("managingEditor"),
+            description = channel.childText("${ns.itunes}:summary") ?: channel.childText("description"),
+            link = channel.childText("link"),
+            imageUrl = image,
+            language = channel.childText("language"),
+            categories = categories,
+            podcastGuid = channel.childText("${ns.podcast}:guid"),
+            newFeedUrl = channel.childText("${ns.itunes}:new-feed-url"),
+            episodes = episodes,
+        )
+    }
+
+    private data class Prefixes(val podcast: String, val itunes: String)
+
+    private fun prefixFor(root: XmlElement, namespace: String): String? =
+        root.attributes.entries.firstOrNull { (k, v) ->
+            k.startsWith("xmlns:") && v.trimEnd('/') == namespace.trimEnd('/')
+        }?.key?.removePrefix("xmlns:")
+
+    private fun parseItem(item: XmlElement, ns: Prefixes): ParsedEpisode? {
+        val enclosure = item.child("enclosure")
+        val audioUrl = enclosure?.attr("url")?.trim()?.ifEmpty { null }
+            ?: item.childrenNamed("media:content").firstOrNull()?.attr("url")
+            ?: return null
+
+        val guid = item.childText("guid") ?: audioUrl
+        val title = item.childText("title") ?: item.childText("${ns.itunes}:title") ?: "Untitled episode"
+        val notes = item.childText("content:encoded")
+            ?: item.childText("description")
+            ?: item.childText("${ns.itunes}:summary")
+
+        val transcripts = item.childrenNamed("${ns.podcast}:transcript").mapNotNull { t ->
+            val url = t.attr("url") ?: return@mapNotNull null
+            TranscriptLink(url = url, type = t.attr("type") ?: "", language = t.attr("language"), rel = t.attr("rel"))
+        }
+
+        val inlineChapters = item.child("psc:chapters")?.childrenNamed("psc:chapter")?.mapNotNull { c ->
+            val start = c.attr("start")?.let { Durations.parseToSeconds(it) } ?: return@mapNotNull null
+            Chapter(
+                startSeconds = start,
+                title = c.attr("title") ?: "",
+                imageUrl = c.attr("image"),
+                url = c.attr("href"),
+            )
+        }.orEmpty()
+
+        val persons = item.childrenNamed("${ns.podcast}:person").map { p ->
+            Person(name = p.text.trim(), role = p.attr("role"), href = p.attr("href"), imageUrl = p.attr("img"))
+        }.filter { it.name.isNotEmpty() }
+
+        return ParsedEpisode(
+            guid = guid,
+            title = title,
+            audioUrl = audioUrl,
+            mimeType = enclosure?.attr("type"),
+            sizeBytes = enclosure?.attr("length")?.trim()?.toLongOrNull()?.takeIf { it > 0 },
+            publishedAtMillis = item.childText("pubDate")?.let { Rfc822Date.parseMillis(it) },
+            durationSeconds = item.childText("${ns.itunes}:duration")
+                ?.let { Durations.parseToSeconds(it) }?.toLong()?.takeIf { it > 0 },
+            showNotesHtml = notes,
+            link = item.childText("link"),
+            imageUrl = item.child("${ns.itunes}:image")?.attr("href"),
+            season = item.childText("${ns.itunes}:season")?.toIntOrNull()
+                ?: item.childText("${ns.podcast}:season")?.toIntOrNull(),
+            episodeNumber = item.childText("${ns.itunes}:episode")?.toIntOrNull()
+                ?: item.childText("${ns.podcast}:episode")?.toDoubleOrNull()?.toInt(),
+            episodeType = item.childText("${ns.itunes}:episodeType"),
+            explicit = item.childText("${ns.itunes}:explicit")?.lowercase() in setOf("yes", "true", "explicit"),
+            transcripts = transcripts,
+            chaptersUrl = item.child("${ns.podcast}:chapters")?.attr("url"),
+            inlineChapters = inlineChapters,
+            persons = persons,
+        )
+    }
+}
+
+class FeedException(message: String) : Exception(message)
