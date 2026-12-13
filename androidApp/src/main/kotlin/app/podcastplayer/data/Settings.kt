@@ -28,6 +28,14 @@ data class AppSettings(
     val rewindOnResume: Boolean = true,
     val podcastIndexKey: String = "",
     val podcastIndexSecret: String = "",
+    /** Fetch the publisher's transcript when an episode downloads. */
+    val fetchFeedTranscripts: Boolean = true,
+    /** Transcribe downloaded episodes on the phone with Whisper (free, private). */
+    val onDeviceTranscription: Boolean = false,
+    val whisperModel: String = "base.en",
+    val transcribeOnlyWhileCharging: Boolean = true,
+    /** Mark ad breaks found in transcripts and chapters. */
+    val detectAds: Boolean = true,
 )
 
 class SettingsStore(private val context: Context) {
@@ -47,6 +55,11 @@ class SettingsStore(private val context: Context) {
         val rewindOnResume = booleanPreferencesKey("rewind_on_resume")
         val piKey = stringPreferencesKey("podcast_index_key")
         val piSecret = stringPreferencesKey("podcast_index_secret")
+        val feedTranscripts = booleanPreferencesKey("feed_transcripts")
+        val onDevice = booleanPreferencesKey("on_device_transcription")
+        val whisperModel = stringPreferencesKey("whisper_model")
+        val transcribeCharging = booleanPreferencesKey("transcribe_only_charging")
+        val detectAds = booleanPreferencesKey("detect_ads")
     }
 
     val flow: Flow<AppSettings> = context.dataStore.data.map { it.toSettings() }
@@ -73,6 +86,11 @@ class SettingsStore(private val context: Context) {
             rewindOnResume = this[K.rewindOnResume] ?: true,
             podcastIndexKey = this[K.piKey] ?: "",
             podcastIndexSecret = this[K.piSecret] ?: "",
+            fetchFeedTranscripts = this[K.feedTranscripts] ?: true,
+            onDeviceTranscription = this[K.onDevice] ?: false,
+            whisperModel = this[K.whisperModel] ?: "base.en",
+            transcribeOnlyWhileCharging = this[K.transcribeCharging] ?: true,
+            detectAds = this[K.detectAds] ?: true,
         )
     }
 
@@ -94,6 +112,11 @@ class SettingsStore(private val context: Context) {
             p[K.rewindOnResume] = s.rewindOnResume
             p[K.piKey] = s.podcastIndexKey.trim()
             p[K.piSecret] = s.podcastIndexSecret.trim()
+            p[K.feedTranscripts] = s.fetchFeedTranscripts
+            p[K.onDevice] = s.onDeviceTranscription
+            p[K.whisperModel] = s.whisperModel
+            p[K.transcribeCharging] = s.transcribeOnlyWhileCharging
+            p[K.detectAds] = s.detectAds
         }
     }
 }

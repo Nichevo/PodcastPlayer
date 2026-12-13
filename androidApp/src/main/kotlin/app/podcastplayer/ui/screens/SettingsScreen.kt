@@ -18,6 +18,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -33,6 +35,8 @@ import android.net.Uri
 import app.podcastplayer.BuildConfig
 import app.podcastplayer.core.download.NetworkPolicy
 import app.podcastplayer.core.playback.Speed
+import app.podcastplayer.core.transcript.WhisperModel
+import app.podcastplayer.core.transcript.WhisperModels
 import app.podcastplayer.data.AppSettings
 import app.podcastplayer.data.PodcastWithCounts
 import app.podcastplayer.ui.components.Format
@@ -49,6 +53,16 @@ fun SettingsScreen(
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onCleanUp: () -> Unit,
     onExportOpml: (Uri) -> Unit,
+    transcribedCount: Int = 0,
+    transcribingNow: Boolean = false,
+    installedModels: Set<String> = emptySet(),
+    modelDownload: Pair<String, Float>? = null,
+    onDownloadModel: (WhisperModel) -> Unit = {},
+    onCancelModelDownload: () -> Unit = {},
+    onDeleteModel: (WhisperModel) -> Unit = {},
+    onStopTranscription: () -> Unit = {},
+    onTranscriptionChanged: () -> Unit = {},
+    onOpenClips: () -> Unit = {},
 ) {
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-opml")) { uri -> uri?.let(onExportOpml) }
     val d = settings.download
@@ -131,6 +145,72 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            Section("Transcripts and ads")
+            SwitchRow("Get the publisher's transcript when an episode downloads", settings.fetchFeedTranscripts) { v ->
+                onUpdate { it.copy(fetchFeedTranscripts = v) }
+            }
+            SwitchRow("Transcribe on the phone", settings.onDeviceTranscription) { v ->
+                onUpdate { it.copy(onDeviceTranscription = v) }
+                onTranscriptionChanged()
+            }
+            Text(
+                "Free and private: Whisper runs on the phone, Up Next first, for downloaded episodes without a publisher transcript. " +
+                    "Podcasts set to skip ads automatically are always transcribed on the phone, because inserted ads move the timings.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SwitchRow("Only while charging", settings.transcribeOnlyWhileCharging) { v ->
+                onUpdate { it.copy(transcribeOnlyWhileCharging = v) }
+                onTranscriptionChanged()
+            }
+            Text("Transcription model", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
+            WhisperModels.all.forEach { m ->
+                val installed = m.id in installedModels
+                val downloading = modelDownload?.takeIf { it.first == m.id }
+                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    RadioButton(
+                        selected = settings.whisperModel == m.id,
+                        onClick = { onUpdate { it.copy(whisperModel = m.id) }; onTranscriptionChanged() },
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(m.label, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "${Format.bytes(m.approxBytes)} · ${m.note}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    when {
+                        downloading != null -> TextButton(onClick = onCancelModelDownload) { Text("${(downloading.second * 100).toInt()}% · Cancel") }
+                        installed -> TextButton(onClick = { onDeleteModel(m) }) { Text("Delete") }
+                        else -> TextButton(onClick = { onDownloadModel(m) }) { Text("Download") }
+                    }
+                }
+            }
+            if (settings.onDeviceTranscription && settings.whisperModel !in installedModels) {
+                Text(
+                    "Download the chosen model (over Wi-Fi is best) to start transcribing.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                Text(
+                    "$transcribedCount episodes have transcripts" + if (transcribingNow) " · transcribing now" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                )
+                if (transcribingNow) TextButton(onClick = onStopTranscription) { Text("Stop") }
+            }
+            SwitchRow("Mark ads", settings.detectAds) { v -> onUpdate { it.copy(detectAds = v) } }
+            Text(
+                "Ads are found in transcripts made on the phone and in chapters titled as ads. They show on the progress bar, " +
+                    "and \"Skip ad\" jumps past them. To skip them without tapping, turn it on in a podcast's settings.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(onClick = onOpenClips, modifier = Modifier.padding(top = 8.dp)) { Text("Your clips") }
 
             Section("Search")
             Text(

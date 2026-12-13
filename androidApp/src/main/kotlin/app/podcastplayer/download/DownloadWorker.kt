@@ -13,6 +13,7 @@ import app.podcastplayer.PodcastApp
 import app.podcastplayer.R
 import app.podcastplayer.data.DownloadState
 import app.podcastplayer.data.Http
+import app.podcastplayer.transcribe.Transcription
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -88,6 +89,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             }
             if (!part.renameTo(target)) throw IOException("Could not save file")
             dao.setDownload(id, DownloadState.DONE, 1f, target.path, target.length(), null)
+            afterDownload(id)
             Result.success()
         } catch (e: Exception) {
             part.delete()
@@ -101,6 +103,19 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 dao.setDownload(id, DownloadState.FAILED, 0f, null, 0, e.message ?: e.toString())
                 Result.failure()
             }
+        }
+    }
+
+    /** Publisher transcript and chapter ads now; on-device transcription later, when the phone allows. */
+    private suspend fun afterDownload(id: Long) {
+        runCatching {
+            val settings = repo.settings.current()
+            val podcastAutoSkip = repo.db.episodes().get(id)?.let { repo.db.podcasts().get(it.podcastId) }?.autoSkipAds == true
+            if (settings.fetchFeedTranscripts && !podcastAutoSkip && repo.db.transcripts().get(id) == null) {
+                repo.transcripts.fetchFromFeed(id)
+            }
+            repo.transcripts.detectAds(id)
+            Transcription.schedule(applicationContext)
         }
     }
 

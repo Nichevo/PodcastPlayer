@@ -19,10 +19,16 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import app.podcastplayer.MainActivity
 import app.podcastplayer.PodcastApp
+import androidx.media3.session.CommandButton
+import app.podcastplayer.core.ads.AdDetector
+import app.podcastplayer.core.ads.AdSegment
+import app.podcastplayer.core.ads.AdSkipState
 import app.podcastplayer.core.playback.AudioOutput
 import app.podcastplayer.core.playback.PlaybackEventType
 import app.podcastplayer.core.rules.Trim
 import app.podcastplayer.data.AppSettings
+import app.podcastplayer.data.DownloadState
+import java.io.File
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -32,7 +38,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -67,6 +77,16 @@ class PlaybackService : MediaLibraryService() {
     private var silentSeek = false
     private var lastFinishedId: Long? = null
 
+    // Ads in the current episode (detected from its transcript or chapters).
+    private val currentIdFlow = MutableStateFlow<Long?>(null)
+    private var adState = AdSkipState(emptyList(), autoSkip = false)
+    private var autoSkipAds = false
+    /** Transcript-detected ads only match the downloaded file, so streams use chapter ads only. */
+    private var playingLocalFile = false
+    private var offeredAd: AdSegment? = null
+    private var skippedAd: AdSegment? = null
+    private var skippedAdAt = 0L
+
     override fun onCreate() {
         super.onCreate()
         settings = runBlocking { repo.settings.current() }
@@ -98,7 +118,8 @@ class PlaybackService : MediaLibraryService() {
         scope.launch { repo.settings.flow.collect { s -> settings = s; exo.skipSilenceEnabled = s.skipSilence } }
         scope.launch { repo.db.queue().observeIds().distinctUntilChanged().collect { reconcile(it) } }
         scope.launch { savePositionLoop() }
-        scope.launch { outroLoop() }
+        scope.launch { tickLoop() }
+        scope.launch { observeAds() }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
@@ -208,6 +229,11 @@ class PlaybackService : MediaLibraryService() {
         val speed = podcast?.speed ?: settings.defaultSpeed
         if (exo.playbackParameters.speed != speed) exo.playbackParameters = PlaybackParameters(speed)
         outroSec = podcast?.trimOutroSec
+        autoSkipAds = podcast?.autoSkipAds == true
+        playingLocalFile = ep.downloadState == DownloadState.DONE && ep.downloadPath?.let { File(it).exists() } == true
+        if (settings.detectAds && repo.db.ads().forEpisode(episodeId).isEmpty()) {
+            scope.launch(Dispatchers.IO) { runCatching { repo.transcripts.detectAds(episodeId) } }
+        }
 
         val saved = if (ep.played) 0 else ep.positionMs
         val target = Trim.startPosition(saved, podcast?.trimIntroSec)
@@ -222,26 +248,95 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /** Moves on when playback reaches the podcast's outro. */
-    private suspend fun outroLoop() {
+    /** Every second while playing: the podcast's outro trim, and ads. */
+    private suspend fun tickLoop() {
         while (scope.isActive) {
             delay(1000)
             if (!exo.isPlaying) continue
             val id = currentEpisodeId ?: continue
-            if (!Trim.inOutro(exo.currentPosition, exo.duration, outroSec)) continue
-            log(PlaybackEventType.SKIP_OUTRO, id, to = exo.duration)
-            finishEpisode(id)
-            when {
-                sleepAt == END_OF_EPISODE -> {
-                    exo.pause()
-                    clearSleepTimer()
-                    log(PlaybackEventType.SLEEP_TIMER_STOP, id)
-                    if (exo.hasNextMediaItem()) exo.seekToNextMediaItem()
-                }
-                exo.hasNextMediaItem() -> exo.seekToNextMediaItem()
-                else -> exo.pause()
+            if (Trim.inOutro(exo.currentPosition, exo.duration, outroSec)) {
+                outro(id)
+                continue
+            }
+            checkAds(id)
+        }
+    }
+
+    /** Moves on when playback reaches the podcast's outro. */
+    private fun outro(id: Long) {
+        log(PlaybackEventType.SKIP_OUTRO, id, to = exo.duration)
+        finishEpisode(id)
+        when {
+            sleepAt == END_OF_EPISODE -> {
+                exo.pause()
+                clearSleepTimer()
+                log(PlaybackEventType.SLEEP_TIMER_STOP, id)
+                if (exo.hasNextMediaItem()) exo.seekToNextMediaItem()
+            }
+            exo.hasNextMediaItem() -> exo.seekToNextMediaItem()
+            else -> exo.pause()
+        }
+    }
+
+    // ---------- Ads ----------
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun observeAds() {
+        currentIdFlow
+            .flatMapLatest { id -> if (id == null) emptyFlow() else repo.db.ads().observe(id) }
+            .collect { rows ->
+                val segments = rows
+                    .filter { settings.detectAds && (playingLocalFile || it.source == AdDetector.SOURCE_CHAPTER) }
+                    .map { AdSegment(it.startMs, it.endMs, it.source, it.confidence) }
+                adState = AdSkipState(segments, autoSkipAds)
+                offeredAd = null
+                publishExtras()
+            }
+    }
+
+    private fun checkAds(id: Long) {
+        when (val action = adState.check(exo.currentPosition)) {
+            is AdSkipState.Action.AutoSkip -> {
+                val ad = action.segment
+                log(PlaybackEventType.AD_AUTO_SKIPPED, id, to = ad.endMs)
+                silentSeek = true
+                exo.seekTo(ad.endMs)
+                skippedAd = ad
+                skippedAdAt = System.currentTimeMillis()
+                offeredAd = null
+                publishExtras()
+            }
+            is AdSkipState.Action.Offer -> if (offeredAd != action.segment) {
+                offeredAd = action.segment
+                publishExtras()
+            }
+            AdSkipState.Action.None -> if (offeredAd != null) {
+                offeredAd = null
+                publishExtras()
             }
         }
+    }
+
+    /** "Skip ad": past the detected ad if one is playing, otherwise a fixed jump. */
+    private fun skipAd() {
+        pendingSeekType = PlaybackEventType.SKIP_AD
+        val d = exo.duration
+        val ad = adState.segmentAt(exo.currentPosition)
+        val target = ad?.endMs ?: (exo.currentPosition + settings.adSkipSeconds * 1000L)
+        exo.seekTo(if (d != C.TIME_UNSET && d > 0) target.coerceAtMost(d - 1000) else target)
+        offeredAd = null
+        publishExtras()
+    }
+
+    private fun undoAdSkip() {
+        val ad = skippedAd ?: return
+        adState.undo(ad)
+        log(PlaybackEventType.AD_SKIP_UNDONE, pos = exo.currentPosition, to = ad.startMs)
+        silentSeek = true
+        exo.seekTo(ad.startMs)
+        skippedAd = null
+        skippedAdAt = 0
+        publishExtras()
     }
 
     private inner class Listener : Player.Listener {
@@ -258,8 +353,21 @@ class PlaybackService : MediaLibraryService() {
             }
             currentEpisodeId = newId
             repo.nowPlayingId = newId
+            if (newId != previous) {
+                offeredAd = null
+                skippedAd = null
+                skippedAdAt = 0
+                adState = AdSkipState(emptyList(), autoSkip = false)
+                publishExtras()
+            }
             if (newId != null && reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
-                scope.launch { startEpisode(newId) }
+                scope.launch {
+                    startEpisode(newId)
+                    // Ads load after the episode's settings, so the right skip mode applies.
+                    currentIdFlow.value = newId
+                }
+            } else if (newId == null) {
+                currentIdFlow.value = null
             }
         }
 
@@ -328,12 +436,26 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun publishExtras() {
-        session?.setSessionExtras(
+        val s = session ?: return
+        s.setSessionExtras(
             Bundle().apply {
                 putLong(Commands.EXTRA_SLEEP_AT, if (sleepAt > 0) sleepAt else 0)
                 putBoolean(Commands.EXTRA_SLEEP_END_OF_EPISODE, sleepAt == END_OF_EPISODE)
+                putLong(Commands.EXTRA_AD_START, offeredAd?.startMs ?: 0)
+                putLong(Commands.EXTRA_AD_END, offeredAd?.endMs ?: 0)
+                putLong(Commands.EXTRA_SKIPPED_AD_START, skippedAd?.startMs ?: 0)
+                putLong(Commands.EXTRA_SKIPPED_AD_END, skippedAd?.endMs ?: 0)
+                putLong(Commands.EXTRA_SKIPPED_AD_AT, skippedAdAt)
             }
         )
+        // While an ad plays, the notification, lock screen and car get a "Skip ad" button.
+        val buttons = if (offeredAd != null) listOf(
+            CommandButton.Builder(CommandButton.ICON_FAST_FORWARD)
+                .setDisplayName("Skip ad")
+                .setSessionCommand(Commands.skipAd)
+                .build()
+        ) else emptyList()
+        s.setMediaButtonPreferences(buttons)
     }
 
     // ---------- Player wrapper ----------
@@ -414,12 +536,8 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<SessionResult> {
             when (customCommand.customAction) {
                 Commands.SLEEP -> setSleepTimer(args.getInt(Commands.ARG_MINUTES, 0))
-                Commands.SKIP_AD -> {
-                    pendingSeekType = PlaybackEventType.SKIP_AD
-                    val d = exo.duration
-                    val target = exo.currentPosition + settings.adSkipSeconds * 1000L
-                    exo.seekTo(if (d != C.TIME_UNSET && d > 0) target.coerceAtMost(d - 1000) else target)
-                }
+                Commands.SKIP_AD -> skipAd()
+                Commands.UNDO_AD_SKIP -> undoAdSkip()
                 Commands.NEXT_EPISODE -> {
                     currentEpisodeId?.let { id ->
                         log(PlaybackEventType.REMOVED_FROM_UP_NEXT, id)

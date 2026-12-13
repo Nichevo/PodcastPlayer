@@ -4,6 +4,9 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.RawQuery
+import androidx.room.Upsert
+import androidx.sqlite.db.SupportSQLiteQuery
 import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
@@ -274,5 +277,91 @@ interface RuleDao {
     suspend fun update(r: RuleEntity)
 
     @Query("DELETE FROM rules WHERE id = :id")
+    suspend fun delete(id: Long)
+}
+
+@Dao
+interface TranscriptDao {
+    @Query("SELECT * FROM transcripts WHERE episodeId = :episodeId")
+    fun observe(episodeId: Long): Flow<TranscriptEntity?>
+
+    @Query("SELECT * FROM transcripts WHERE episodeId = :episodeId")
+    suspend fun get(episodeId: Long): TranscriptEntity?
+
+    @Query("SELECT * FROM transcripts")
+    suspend fun all(): List<TranscriptEntity>
+
+    @Query("SELECT * FROM transcripts WHERE status = 2")
+    fun observeWorking(): Flow<List<TranscriptEntity>>
+
+    @Query("SELECT COUNT(*) FROM transcripts WHERE status = 3")
+    fun observeDoneCount(): Flow<Int>
+
+    @Upsert
+    suspend fun upsert(t: TranscriptEntity)
+
+    @Query("UPDATE transcripts SET progress = :progress, updatedAt = :now WHERE episodeId = :episodeId")
+    suspend fun setProgress(episodeId: Long, progress: Float, now: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM transcripts WHERE episodeId = :episodeId")
+    suspend fun delete(episodeId: Long)
+
+    /** Work interrupted by a crash or reboot goes back in the queue. */
+    @Query("UPDATE transcripts SET status = 1 WHERE status = 2")
+    suspend fun requeueStuck()
+
+    @Query("SELECT * FROM transcript_segments WHERE episodeId = :episodeId ORDER BY position")
+    fun observeSegments(episodeId: Long): Flow<List<TranscriptSegmentEntity>>
+
+    @Query("SELECT * FROM transcript_segments WHERE episodeId = :episodeId ORDER BY position")
+    suspend fun segments(episodeId: Long): List<TranscriptSegmentEntity>
+
+    /** Full-text search; the query joins the transcript_fts table, which Room doesn't know about. */
+    @RawQuery(observedEntities = [TranscriptSegmentEntity::class])
+    suspend fun search(query: SupportSQLiteQuery): List<TranscriptHit>
+}
+
+@Dao
+interface AdDao {
+    @Query("SELECT * FROM ad_segments WHERE episodeId = :episodeId ORDER BY startMs")
+    fun observe(episodeId: Long): Flow<List<AdSegmentEntity>>
+
+    @Query("SELECT * FROM ad_segments WHERE episodeId = :episodeId ORDER BY startMs")
+    suspend fun forEpisode(episodeId: Long): List<AdSegmentEntity>
+
+    @Query("DELETE FROM ad_segments WHERE episodeId = :episodeId")
+    suspend fun clear(episodeId: Long)
+
+    @Insert
+    suspend fun insertAll(list: List<AdSegmentEntity>)
+
+    @Transaction
+    suspend fun replace(episodeId: Long, list: List<AdSegmentEntity>) {
+        clear(episodeId)
+        if (list.isNotEmpty()) insertAll(list)
+    }
+}
+
+@Dao
+interface ClipDao {
+    @Query("SELECT * FROM clips ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<ClipEntity>>
+
+    @Query("SELECT * FROM clips ORDER BY createdAt DESC")
+    suspend fun all(): List<ClipEntity>
+
+    @Query("SELECT * FROM clips WHERE episodeId = :episodeId ORDER BY startMs")
+    fun observeForEpisode(episodeId: Long): Flow<List<ClipEntity>>
+
+    @Query("SELECT * FROM clips WHERE id = :id")
+    suspend fun get(id: Long): ClipEntity?
+
+    @Insert
+    suspend fun insert(c: ClipEntity): Long
+
+    @Update
+    suspend fun update(c: ClipEntity)
+
+    @Query("DELETE FROM clips WHERE id = :id")
     suspend fun delete(id: Long)
 }

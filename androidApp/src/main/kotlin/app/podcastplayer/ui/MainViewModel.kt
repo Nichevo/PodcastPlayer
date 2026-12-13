@@ -33,6 +33,16 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import android.content.Intent
+import androidx.core.content.FileProvider
+import app.podcastplayer.core.clips.ClipExport
+import app.podcastplayer.core.playback.PlaybackEventType
+import app.podcastplayer.core.transcript.WhisperModel
+import app.podcastplayer.core.transcript.WhisperModels
+import app.podcastplayer.data.ClipEntity
+import app.podcastplayer.data.TranscriptHit
+import app.podcastplayer.transcribe.Transcription
+import app.podcastplayer.transcribe.WhisperModelStore
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val podcastApp = app as PodcastApp
@@ -251,4 +261,138 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         repo.updatePodcast(p.copy(speed = speed))
         say("${p.title} will play at this speed")
     }
+
+    // ----- Transcripts -----
+    fun transcript(episodeId: Long) = repo.db.transcripts().observe(episodeId)
+    fun transcriptLines(episodeId: Long) = repo.db.transcripts().observeSegments(episodeId)
+    fun ads(episodeId: Long) = repo.db.ads().observe(episodeId)
+    val transcribedCount = repo.db.transcripts().observeDoneCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+    val transcribing = repo.db.transcripts().observeWorking().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun hasFeedTranscript(e: EpisodeEntity) = repo.transcripts.hasFeedTranscript(e)
+
+    /** The publisher's transcript if the feed has one, otherwise transcribe on the phone. */
+    fun getTranscript(episodeId: Long) = viewModelScope.launch {
+        val e = repo.db.episodes().get(episodeId) ?: return@launch
+        if (repo.transcripts.hasFeedTranscript(e)) {
+            _busy.value = "Fetching transcript"
+            val ok = repo.transcripts.fetchFromFeed(episodeId)
+            _busy.value = null
+            if (ok) return@launch say("Transcript ready")
+        }
+        transcribeOnDevice(episodeId)
+    }
+
+    fun transcribeOnDevice(episodeId: Long) = viewModelScope.launch {
+        val e = repo.db.episodes().get(episodeId) ?: return@launch
+        val model = WhisperModels.byId(settings.value.whisperModel)
+        when {
+            !WhisperModelStore.isInstalled(getApplication(), model) ->
+                say("Download a transcription model in Settings to transcribe on the phone")
+            e.downloadState != DownloadState.DONE -> {
+                say("Downloading the episode first; transcribe it once it's downloaded")
+                download(listOf(episodeId), getNow = false)
+            }
+            else -> {
+                Transcription.transcribeNow(getApplication(), episodeId)
+                say("Transcribing on the phone")
+            }
+        }
+    }
+
+    fun deleteTranscript(episodeId: Long) = viewModelScope.launch { repo.transcripts.delete(episodeId); say("Transcript deleted") }
+
+    fun stopTranscription() = viewModelScope.launch {
+        Transcription.stop(getApplication())
+        repo.db.transcripts().requeueStuck()
+        say("Transcription stopped")
+    }
+
+    /** Plays [episodeId] from [positionMs] (a transcript line, search hit or clip). */
+    fun playFrom(episodeId: Long, positionMs: Long) = viewModelScope.launch {
+        repo.log(episodeId, PlaybackEventType.TRANSCRIPT_SEEK, positionMs)
+        if (player.seekIfCurrent(episodeId, positionMs)) return@launch
+        val e = repo.db.episodes().get(episodeId) ?: return@launch
+        if (e.played) repo.db.episodes().setPlayed(listOf(episodeId), false, null)
+        repo.db.episodes().savePosition(episodeId, positionMs, System.currentTimeMillis())
+        player.play(episodeId)
+    }
+
+    // ----- Search -----
+    private val _hits = MutableStateFlow<List<TranscriptHit>>(emptyList())
+    val hits: StateFlow<List<TranscriptHit>> = _hits.asStateFlow()
+    fun search(query: String) = viewModelScope.launch { _hits.value = repo.transcripts.search(query) }
+
+    // ----- Clips -----
+    val clips = repo.db.clips().observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    fun clipsFor(episodeId: Long) = repo.db.clips().observeForEpisode(episodeId)
+
+    /** A clip being marked from the player: episode and start position. */
+    private val _clipStart = MutableStateFlow<Pair<Long, Long>?>(null)
+    val clipStart: StateFlow<Pair<Long, Long>?> = _clipStart.asStateFlow()
+
+    /** First tap marks the start, second tap saves the clip. */
+    fun toggleClip() {
+        val st = player.state.value
+        val id = st.episodeId ?: return
+        val start = _clipStart.value
+        if (start == null || start.first != id) {
+            _clipStart.value = id to st.positionMs
+            say("Clip started. Tap Clip again to save it.")
+        } else {
+            _clipStart.value = null
+            saveClip(id, start.second, st.positionMs)
+        }
+    }
+
+    fun cancelClip() { _clipStart.value = null }
+
+    /** The last [seconds] of what was just heard. */
+    fun clipLast(seconds: Int) {
+        val st = player.state.value
+        val id = st.episodeId ?: return
+        saveClip(id, (st.positionMs - seconds * 1000L).coerceAtLeast(0), st.positionMs)
+    }
+
+    fun saveClip(episodeId: Long, startMs: Long, endMs: Long, text: String? = null) = viewModelScope.launch {
+        if (endMs - startMs < 1000 && endMs >= startMs) return@launch say("That clip is too short")
+        val saved = repo.clips.save(episodeId, startMs, endMs, text) ?: return@launch
+        say(if (saved.audioSaved) "Clip saved" else "Clip saved (text and times only; download the episode to keep audio)")
+    }
+
+    fun updateClipNote(c: ClipEntity, note: String) = viewModelScope.launch { repo.clips.updateNote(c, note) }
+    fun deleteClip(c: ClipEntity) = viewModelScope.launch { repo.clips.delete(c); say("Clip deleted") }
+
+    fun shareClip(c: ClipEntity) {
+        val app = getApplication<Application>()
+        val text = ClipExport.shareText(repo.clips.record(c))
+        val audio = c.audioPath?.let(::File)?.takeIf { it.exists() }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            putExtra(Intent.EXTRA_TEXT, text)
+            if (audio != null) {
+                val uri = FileProvider.getUriForFile(app, app.packageName + ".files", audio)
+                putExtra(Intent.EXTRA_STREAM, uri)
+                type = "audio/*"
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } else {
+                type = "text/plain"
+            }
+        }
+        app.startActivity(Intent.createChooser(send, "Share clip").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    fun exportClips(uri: Uri) = viewModelScope.launch {
+        runCatching { repo.clips.exportZip(uri) }
+            .onSuccess { say("Exported $it clips") }
+            .onFailure { say("Export failed: ${it.message}") }
+    }
+
+    // ----- Transcription models -----
+    val modelDownload = WhisperModelStore.observeDownload(app).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    fun installedModels(): Set<String> = WhisperModelStore.installed(getApplication()).map { it.id }.toSet()
+    fun downloadModel(m: WhisperModel) { WhisperModelStore.download(getApplication(), m); say("Downloading ${m.label}") }
+    fun cancelModelDownload() { WhisperModelStore.cancelDownload(getApplication()) }
+    fun deleteModel(m: WhisperModel) { WhisperModelStore.delete(getApplication(), m); say("${m.label} deleted") }
+
+    fun scheduleTranscription() = viewModelScope.launch { Transcription.schedule(getApplication()) }
 }

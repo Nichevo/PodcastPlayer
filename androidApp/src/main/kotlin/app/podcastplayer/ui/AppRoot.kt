@@ -44,6 +44,12 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import app.podcastplayer.ui.components.MiniPlayer
+import app.podcastplayer.core.transcript.Transcripts
+import app.podcastplayer.data.toModel
+import app.podcastplayer.ui.screens.ClipsScreen
+import app.podcastplayer.ui.screens.TranscriptScreen
+import app.podcastplayer.ui.screens.TranscriptSearchScreen
+import androidx.compose.runtime.mutableIntStateOf
 import app.podcastplayer.core.rules.SmartPlaylistQuery
 import app.podcastplayer.ui.screens.AddScreen
 import app.podcastplayer.ui.screens.AddToPlaylistDialog
@@ -90,6 +96,12 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
     val playlistCounts by vm.playlistCounts.collectAsStateWithLifecycle()
     val rules by vm.rules.collectAsStateWithLifecycle()
     val podcastEntities = podcasts.map { it.podcast }
+    val transcribedCount by vm.transcribedCount.collectAsStateWithLifecycle()
+    val transcribing by vm.transcribing.collectAsStateWithLifecycle()
+    val modelDownload by vm.modelDownload.collectAsStateWithLifecycle()
+    var modelsVersion by remember { mutableIntStateOf(0) }
+    val clips by vm.clips.collectAsStateWithLifecycle()
+    val hits by vm.hits.collectAsStateWithLifecycle()
     var addToPlaylist by remember { mutableStateOf<List<Long>?>(null) }
     val snackbar = remember { SnackbarHostState() }
 
@@ -170,7 +182,13 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                     }
                 }
                 composable("podcasts") {
-                    PodcastsScreen(podcasts, onOpen = { nav.navigate("podcast/$it") }, onRefresh = vm::refreshAll)
+                    PodcastsScreen(
+                        podcasts,
+                        onOpen = { nav.navigate("podcast/$it") },
+                        onRefresh = vm::refreshAll,
+                        onSearchTranscripts = { nav.navigate("search") },
+                        onOpenClips = { nav.navigate("clips") },
+                    )
                 }
                 composable("playlists") {
                     PlaylistsScreen(
@@ -314,6 +332,16 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                         onUpdate = { vm.updateSettings(it) },
                         onCleanUp = vm::cleanUpStorage,
                         onExportOpml = vm::exportOpml,
+                        transcribedCount = transcribedCount,
+                        transcribingNow = transcribing.isNotEmpty(),
+                        installedModels = remember(modelDownload, modelsVersion) { vm.installedModels() },
+                        modelDownload = modelDownload,
+                        onDownloadModel = vm::downloadModel,
+                        onCancelModelDownload = vm::cancelModelDownload,
+                        onDeleteModel = { vm.deleteModel(it); modelsVersion++ },
+                        onStopTranscription = { vm.stopTranscription() },
+                        onTranscriptionChanged = { vm.scheduleTranscription() },
+                        onOpenClips = { nav.navigate("clips") },
                     )
                 }
                 composable("player") {
@@ -348,9 +376,61 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                         )
                     }
                 }
+                composable(
+                    "transcript/{id}?at={at}",
+                    arguments = listOf(
+                        navArgument("id") { type = NavType.LongType },
+                        navArgument("at") { type = NavType.LongType; defaultValue = -1L },
+                    ),
+                ) { entry ->
+                    val id = entry.arguments?.getLong("id") ?: 0
+                    val at = entry.arguments?.getLong("at")?.takeIf { it >= 0 }
+                    val item by vm.episode(id).collectAsStateWithLifecycle(null)
+                    val transcript by remember(id) { vm.transcript(id) }.collectAsStateWithLifecycle(null)
+                    val lines by remember(id) { vm.transcriptLines(id) }.collectAsStateWithLifecycle(emptyList())
+                    val ads by remember(id) { vm.ads(id) }.collectAsStateWithLifecycle(emptyList())
+                    TranscriptScreen(
+                        item = item,
+                        transcript = transcript,
+                        lines = lines,
+                        ads = ads,
+                        positionMs = if (player.episodeId == id) player.positionMs else null,
+                        hasFeedTranscript = item?.episode?.let { vm.hasFeedTranscript(it) } ?: false,
+                        startAtMs = at,
+                        onBack = { nav.popBackStack() },
+                        onPlayFrom = { vm.playFrom(id, it) },
+                        onGetTranscript = { vm.getTranscript(id) },
+                        onTranscribeOnDevice = { vm.transcribeOnDevice(id) },
+                        onDelete = { vm.deleteTranscript(id) },
+                        onSaveClip = { start, end, text -> vm.saveClip(id, start, end, text) },
+                    )
+                }
+                composable("search") {
+                    TranscriptSearchScreen(
+                        hits = hits,
+                        transcribedCount = transcribedCount,
+                        onSearch = vm::search,
+                        onBack = { nav.popBackStack() },
+                        onPlayFrom = { id, pos -> vm.playFrom(id, pos) },
+                        onOpenTranscript = { id, pos -> nav.navigate("transcript/$id?at=$pos") },
+                    )
+                }
+                composable("clips") {
+                    ClipsScreen(
+                        clips = clips,
+                        onBack = { nav.popBackStack() },
+                        onPlay = { vm.playFrom(it.episodeId, it.startMs) },
+                        onShare = vm::shareClip,
+                        onNote = { c, note -> vm.updateClipNote(c, note) },
+                        onDelete = vm::deleteClip,
+                        onExport = vm::exportClips,
+                    )
+                }
                 composable("episode/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { entry ->
                     val id = entry.arguments?.getLong("id") ?: 0
                     val item by vm.episode(id).collectAsStateWithLifecycle(null)
+                    val transcript by remember(id) { vm.transcript(id) }.collectAsStateWithLifecycle(null)
+                    val episodeClips by remember(id) { vm.clipsFor(id) }.collectAsStateWithLifecycle(emptyList())
                     val e = item?.episode
                     EpisodeScreen(
                         item = item,
@@ -368,6 +448,14 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                         onFavourite = { vm.setFavourite(id, it) },
                         onSetPlayed = { vm.setPlayed(listOf(id), it) },
                         onSeek = vm.player::seekTo,
+                        transcript = transcript,
+                        hasFeedTranscript = e?.let { vm.hasFeedTranscript(it) } ?: false,
+                        clips = episodeClips,
+                        onOpenTranscript = { nav.navigate("transcript/$id") },
+                        onGetTranscript = { vm.getTranscript(id); nav.navigate("transcript/$id") },
+                        onPlayClip = { vm.playFrom(it.episodeId, it.startMs) },
+                        onShareClip = vm::shareClip,
+                        onDeleteClip = vm::deleteClip,
                     )
                 }
             }
@@ -393,6 +481,12 @@ private fun Player(
     onClose: (() -> Unit)?,
     nav: (String) -> Unit,
 ) {
+    val id = player.episodeId ?: -1L
+    val ads by remember(id) { vm.ads(id) }.collectAsStateWithLifecycle(emptyList())
+    val lines by remember(id) { vm.transcriptLines(id) }.collectAsStateWithLifecycle(emptyList())
+    val clipStart by vm.clipStart.collectAsStateWithLifecycle()
+    val models = remember(lines) { lines.map { it.toModel() } }
+    val currentLine = Transcripts.indexAt(models, player.positionMs).takeIf { it >= 0 }?.let { models[it].text }
     PlayerScreen(
         state = player,
         adSkipSeconds = settings.adSkipSeconds,
@@ -409,5 +503,13 @@ private fun Player(
         onSaveSpeedForPodcast = { s -> player.episodeId?.let { vm.savePodcastSpeed(it, s) } },
         onSleep = vm.player::sleep,
         onOpenEpisode = { nav("episode/$it") },
+        ads = ads,
+        currentLine = currentLine,
+        clipStartMs = clipStart?.takeIf { it.first == id }?.second,
+        onUndoAdSkip = vm.player::undoAdSkip,
+        onOpenTranscript = { nav("transcript/$it") },
+        onToggleClip = vm::toggleClip,
+        onClipLast = vm::clipLast,
+        onCancelClip = vm::cancelClip,
     )
 }
