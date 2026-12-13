@@ -78,6 +78,7 @@ class SettingsStore(private val context: Context) {
         val minFree = longPreferencesKey("min_free_bytes")
         val deleteAfterPlayed = booleanPreferencesKey("delete_after_played")
         val keepFavourites = booleanPreferencesKey("keep_favourites")
+        val autoPausedUntil = longPreferencesKey("auto_downloads_paused_until")
         val speed = floatPreferencesKey("default_speed")
         val skipSilence = booleanPreferencesKey("skip_silence")
         val skipBack = intPreferencesKey("skip_back")
@@ -118,6 +119,7 @@ class SettingsStore(private val context: Context) {
                 minFreeBytes = this[K.minFree] ?: d.minFreeBytes,
                 deleteAfterPlayed = this[K.deleteAfterPlayed] ?: d.deleteAfterPlayed,
                 keepFavourites = this[K.keepFavourites] ?: d.keepFavourites,
+                autoPausedUntil = this[K.autoPausedUntil] ?: 0,
             ),
             defaultSpeed = this[K.speed] ?: 1.0f,
             skipSilence = this[K.skipSilence] ?: false,
@@ -157,6 +159,7 @@ class SettingsStore(private val context: Context) {
             p[K.minFree] = s.download.minFreeBytes
             p[K.deleteAfterPlayed] = s.download.deleteAfterPlayed
             p[K.keepFavourites] = s.download.keepFavourites
+            p[K.autoPausedUntil] = s.download.autoPausedUntil
             p[K.speed] = s.defaultSpeed
             p[K.skipSilence] = s.skipSilence
             p[K.skipBack] = s.skipBackSeconds

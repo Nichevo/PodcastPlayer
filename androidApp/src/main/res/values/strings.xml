@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">PodcastPlayer</string>
     <string name="notification_channel_downloads">Downloads</string>
+    <string name="tile_pause_downloads">Pause downloads</string>
 </resources>

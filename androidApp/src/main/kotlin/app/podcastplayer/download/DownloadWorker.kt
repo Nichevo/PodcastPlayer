@@ -25,6 +25,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
     companion object {
         const val KEY_EPISODE = "episodeId"
+        /** True for "Get now", which still runs while automatic downloads are paused. */
+        const val KEY_GET_NOW = "getNow"
         private const val CHANNEL = "downloads"
     }
 
@@ -38,6 +40,12 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             return@withContext Result.success()
         }
         val settings = repo.settings.current()
+        val getNow = inputData.getBoolean(KEY_GET_NOW, false)
+        if (!getNow && settings.download.autoPaused(System.currentTimeMillis())) {
+            // Paused (e.g. plane Wi-Fi): drop it; resuming re-plans what should be downloaded.
+            dao.setDownload(id, DownloadState.NONE, 0f, null, 0, null)
+            return@withContext Result.success()
+        }
         val dir = repo.episodesDir()
 
         // Never eat into the minimum free space.
@@ -48,7 +56,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             return@withContext Result.failure()
         }
 
-        runCatching { setForeground(foregroundInfo(episode.title, 0)) }
+        runCatching { setForeground(foregroundInfo(episode.title, 0, getNow)) }
 
         val ext = when {
             episode.mimeType?.contains("mp4") == true || episode.mimeType?.contains("m4a") == true -> "m4a"
@@ -81,7 +89,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                                 lastReport = read
                                 val pct = read.toFloat() / total
                                 dao.setProgress(id, pct)
-                                runCatching { setForeground(foregroundInfo(episode.title, (pct * 100).toInt())) }
+                                runCatching { setForeground(foregroundInfo(episode.title, (pct * 100).toInt(), getNow)) }
                             }
                         }
                     }
@@ -94,7 +102,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         } catch (e: Exception) {
             part.delete()
             if (isStopped) {
-                dao.setDownload(id, DownloadState.QUEUED, 0f, null, 0, null)
+                val pausedNow = !getNow && repo.settings.current().download.autoPaused(System.currentTimeMillis())
+                dao.setDownload(id, if (pausedNow) DownloadState.NONE else DownloadState.QUEUED, 0f, null, 0, null)
                 Result.retry()
             } else if (runAttemptCount < 3) {
                 dao.setDownload(id, DownloadState.QUEUED, 0f, null, 0, e.message)
@@ -119,9 +128,10 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         }
     }
 
-    override suspend fun getForegroundInfo(): ForegroundInfo = foregroundInfo("Downloading", 0)
+    override suspend fun getForegroundInfo(): ForegroundInfo =
+        foregroundInfo("Downloading", 0, inputData.getBoolean(KEY_GET_NOW, false))
 
-    private fun foregroundInfo(title: String, percent: Int): ForegroundInfo {
+    private fun foregroundInfo(title: String, percent: Int, getNow: Boolean): ForegroundInfo {
         val nm = applicationContext.getSystemService(NotificationManager::class.java)
         if (nm.getNotificationChannel(CHANNEL) == null) {
             nm.createNotificationChannel(
@@ -138,6 +148,10 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setProgress(100, percent, percent == 0)
+            .apply {
+                // One tap to stop automatic downloads (e.g. on plane Wi-Fi); "Get now" downloads keep going.
+                if (!getNow) addAction(0, "Pause auto-downloads", DownloadPause.actionIntent(applicationContext, DownloadPause.ACTION_PAUSE))
+            }
             .build()
         return ForegroundInfo(id.hashCode(), n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }

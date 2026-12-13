@@ -67,8 +67,10 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             for (id in plan.toDownload) {
                 val e = byId[id] ?: continue
                 if (e.downloadState == DownloadState.DOWNLOADING) continue
-                repo.db.episodes().setDownload(id, DownloadState.QUEUED, 0f, null, 0, null)
-                Downloads.enqueue(app, id, settings, podcasts[e.podcastId], getNow = false)
+                // Nothing is queued while automatic downloads are paused; resuming runs this again.
+                if (Downloads.enqueue(app, id, settings, podcasts[e.podcastId], getNow = false)) {
+                    repo.db.episodes().setDownload(id, DownloadState.QUEUED, 0f, null, 0, null)
+                }
             }
         }
     }

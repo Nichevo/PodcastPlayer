@@ -47,6 +47,10 @@
                 <data android:scheme="pcast" />
                 <data android:scheme="podcast" />
             </intent-filter>
+            <!-- Long-press on the "Pause downloads" Quick Settings tile opens the app. -->
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+            </intent-filter>
         </activity>
 
         <service
@@ -64,6 +68,26 @@
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync|mediaProcessing"
             tools:node="merge" />
+
+        <!-- Quick Settings tile: pause automatic downloads (e.g. on plane Wi-Fi). -->
+        <service
+            android:name=".download.DownloadPauseTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_download_pause"
+            android:label="@string/tile_pause_downloads"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
+
+        <!-- "Pause auto-downloads" / "Resume" notification actions. -->
+        <receiver
+            android:name=".download.DownloadPauseReceiver"
+            android:exported="false" />
 
         <!-- Shares clip audio with other apps. -->
         <provider

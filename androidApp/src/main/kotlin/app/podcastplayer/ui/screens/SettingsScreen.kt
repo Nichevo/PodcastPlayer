@@ -10,9 +10,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Switch
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -24,16 +29,22 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import android.net.Uri
 import app.podcastplayer.BuildConfig
+import app.podcastplayer.core.download.DownloadSettings
 import app.podcastplayer.core.download.NetworkPolicy
+import app.podcastplayer.download.DownloadPause
+import kotlinx.coroutines.delay
 import app.podcastplayer.core.playback.Speed
 import app.podcastplayer.core.transcript.WhisperModel
 import app.podcastplayer.core.transcript.WhisperModels
@@ -69,6 +80,8 @@ fun SettingsScreen(
     onConnectDropbox: (String) -> Unit = {},
     onFinishDropbox: (String) -> Unit = {},
     onExportNow: (Boolean) -> Unit = {},
+    /** Pause automatic downloads until a time (epoch millis), or resume them with 0. */
+    onPauseAutoDownloads: (Long) -> Unit = {},
 ) {
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-opml")) { uri -> uri?.let(onExportOpml) }
     val d = settings.download
@@ -77,6 +90,8 @@ fun SettingsScreen(
         TopAppBar(title = { Text("Settings") })
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             Section("Downloads")
+            PauseAutoDownloads(d.autoPausedUntil, onPauseAutoDownloads)
+            Spacer(Modifier.height(8.dp))
             Text("Download new episodes over", style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(
@@ -266,6 +281,60 @@ private fun Section(title: String) {
     Spacer(Modifier.height(20.dp))
     Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
     HorizontalDivider(Modifier.padding(vertical = 6.dp))
+}
+
+/** Quick "stop downloading on this network" switch, e.g. for plane Wi-Fi. "Get now" still works. */
+@Composable
+private fun PauseAutoDownloads(pausedUntil: Long, onPause: (Long) -> Unit) {
+    val context = LocalContext.current
+    // Re-check now and then so a timed pause shows as ended without leaving the screen.
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(pausedUntil) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(30_000)
+        }
+    }
+    val paused = pausedUntil > now
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = if (paused) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Pause automatic downloads", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        if (paused) "Paused ${DownloadPause.untilLabel(context, pausedUntil)}. \"Get now\" still downloads an episode."
+                        else "For plane or hotel Wi-Fi: nothing downloads on its own, on any network, until you resume. \"Get now\" still works.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = paused,
+                    onCheckedChange = { on -> onPause(if (on) DownloadSettings.PAUSED_UNTIL_TURNED_ON else 0L) },
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                DownloadPause.durationsHours.forEach { h ->
+                    AssistChip(
+                        onClick = { onPause(System.currentTimeMillis() + h * 3_600_000L) },
+                        label = { Text(if (paused) "${h} h from now" else "For $h h") },
+                    )
+                }
+            }
+            Text(
+                "Also in Quick Settings: edit your tiles and add \"Pause downloads\". " +
+                    "For a network you always want skipped, mark it as metered in Android's Wi-Fi settings; " +
+                    "Wi-Fi-only downloads never use metered networks.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 @Composable

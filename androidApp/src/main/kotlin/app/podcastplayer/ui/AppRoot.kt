@@ -370,6 +370,7 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                         onConnectDropbox = vm::connectDropbox,
                         onFinishDropbox = vm::finishDropbox,
                         onExportNow = vm::exportNow,
+                        onPauseAutoDownloads = { vm.setAutoDownloadsPaused(it) },
                     )
                 }
                 composable("player") {

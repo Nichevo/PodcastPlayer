@@ -25,6 +25,25 @@ class DownloadRulesTest {
         DownloadRules.decide(s.copy(requireCharging = true), null, Network.WIFI, false, false),
     )
 
+    @Test fun pausedBlocksAutoDownloadsOnWifi() = assertEquals(
+        DownloadDecision.PAUSED,
+        DownloadRules.decide(s.copy(autoPausedUntil = 5_000), null, Network.WIFI, true, false, nowMillis = 1_000),
+    )
+
+    @Test fun getNowWorksWhilePaused() = assertEquals(
+        DownloadDecision.NOW,
+        DownloadRules.decide(s.copy(autoPausedUntil = DownloadSettings.PAUSED_UNTIL_TURNED_ON), null, Network.WIFI, true, userOverride = true, nowMillis = 1_000),
+    )
+
+    @Test fun timedPauseEnds() {
+        val paused = s.copy(autoPausedUntil = 5_000)
+        assertTrue(paused.autoPaused(4_999))
+        assertFalse(paused.autoPaused(5_000))
+        assertFalse(s.autoPaused(1_000))
+        assertTrue(s.copy(autoPausedUntil = DownloadSettings.PAUSED_UNTIL_TURNED_ON).autoPaused(Long.MAX_VALUE - 1))
+        assertEquals(DownloadDecision.NOW, DownloadRules.decide(paused, null, Network.WIFI, true, false, nowMillis = 6_000))
+    }
+
     private val mb = 1024L * 1024
 
     private fun ep(id: Long, podcast: Long, day: Long, bytes: Long = 0, played: Boolean = false, fav: Boolean = false) =
