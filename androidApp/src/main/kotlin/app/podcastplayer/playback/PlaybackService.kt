@@ -21,6 +21,7 @@ import app.podcastplayer.MainActivity
 import app.podcastplayer.PodcastApp
 import app.podcastplayer.core.playback.AudioOutput
 import app.podcastplayer.core.playback.PlaybackEventType
+import app.podcastplayer.core.rules.Trim
 import app.podcastplayer.data.AppSettings
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
@@ -60,6 +61,11 @@ class PlaybackService : MediaLibraryService() {
     private var sleepAt: Long = 0
     private var pendingSeekType: PlaybackEventType? = null
     private var carConnected = false
+    /** The current podcast's outro trim, in seconds. */
+    private var outroSec: Int? = null
+    /** Set while the service seeks on its own (resume, intro skip) so it isn't logged as a user seek. */
+    private var silentSeek = false
+    private var lastFinishedId: Long? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -92,6 +98,7 @@ class PlaybackService : MediaLibraryService() {
         scope.launch { repo.settings.flow.collect { s -> settings = s; exo.skipSilenceEnabled = s.skipSilence } }
         scope.launch { repo.db.queue().observeIds().distinctUntilChanged().collect { reconcile(it) } }
         scope.launch { savePositionLoop() }
+        scope.launch { outroLoop() }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
@@ -158,6 +165,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun saveCurrentPosition() {
         val id = exo.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        if (id == lastFinishedId) return
         val pos = exo.currentPosition
         scope.launch(Dispatchers.IO) { repo.db.episodes().savePosition(id, pos, System.currentTimeMillis()) }
     }
@@ -181,18 +189,58 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private suspend fun applyPodcastSpeed(episodeId: Long) {
+    private fun finishEpisode(id: Long) {
+        lastFinishedId = id
+        log(PlaybackEventType.COMPLETED, id, pos = exo.duration.takeIf { it > 0 } ?: 0)
+        scope.launch(Dispatchers.IO) {
+            repo.db.episodes().setPlayed(listOf(id), true, System.currentTimeMillis())
+            repo.finished(listOf(id))
+        }
+    }
+
+    /**
+     * Starts a newly loaded episode in the right place: where it was left (unless finished),
+     * and past the podcast's intro. Also picks up the podcast's speed and outro trim.
+     */
+    private suspend fun startEpisode(episodeId: Long) {
         val ep = repo.db.episodes().get(episodeId) ?: return
         val podcast = repo.db.podcasts().get(ep.podcastId)
         val speed = podcast?.speed ?: settings.defaultSpeed
         if (exo.playbackParameters.speed != speed) exo.playbackParameters = PlaybackParameters(speed)
+        outroSec = podcast?.trimOutroSec
+
+        val saved = if (ep.played) 0 else ep.positionMs
+        val target = Trim.startPosition(saved, podcast?.trimIntroSec)
+        if (exo.currentMediaItem?.mediaId != episodeId.toString()) return
+        if (exo.currentPosition < target - 1000) {
+            if (target > saved) {
+                pendingSeekType = PlaybackEventType.SKIP_INTRO
+            } else {
+                silentSeek = true
+            }
+            exo.seekTo(target)
+        }
     }
 
-    private fun finishEpisode(id: Long) {
-        log(PlaybackEventType.COMPLETED, id, pos = exo.duration.takeIf { it > 0 } ?: 0)
-        scope.launch(Dispatchers.IO) {
-            repo.db.episodes().setPlayed(listOf(id), true, System.currentTimeMillis())
-            repo.removeFromUpNext(listOf(id), logRemoval = false)
+    /** Moves on when playback reaches the podcast's outro. */
+    private suspend fun outroLoop() {
+        while (scope.isActive) {
+            delay(1000)
+            if (!exo.isPlaying) continue
+            val id = currentEpisodeId ?: continue
+            if (!Trim.inOutro(exo.currentPosition, exo.duration, outroSec)) continue
+            log(PlaybackEventType.SKIP_OUTRO, id, to = exo.duration)
+            finishEpisode(id)
+            when {
+                sleepAt == END_OF_EPISODE -> {
+                    exo.pause()
+                    clearSleepTimer()
+                    log(PlaybackEventType.SLEEP_TIMER_STOP, id)
+                    if (exo.hasNextMediaItem()) exo.seekToNextMediaItem()
+                }
+                exo.hasNextMediaItem() -> exo.seekToNextMediaItem()
+                else -> exo.pause()
+            }
         }
     }
 
@@ -207,18 +255,11 @@ class PlaybackService : MediaLibraryService() {
                     clearSleepTimer()
                     log(PlaybackEventType.SLEEP_TIMER_STOP, newId)
                 }
-            } else if (previous != null && previous != newId) {
-                saveCurrentPosition()
             }
             currentEpisodeId = newId
-            if (newId != null) {
-                scope.launch {
-                    applyPodcastSpeed(newId)
-                    if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                        val ep = repo.db.episodes().get(newId)
-                        if (ep != null && !ep.played && ep.positionMs > 0) exo.seekTo(ep.positionMs)
-                    }
-                }
+            repo.nowPlayingId = newId
+            if (newId != null && reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+                scope.launch { startEpisode(newId) }
             }
         }
 
@@ -231,6 +272,7 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (playWhenReady) {
+                lastFinishedId = null
                 log(PlaybackEventType.PLAY)
             } else {
                 pausedAt = System.currentTimeMillis()
@@ -240,10 +282,18 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
-            if (reason == Player.DISCONTINUITY_REASON_SEEK && old.mediaItemIndex == new.mediaItemIndex) {
+            val oldId = old.mediaItem?.mediaId?.toLongOrNull()
+            val newId = new.mediaItem?.mediaId?.toLongOrNull()
+            if (oldId != null && oldId != newId && reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION && oldId != lastFinishedId) {
+                // Leaving an episode part-way: remember where, under that episode's id.
+                val pos = old.positionMs
+                scope.launch(Dispatchers.IO) { repo.db.episodes().savePosition(oldId, pos, System.currentTimeMillis()) }
+            }
+            if (reason == Player.DISCONTINUITY_REASON_SEEK && oldId == newId && !silentSeek) {
                 log(pendingSeekType ?: PlaybackEventType.SEEK, pos = old.positionMs, to = new.positionMs)
             }
             pendingSeekType = null
+            silentSeek = false
         }
 
         override fun onPlaybackParametersChanged(params: PlaybackParameters) {
@@ -411,13 +461,15 @@ class PlaybackService : MediaLibraryService() {
                 MediaItems.ROOT -> listOf(
                     MediaItems.folder(MediaItems.UP_NEXT, "Up Next"),
                     MediaItems.folder(MediaItems.LATEST, "New episodes"),
+                    MediaItems.folder(MediaItems.PLAYLISTS, "Playlists"),
                     MediaItems.folder(MediaItems.DOWNLOADED, "Downloaded"),
                 )
+                MediaItems.PLAYLISTS -> repo.db.playlists().all().map { MediaItems.folder(MediaItems.playlistId(it.id), it.name) }
                 MediaItems.UP_NEXT -> repo.db.queue().ids().mapNotNull { repo.db.episodes().getWithPodcast(it) }
                     .map(MediaItems::playable)
                 MediaItems.LATEST -> repo.db.episodes().latest(50).filter { !it.episode.played }.map(MediaItems::playable)
                 MediaItems.DOWNLOADED -> repo.db.episodes().downloaded().map(MediaItems::playable)
-                else -> emptyList()
+                else -> MediaItems.parsePlaylistId(parentId)?.let { id -> playlistItems(id) }.orEmpty()
             }
             LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
         }
@@ -459,6 +511,18 @@ class PlaybackService : MediaLibraryService() {
             val head = repo.db.queue().ids().firstOrNull()
             if (head == null) MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0) else resolveQueueFrom(head)
         }
+    }
+
+    private suspend fun playlistItems(id: Long): List<MediaItem> {
+        val p = repo.db.playlists().get(id) ?: return emptyList()
+        val episodes = if (p.smart) {
+            repo.evaluate(repo.queryOf(p)).take(100)
+        } else {
+            val ids = repo.db.playlists().entries(id).map { it.episodeId }
+            val byId = repo.db.episodes().withPodcastByIds(ids).associateBy { it.episode.id }
+            ids.mapNotNull { byId[it] }
+        }
+        return episodes.map(MediaItems::playable)
     }
 
     private companion object {

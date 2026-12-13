@@ -25,8 +25,9 @@ import app.podcastplayer.core.download.NetworkPolicy
 import app.podcastplayer.core.playback.Speed
 import app.podcastplayer.data.AppSettings
 import app.podcastplayer.data.PodcastEntity
+import app.podcastplayer.ui.components.NumberField
 
-/** Per-podcast overrides of the global download, speed and Up Next defaults. */
+/** Per-podcast overrides of the global download, speed and Up Next defaults, plus intro/outro trim. */
 @Composable
 fun PodcastSettingsDialog(
     podcast: PodcastEntity,
@@ -76,6 +77,18 @@ fun PodcastSettingsDialog(
                     valueRange = Speed.MIN..Speed.MAX,
                 )
                 if (p.speed != null) TextButton(onClick = { p = p.copy(speed = null) }) { Text("Use default speed") }
+
+                Text("Skip intro and outro (seconds)", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumberField("Intro", p.trimIntroSec, Modifier.weight(1f)) { p = p.copy(trimIntroSec = it?.takeIf { s -> s > 0 }) }
+                    NumberField("Outro", p.trimOutroSec, Modifier.weight(1f)) { p = p.copy(trimOutroSec = it?.takeIf { s -> s > 0 }) }
+                }
+
+                if (p.autoAddToUpNext) {
+                    NumberField("Remove auto-added episodes not started after … days", p.expireAfterDays, Modifier.fillMaxWidth()) {
+                        p = p.copy(expireAfterDays = it?.takeIf { d -> d > 0 })
+                    }
+                }
 
                 TextButton(onClick = { confirmUnsub = true }) {
                     Text(if (confirmUnsub) "Tap again to unsubscribe" else "Unsubscribe", color = MaterialTheme.colorScheme.error)

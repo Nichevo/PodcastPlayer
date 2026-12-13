@@ -17,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Download
@@ -69,6 +70,7 @@ fun EpisodeScreen(
     onPlay: () -> Unit,
     onPlayNext: () -> Unit,
     onPlayLast: () -> Unit,
+    onAddToPlaylist: () -> Unit = {},
     onDownload: (getNow: Boolean) -> Unit,
     onDeleteDownload: () -> Unit,
     onFavourite: (Boolean) -> Unit,
@@ -142,6 +144,7 @@ fun EpisodeScreen(
                 }
                 AssistChip(onClick = onPlayNext, label = { Text("Play next") }, leadingIcon = { Icon(Icons.Filled.VerticalAlignTop, null) })
                 AssistChip(onClick = onPlayLast, label = { Text("Play last") }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) })
+                AssistChip(onClick = onAddToPlaylist, label = { Text("Add to playlist") }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) })
                 when (e.downloadState) {
                     DownloadState.DONE -> AssistChip(onClick = onDeleteDownload, label = { Text("Delete download") }, leadingIcon = { Icon(Icons.Filled.Delete, null) })
                     DownloadState.DOWNLOADING -> AssistChip(onClick = onDeleteDownload, label = { Text("Downloading ${(e.downloadProgress * 100).toInt()}% · Cancel") })

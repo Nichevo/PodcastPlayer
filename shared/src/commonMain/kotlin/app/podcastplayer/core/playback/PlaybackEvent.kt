@@ -11,6 +11,8 @@ enum class PlaybackEventType {
     PLAY, PAUSE, SEEK, SKIP_FORWARD, SKIP_BACK, SKIP_AD, SPEED_CHANGE,
     COMPLETED, REMOVED_FROM_UP_NEXT, ADDED_TO_UP_NEXT, MARKED_PLAYED, MARKED_UNPLAYED,
     FAVOURITED, UNFAVOURITED, SLEEP_TIMER_STOP,
+    // Phase 2: rules, playlists and trimming
+    EXPIRED, SKIP_INTRO, SKIP_OUTRO, ADDED_TO_PLAYLIST, REMOVED_FROM_PLAYLIST,
 }
 
 /** Where the audio was going, useful for "how I listened" statistics. */

@@ -28,11 +28,28 @@ platforms can reuse the core later.
   from day one for future statistics.
 - Large screens and unfolded foldables show Up Next and the player side by side.
 
+## What works (Phase 2: rules and playlists)
+
+- **Auto-add rules**: when feeds refresh, new episodes that match a rule go to the top or end of
+  Up Next or a playlist. Conditions: which podcasts, length, release age, words in the title or
+  notes, words to exclude, downloaded, favourites, trailers and bonus episodes. Rules are ordered;
+  when two send an episode to the same place, the higher one wins. The editor shows what the rule
+  would have caught in the last 30 days.
+- **Expiry**: a rule (or a podcast's auto-add setting) can remove episodes that haven't been
+  started a set number of days after release, e.g. news after 3 days. Started and playing
+  episodes never expire. Up Next shows which rule added an episode and when it expires.
+- **Playlists**: manual playlists (drag to reorder, swipe to remove, add from a podcast page or
+  episode, optionally downloaded within the storage cap) and smart playlists (a saved filter with
+  a sort order and size, re-evaluated live). Both are in Android Auto.
+- **Intro and outro trim** per podcast: playback starts past the intro and moves on at the outro.
+- Finished episodes leave playlists as well as Up Next. Expiry, trims and playlist changes are
+  logged for future statistics.
+
 ## Project layout
 
 | Module | Contents |
 | --- | --- |
-| `shared` | Platform-independent Kotlin: XML, RSS and OPML parsing, Up Next operations, download and storage rules, playback event model. Unit-tested on the JVM. |
+| `shared` | Platform-independent Kotlin: XML, RSS and OPML parsing, Up Next operations, download and storage rules, auto-add rules, smart playlists, expiry and trim, playback event model. Unit-tested on the JVM. |
 | `androidApp` | Compose UI, Media3 playback service, Room database, WorkManager downloads. |
 
 ## Building

@@ -52,6 +52,17 @@ object Format {
         }
     }
 
+    /** "Expires in 2d" for an entry that leaves Up Next or a playlist on its own. */
+    fun expiry(atMillis: Long): String {
+        val left = atMillis - System.currentTimeMillis()
+        return when {
+            left <= 0 -> "Expiring"
+            left < 3_600_000 -> "Expires soon"
+            left < 86_400_000 -> "Expires in ${left / 3_600_000}h"
+            else -> "Expires in ${left / 86_400_000}d"
+        }
+    }
+
     fun bytes(b: Long): String = when {
         b >= 1L shl 30 -> String.format("%.1f GB", b / (1L shl 30).toDouble())
         b >= 1L shl 20 -> "${b / (1L shl 20)} MB"

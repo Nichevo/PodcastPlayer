@@ -17,6 +17,18 @@ import app.podcastplayer.core.opml.OpmlFeed
 import app.podcastplayer.core.playback.AudioOutput
 import app.podcastplayer.core.playback.PlaybackEventType
 import app.podcastplayer.core.queue.UpNext
+import app.podcastplayer.core.rules.AutoAddRule
+import app.podcastplayer.core.rules.AutoAddRules
+import app.podcastplayer.core.rules.Conditions
+import app.podcastplayer.core.rules.EpisodeConditions
+import app.podcastplayer.core.rules.EpisodeFacts
+import app.podcastplayer.core.rules.ExpiringEntry
+import app.podcastplayer.core.rules.Expiry
+import app.podcastplayer.core.rules.InsertAt
+import app.podcastplayer.core.rules.Placement
+import app.podcastplayer.core.rules.RuleAction
+import app.podcastplayer.core.rules.SmartPlaylistQuery
+import app.podcastplayer.core.rules.SmartPlaylists
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -38,6 +50,7 @@ class Repository(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val queueLock = Mutex()
+    private val playlistLock = Mutex()
 
     // ---------- Subscriptions ----------
 
@@ -77,10 +90,7 @@ class Repository(
                 )
             )
             val newIds = insertEpisodes(podcast.id, parsed.episodes)
-            if (podcast.autoAddToUpNext && newIds.isNotEmpty()) {
-                val newest = db.episodes().getAll(newIds).sortedBy { it.publishedAt }.map { it.id }
-                addToUpNext(newest, playNext = false, source = "auto")
-            }
+            applyRules(podcast, newIds)
             newIds
         } catch (e: Exception) {
             db.podcasts().update(podcast.copy(lastRefreshError = e.message ?: e.toString()))
@@ -123,6 +133,7 @@ class Repository(
         val eps = db.episodes().forPodcast(podcastId)
         eps.mapNotNull { it.downloadPath }.forEach { File(it).delete() }
         removeFromUpNext(eps.map { it.id }, logRemoval = false)
+        eps.map { it.id }.chunked(500).forEach { db.playlists().removeEpisodesEverywhere(it) }
         db.episodes().deleteForPodcast(podcastId)
         db.podcasts().delete(podcastId)
     }
@@ -197,40 +208,276 @@ class Repository(
 
     // ---------- Up Next ----------
 
-    suspend fun addToUpNext(ids: List<Long>, playNext: Boolean, currentId: Long? = null, source: String = "user") =
+    /** The episode the player has loaded, kept up to date by the playback service. */
+    @Volatile var nowPlayingId: Long? = null
+
+    suspend fun addToUpNext(
+        ids: List<Long>,
+        playNext: Boolean,
+        currentId: Long? = null,
+        source: String = "user",
+        expiresAt: Map<Long, Long?> = emptyMap(),
+        sources: Map<Long, String> = emptyMap(),
+    ) = queueLock.withLock {
+        val entries = db.queue().entries()
+        val old = entries.associateBy { it.episodeId }
+        val q = entries.sortedBy { it.position }.map { it.episodeId }
+        val newQ = if (playNext) UpNext.playNext(q, ids, currentId) else UpNext.playLast(q, ids)
+        // A user add keeps an episode for good; automatic adds never override what's there.
+        val merged = old.toMutableMap()
+        for (id in ids) {
+            val existing = old[id]
+            merged[id] = when {
+                existing == null -> QueueEntry(id, 0, sources[id] ?: source, expiresAt[id])
+                source == "user" -> existing.copy(source = "user", expiresAt = null)
+                else -> existing
+            }
+        }
+        db.queue().replace(newQ, merged)
+        ids.filter { it !in q }.forEach { log(it, PlaybackEventType.ADDED_TO_UP_NEXT) }
+    }
+
+    suspend fun removeFromUpNext(ids: List<Long>, logRemoval: Boolean = true, type: PlaybackEventType = PlaybackEventType.REMOVED_FROM_UP_NEXT) =
         queueLock.withLock {
             val entries = db.queue().entries()
-            val sources = entries.associate { it.episodeId to it.source } + ids.associateWith { source }
             val q = entries.sortedBy { it.position }.map { it.episodeId }
-            val newQ = if (playNext) UpNext.playNext(q, ids, currentId) else UpNext.playLast(q, ids)
-            db.queue().replace(newQ, sources)
-            ids.filter { it !in q }.forEach { log(it, PlaybackEventType.ADDED_TO_UP_NEXT) }
+            db.queue().replace(UpNext.remove(q, ids), entries.associateBy { it.episodeId })
+            if (logRemoval) ids.filter { it in q }.forEach { log(it, type) }
         }
-
-    suspend fun removeFromUpNext(ids: List<Long>, logRemoval: Boolean = true) = queueLock.withLock {
-        val entries = db.queue().entries()
-        val q = entries.sortedBy { it.position }.map { it.episodeId }
-        db.queue().replace(UpNext.remove(q, ids), entries.associate { it.episodeId to it.source })
-        if (logRemoval) ids.filter { it in q }.forEach { log(it, PlaybackEventType.REMOVED_FROM_UP_NEXT) }
-    }
 
     suspend fun moveInUpNext(from: Int, to: Int) = queueLock.withLock {
         val entries = db.queue().entries()
         val q = entries.sortedBy { it.position }.map { it.episodeId }
-        db.queue().replace(UpNext.move(q, from, to), entries.associate { it.episodeId to it.source })
+        db.queue().replace(UpNext.move(q, from, to), entries.associateBy { it.episodeId })
     }
 
     suspend fun setUpNextOrder(ids: List<Long>) = queueLock.withLock {
         val entries = db.queue().entries()
-        db.queue().replace(ids, entries.associate { it.episodeId to it.source })
+        db.queue().replace(ids, entries.associateBy { it.episodeId })
     }
+
+    /** Where "top of Up Next" is: after the episode that's playing, or after a started head. */
+    private suspend fun topAnchor(): Long? {
+        nowPlayingId?.let { return it }
+        val head = db.queue().ids().firstOrNull() ?: return null
+        return head.takeIf { (db.episodes().get(it)?.positionMs ?: 0) > 0 }
+    }
+
+    // ---------- Playlists ----------
+
+    suspend fun createPlaylist(name: String, query: SmartPlaylistQuery?): Long {
+        val pos = (db.playlists().all().maxOfOrNull { it.position } ?: -1) + 1
+        return db.playlists().insert(
+            PlaylistEntity(
+                name = name.trim().ifEmpty { "Playlist" },
+                smart = query != null,
+                queryJson = query?.let { json.encodeToString(SmartPlaylistQuery.serializer(), it) },
+                position = pos,
+            )
+        )
+    }
+
+    suspend fun updatePlaylist(p: PlaylistEntity) = db.playlists().update(p)
+
+    suspend fun deletePlaylist(id: Long) = db.playlists().delete(id)
+
+    fun queryOf(p: PlaylistEntity): SmartPlaylistQuery =
+        p.queryJson?.let { runCatching { json.decodeFromString(SmartPlaylistQuery.serializer(), it) }.getOrNull() }
+            ?: SmartPlaylistQuery()
+
+    fun encodeQuery(q: SmartPlaylistQuery): String = json.encodeToString(SmartPlaylistQuery.serializer(), q)
+
+    suspend fun addToPlaylist(
+        playlistId: Long,
+        ids: List<Long>,
+        atTop: Boolean,
+        source: String = "user",
+        expiresAt: Map<Long, Long?> = emptyMap(),
+        sources: Map<Long, String> = emptyMap(),
+    ) = playlistLock.withLock {
+        val entries = db.playlists().entries(playlistId)
+        val old = entries.associateBy { it.episodeId }
+        val list = entries.map { it.episodeId }
+        val newList = if (atTop) UpNext.playNext(list, ids, null) else UpNext.playLast(list, ids)
+        val merged = old.toMutableMap()
+        for (id in ids) {
+            val existing = old[id]
+            merged[id] = when {
+                existing == null -> PlaylistEntry(playlistId, id, 0, sources[id] ?: source, expiresAt[id])
+                source == "user" -> existing.copy(source = "user", expiresAt = null)
+                else -> existing
+            }
+        }
+        db.playlists().replaceEntries(playlistId, newList, merged)
+        ids.filter { it !in old }.forEach { log(it, PlaybackEventType.ADDED_TO_PLAYLIST) }
+    }
+
+    suspend fun removeFromPlaylist(playlistId: Long, ids: List<Long>, type: PlaybackEventType = PlaybackEventType.REMOVED_FROM_PLAYLIST) =
+        playlistLock.withLock {
+            val entries = db.playlists().entries(playlistId)
+            db.playlists().replaceEntries(playlistId, UpNext.remove(entries.map { it.episodeId }, ids), entries.associateBy { it.episodeId })
+            ids.filter { id -> entries.any { it.episodeId == id } }.forEach { log(it, type) }
+        }
+
+    suspend fun setPlaylistOrder(playlistId: Long, ids: List<Long>) = playlistLock.withLock {
+        val entries = db.playlists().entries(playlistId)
+        db.playlists().replaceEntries(playlistId, ids, entries.associateBy { it.episodeId })
+    }
+
+    /** Facts about every episode, for smart playlists and rule previews. */
+    suspend fun allFacts(rows: List<EpisodeFactsRow>? = null, withNotes: Boolean = false): List<EpisodeFacts> {
+        val r = rows ?: db.episodes().facts()
+        val notes = if (withNotes) db.episodes().allNotes().associate { it.id to it.showNotes?.lowercase() } else emptyMap()
+        return r.map { it.toFacts(notes[it.id]) }
+    }
+
+    /** Evaluates a smart playlist now. */
+    suspend fun evaluate(query: SmartPlaylistQuery, rows: List<EpisodeFactsRow>? = null): List<EpisodeWithPodcast> {
+        val facts = allFacts(rows, withNotes = Conditions.needsNotes(query.conditions))
+        val ids = SmartPlaylists.evaluate(query.copy(limit = (query.limit ?: MAX_SMART).coerceAtMost(MAX_SMART)), facts, System.currentTimeMillis())
+        val byId = db.episodes().withPodcastByIds(ids).associateBy { it.episode.id }
+        return ids.mapNotNull { byId[it] }
+    }
+
+    // ---------- Rules ----------
+
+    fun ruleOf(r: RuleEntity): AutoAddRule = AutoAddRule(
+        id = r.id,
+        name = r.name,
+        enabled = r.enabled,
+        conditions = runCatching { json.decodeFromString(EpisodeConditions.serializer(), r.conditionsJson) }.getOrDefault(EpisodeConditions()),
+        action = runCatching { json.decodeFromString(RuleAction.serializer(), r.actionJson) }.getOrDefault(RuleAction()),
+    )
+
+    suspend fun saveRule(rule: AutoAddRule): Long {
+        val conditions = json.encodeToString(EpisodeConditions.serializer(), rule.conditions)
+        val action = json.encodeToString(RuleAction.serializer(), rule.action)
+        val existing = if (rule.id > 0) db.rules().get(rule.id) else null
+        return if (existing != null) {
+            db.rules().update(existing.copy(name = rule.name, enabled = rule.enabled, conditionsJson = conditions, actionJson = action))
+            existing.id
+        } else {
+            val pos = (db.rules().all().maxOfOrNull { it.position } ?: -1) + 1
+            db.rules().insert(RuleEntity(name = rule.name, enabled = rule.enabled, position = pos, conditionsJson = conditions, actionJson = action))
+        }
+    }
+
+    suspend fun setRuleEnabled(id: Long, enabled: Boolean) {
+        db.rules().get(id)?.let { db.rules().update(it.copy(enabled = enabled)) }
+    }
+
+    suspend fun deleteRule(id: Long) = db.rules().delete(id)
+
+    /** Moves a rule one place up or down; earlier rules win when two send an episode to the same place. */
+    suspend fun moveRule(id: Long, up: Boolean) {
+        val rules = db.rules().all().toMutableList()
+        val i = rules.indexOfFirst { it.id == id }
+        val j = if (up) i - 1 else i + 1
+        if (i < 0 || j !in rules.indices) return
+        rules.add(j, rules.removeAt(i))
+        rules.forEachIndexed { pos, r -> if (r.position != pos) db.rules().update(r.copy(position = pos)) }
+    }
+
+    /** Episodes a rule would have caught among those released in the last 30 days. */
+    suspend fun previewRule(rule: AutoAddRule): List<EpisodeWithPodcast> {
+        val since = System.currentTimeMillis() - 30L * 86_400_000
+        val rows = db.episodes().facts().filter { it.publishedAt >= since }
+        val notes = if (Conditions.needsNotes(rule.conditions)) {
+            db.episodes().notesFor(rows.map { it.id }).associate { it.id to it.showNotes?.lowercase() }
+        } else emptyMap()
+        // Preview as if each episode were new: ignore its current listening state.
+        val facts = rows.map { it.toFacts(notes[it.id]).copy(played = false, positionMs = 0) }
+        val ids = AutoAddRules.preview(rule, facts, System.currentTimeMillis())
+        val byId = db.episodes().withPodcastByIds(ids).associateBy { it.episode.id }
+        return ids.mapNotNull { byId[it] }
+    }
+
+    /**
+     * Sends newly found episodes where the podcast setting and the auto-add rules say.
+     * Runs after every feed refresh.
+     */
+    suspend fun applyRules(podcast: PodcastEntity, newIds: List<Long>) {
+        if (newIds.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val rows = db.episodes().factsFor(newIds)
+        val rules = db.rules().all().map(::ruleOf)
+        val notes = if (rules.any { it.enabled && Conditions.needsNotes(it.conditions) }) {
+            db.episodes().notesFor(newIds).associate { it.id to it.showNotes?.lowercase() }
+        } else emptyMap()
+        val facts = rows.map { it.toFacts(notes[it.id]) }
+        val playlists = db.playlists().all().filter { !it.smart }.map { it.id }.toSet()
+        val plan = AutoAddRules.plan(rules, facts, now, playlistExists = { it in playlists })
+
+        suspend fun place(list: List<Placement>, insert: suspend (ids: List<Long>, exp: Map<Long, Long?>, src: Map<Long, String>) -> Unit) {
+            if (list.isEmpty()) return
+            insert(list.map { it.episodeId }, list.associate { it.episodeId to it.expiresAtMillis }, list.associate { it.episodeId to "rule:" + it.ruleName })
+        }
+        val anchor = topAnchor()
+        place(plan.upNextTop) { ids, exp, src -> addToUpNext(ids, playNext = true, currentId = anchor, source = "rule", expiresAt = exp, sources = src) }
+        place(plan.upNextBottom) { ids, exp, src -> addToUpNext(ids, playNext = false, source = "rule", expiresAt = exp, sources = src) }
+        for (pid in plan.playlistIds) {
+            val all = plan.forPlaylist(pid)
+            place(all.filter { it.insertAt == InsertAt.TOP }) { ids, exp, src -> addToPlaylist(pid, ids, atTop = true, source = "rule", expiresAt = exp, sources = src) }
+            place(all.filter { it.insertAt == InsertAt.BOTTOM }) { ids, exp, src -> addToPlaylist(pid, ids, atTop = false, source = "rule", expiresAt = exp, sources = src) }
+        }
+
+        // The simple per-podcast switch: unplayed new episodes to the end of Up Next.
+        if (podcast.autoAddToUpNext) {
+            val already = db.queue().ids().toSet()
+            val add = facts.filter { !it.played && it.id !in already && it.episodeType?.lowercase() != "trailer" }
+                .sortedBy { it.publishedAtMillis }
+            if (add.isNotEmpty()) {
+                addToUpNext(
+                    add.map { it.id }, playNext = false, source = "auto",
+                    expiresAt = add.associate { it.id to Expiry.expiresAt(it.publishedAtMillis, podcast.expireAfterDays) },
+                )
+            }
+        }
+    }
+
+    /** Removes expired, unstarted episodes from Up Next and playlists. Returns how many. */
+    suspend fun expireOld(): Int {
+        val now = System.currentTimeMillis()
+        val current = nowPlayingId
+        val positions = db.episodes().facts().associate { it.id to it.positionMs }
+        val queue = db.queue().entries()
+        val fromQueue = Expiry.expired(queue.map { ExpiringEntry(it.episodeId, it.expiresAt, positions[it.episodeId] ?: 0) }, now, current)
+        if (fromQueue.isNotEmpty()) removeFromUpNext(fromQueue, type = PlaybackEventType.EXPIRED)
+        var n = fromQueue.size
+        for ((pid, entries) in db.playlists().allEntries().groupBy { it.playlistId }) {
+            val gone = Expiry.expired(entries.map { ExpiringEntry(it.episodeId, it.expiresAt, positions[it.episodeId] ?: 0) }, now, current)
+            if (gone.isNotEmpty()) removeFromPlaylist(pid, gone, type = PlaybackEventType.EXPIRED)
+            n += gone.size
+        }
+        return n
+    }
+
+    private fun EpisodeFactsRow.toFacts(notes: String?) = EpisodeFacts(
+        id = id,
+        podcastId = podcastId,
+        title = title,
+        publishedAtMillis = publishedAt,
+        durationSec = durationSec,
+        played = played,
+        positionMs = positionMs,
+        favourite = favourite,
+        downloaded = downloadState == DownloadState.DONE,
+        episodeType = episodeType,
+        notes = notes,
+    )
 
     // ---------- Episode state ----------
 
     suspend fun setPlayed(ids: List<Long>, played: Boolean) {
         db.episodes().setPlayed(ids, played, if (played) System.currentTimeMillis() else null)
         ids.forEach { log(it, if (played) PlaybackEventType.MARKED_PLAYED else PlaybackEventType.MARKED_UNPLAYED) }
-        if (played) removeFromUpNext(ids, logRemoval = false)
+        if (played) finished(ids)
+    }
+
+    /** Finished episodes leave Up Next and every playlist. */
+    suspend fun finished(ids: List<Long>) {
+        removeFromUpNext(ids, logRemoval = false)
+        playlistLock.withLock { ids.chunked(500).forEach { db.playlists().removeEpisodesEverywhere(it) } }
     }
 
     suspend fun setFavourite(id: Long, fav: Boolean) {
@@ -273,6 +520,11 @@ class Repository(
             output = output.name,
         )
     )
+
+    companion object {
+        /** Smart playlists show at most this many episodes. */
+        const val MAX_SMART = 500
+    }
 
     fun episodesDir(): File = File(context.getExternalFilesDir(null) ?: context.filesDir, "episodes").apply { mkdirs() }
 }

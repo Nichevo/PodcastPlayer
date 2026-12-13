@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -63,6 +64,11 @@ fun UpNextScreen(
     onRemove: (Long) -> Unit,
     onReorder: (List<Long>) -> Unit,
     onGetNow: (Long) -> Unit,
+    title: String = "Up Next",
+    emptyTitle: String = "Up Next is empty",
+    emptyBody: String = "Add episodes from a podcast page, or long-press several to queue them at once. Auto-add rules can fill it for you.",
+    navigationIcon: @Composable () -> Unit = {},
+    actions: @Composable RowScope.() -> Unit = {},
 ) {
     // Local copy so drags feel instant; committed to the database when the drag ends.
     val items = remember { mutableStateListOf<QueuedEpisode>() }
@@ -81,9 +87,11 @@ fun UpNextScreen(
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
+            navigationIcon = navigationIcon,
+            actions = actions,
             title = {
                 Column {
-                    Text("Up Next")
+                    Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (items.isNotEmpty()) {
                         Text(
                             "${items.size} episodes · ${Durations.short(atSpeed)} at ${Speed.label(player.speed)}",
@@ -95,7 +103,7 @@ fun UpNextScreen(
             },
         )
         if (items.isEmpty()) {
-            EmptyState("Up Next is empty", "Add episodes from a podcast page, or long-press several to queue them at once.")
+            EmptyState(emptyTitle, emptyBody)
             return
         }
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
@@ -188,8 +196,20 @@ private fun QueueRow(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(Format.timeInfo(e.durationSec, e.positionMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 DownloadBadge(e)
-                if (q.source == "auto") {
-                    SuggestionChip(onClick = {}, label = { Text("Auto-added", style = MaterialTheme.typography.labelSmall) })
+                val why = when {
+                    q.source == "auto" -> "Auto-added"
+                    q.source.startsWith("rule:") -> q.source.removePrefix("rule:")
+                    else -> null
+                }
+                if (why != null) {
+                    SuggestionChip(
+                        onClick = {},
+                        label = { Text(why, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+                q.expiresAt?.let { at ->
+                    Text(Format.expiry(at), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
                 if (e.downloadState == DownloadState.QUEUED && !isCurrent) {
                     AssistChip(onClick = onGetNow, label = { Text("Get now", style = MaterialTheme.typography.labelSmall) })

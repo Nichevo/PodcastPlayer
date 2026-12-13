@@ -13,6 +13,11 @@ object MediaItems {
     const val UP_NEXT = "up_next"
     const val LATEST = "latest"
     const val DOWNLOADED = "downloaded"
+    const val PLAYLISTS = "playlists"
+    private const val PLAYLIST_PREFIX = "playlist:"
+
+    fun playlistId(id: Long) = PLAYLIST_PREFIX + id
+    fun parsePlaylistId(mediaId: String): Long? = mediaId.removePrefix(PLAYLIST_PREFIX).takeIf { mediaId.startsWith(PLAYLIST_PREFIX) }?.toLongOrNull()
 
     fun playable(e: EpisodeWithPodcast): MediaItem {
         val ep = e.episode

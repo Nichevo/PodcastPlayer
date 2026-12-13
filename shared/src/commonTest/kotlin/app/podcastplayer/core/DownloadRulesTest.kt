@@ -60,4 +60,15 @@ class DownloadRulesTest {
         assertEquals(listOf(1L), plan.toDelete)
         assertFalse(2L in plan.toDelete)
     }
+
+    @Test fun playlistEpisodesComeAfterLatestAndAreKept() {
+        val eps = listOf(
+            ep(1, 1, 1).copy(inPlaylist = true),
+            ep(2, 1, 2, bytes = 50 * mb, played = false).copy(inPlaylist = true),
+            ep(3, 1, 5),
+        )
+        val plan = StoragePlanner.plan(eps, s, { 1 }, { true }, upNextOrder = emptyList())
+        assertEquals(listOf(3L, 1L), plan.toDownload)
+        assertTrue(plan.toDelete.isEmpty())
+    }
 }

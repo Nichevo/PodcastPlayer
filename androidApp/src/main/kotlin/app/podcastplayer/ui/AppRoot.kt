@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Podcasts
@@ -26,6 +27,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,7 +44,18 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import app.podcastplayer.ui.components.MiniPlayer
+import app.podcastplayer.core.rules.SmartPlaylistQuery
 import app.podcastplayer.ui.screens.AddScreen
+import app.podcastplayer.ui.screens.AddToPlaylistDialog
+import app.podcastplayer.ui.screens.BackButton
+import app.podcastplayer.ui.screens.ManualPlaylistActions
+import app.podcastplayer.ui.screens.PlaylistSettingsDialog
+import app.podcastplayer.ui.screens.PlaylistsScreen
+import app.podcastplayer.ui.screens.RuleEditorScreen
+import app.podcastplayer.ui.screens.RulesScreen
+import app.podcastplayer.ui.screens.SmartPlaylistEditorScreen
+import app.podcastplayer.ui.screens.SmartPlaylistScreen
+import app.podcastplayer.ui.screens.newRule
 import app.podcastplayer.ui.screens.EpisodeScreen
 import app.podcastplayer.ui.screens.PlayerScreen
 import app.podcastplayer.ui.screens.PodcastScreen
@@ -56,6 +69,7 @@ private data class Tab(val route: String, val label: String, val icon: androidx.
 private val tabs = listOf(
     Tab("upnext", "Up Next", Icons.AutoMirrored.Filled.QueueMusic),
     Tab("podcasts", "Podcasts", Icons.Filled.Podcasts),
+    Tab("playlists", "Playlists", Icons.AutoMirrored.Filled.PlaylistPlay),
     Tab("add", "Add", Icons.Filled.Add),
     Tab("settings", "Settings", Icons.Filled.Settings),
 )
@@ -72,6 +86,11 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
     val results by vm.results.collectAsStateWithLifecycle()
     val downloadedBytes by vm.downloadedBytes.collectAsStateWithLifecycle()
     val eventCount by vm.eventCount.collectAsStateWithLifecycle()
+    val playlists by vm.playlists.collectAsStateWithLifecycle()
+    val playlistCounts by vm.playlistCounts.collectAsStateWithLifecycle()
+    val rules by vm.rules.collectAsStateWithLifecycle()
+    val podcastEntities = podcasts.map { it.podcast }
+    var addToPlaylist by remember { mutableStateOf<List<Long>?>(null) }
     val snackbar = remember { SnackbarHostState() }
 
     // Unfolded inner screen: show Up Next and the player side by side.
@@ -153,6 +172,128 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                 composable("podcasts") {
                     PodcastsScreen(podcasts, onOpen = { nav.navigate("podcast/$it") }, onRefresh = vm::refreshAll)
                 }
+                composable("playlists") {
+                    PlaylistsScreen(
+                        playlists = playlists,
+                        counts = playlistCounts,
+                        rules = rules,
+                        onOpen = { nav.navigate("playlist/${it.id}") },
+                        onOpenRules = { nav.navigate("rules") },
+                        onNewPlaylist = { name -> vm.createPlaylist(name, null) { id -> nav.navigate("playlist/$id") } },
+                        onNewSmartPlaylist = { nav.navigate("smart/0") },
+                    )
+                }
+                composable("playlist/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { entry ->
+                    val id = entry.arguments?.getLong("id") ?: 0
+                    val playlist by remember(id) { vm.playlist(id) }.collectAsStateWithLifecycle(null)
+                    val p = playlist
+                    if (p?.smart == true) {
+                        val episodes by remember(id) { vm.smartEpisodes(id) }.collectAsStateWithLifecycle(null)
+                        SmartPlaylistScreen(
+                            playlist = p,
+                            episodes = episodes,
+                            onBack = { nav.popBackStack() },
+                            onEdit = { nav.navigate("smart/$id") },
+                            onOpenEpisode = { nav.navigate("episode/$it") },
+                            onPlay = vm::play,
+                            onPlayNext = { vm.playNext(it) },
+                            onPlayLast = { vm.playLast(it) },
+                            onAddToPlaylist = { addToPlaylist = it },
+                        )
+                    } else if (p != null) {
+                        val entries by remember(id) { vm.playlistEntries(id) }.collectAsStateWithLifecycle(emptyList())
+                        var showSettings by remember { mutableStateOf(false) }
+                        UpNextScreen(
+                            queue = entries,
+                            player = player,
+                            onPlay = vm::play,
+                            onOpenEpisode = { nav.navigate("episode/$it") },
+                            onRemove = { vm.removeFromPlaylist(id, it) },
+                            onReorder = { vm.reorderPlaylist(id, it) },
+                            onGetNow = { vm.download(listOf(it), getNow = true) },
+                            title = p.name,
+                            emptyTitle = "This playlist is empty",
+                            emptyBody = "Long-press episodes on a podcast page and tap the playlist button, or point an auto-add rule here.",
+                            navigationIcon = { BackButton { nav.popBackStack() } },
+                            actions = {
+                                ManualPlaylistActions(
+                                    onPlayAll = { vm.playLast(entries.map { it.episode.id }) },
+                                    onSettings = { showSettings = true },
+                                    canPlay = entries.isNotEmpty(),
+                                )
+                            },
+                        )
+                        if (showSettings) {
+                            PlaylistSettingsDialog(
+                                playlist = p,
+                                onSave = { vm.updatePlaylist(it); showSettings = false },
+                                onDelete = { showSettings = false; vm.deletePlaylist(id); nav.popBackStack() },
+                                onDismiss = { showSettings = false },
+                            )
+                        }
+                    }
+                }
+                composable("smart/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { entry ->
+                    val id = entry.arguments?.getLong("id") ?: 0
+                    if (id == 0L) {
+                        SmartPlaylistEditorScreen(
+                            isNew = true,
+                            initialName = "",
+                            initialQuery = SmartPlaylistQuery(),
+                            podcasts = podcastEntities,
+                            preview = vm::previewSmart,
+                            onSave = { name, q -> vm.createPlaylist(name, q) { newId -> nav.popBackStack(); nav.navigate("playlist/$newId") } },
+                            onDelete = null,
+                            onBack = { nav.popBackStack() },
+                        )
+                    } else {
+                        val playlist by remember(id) { vm.playlist(id) }.collectAsStateWithLifecycle(null)
+                        val p = playlist
+                        if (p != null) {
+                            key(p.id) {
+                                SmartPlaylistEditorScreen(
+                                    isNew = false,
+                                    initialName = p.name,
+                                    initialQuery = vm.queryOf(p),
+                                    podcasts = podcastEntities,
+                                    preview = vm::previewSmart,
+                                    onSave = { name, q -> vm.saveSmartPlaylist(p, name, q); nav.popBackStack() },
+                                    onDelete = { vm.deletePlaylist(id); nav.popBackStack("playlists", inclusive = false) },
+                                    onBack = { nav.popBackStack() },
+                                )
+                            }
+                        }
+                    }
+                }
+                composable("rules") {
+                    RulesScreen(
+                        rules = rules,
+                        podcasts = podcastEntities,
+                        playlists = playlists,
+                        onBack = { nav.popBackStack() },
+                        onOpen = { nav.navigate("rule/$it") },
+                        onNew = { nav.navigate("rule/0") },
+                        onToggle = { id, on -> vm.setRuleEnabled(id, on) },
+                        onMove = { id, up -> vm.moveRule(id, up) },
+                    )
+                }
+                composable("rule/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { entry ->
+                    val id = entry.arguments?.getLong("id") ?: 0
+                    val initial = if (id == 0L) newRule() else rules.firstOrNull { it.id == id }
+                    if (initial != null) {
+                        key(id) {
+                            RuleEditorScreen(
+                                initial = initial,
+                                podcasts = podcastEntities,
+                                playlists = playlists,
+                                preview = vm::previewRule,
+                                onSave = { vm.saveRule(it); nav.popBackStack() },
+                                onDelete = if (id == 0L) null else ({ vm.deleteRule(id); nav.popBackStack() }),
+                                onBack = { nav.popBackStack() },
+                            )
+                        }
+                    }
+                }
                 composable("add") {
                     AddScreen(
                         initialText = addText,
@@ -194,6 +335,7 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                         onSetPlayed = { ids, played -> vm.setPlayed(ids, played) },
                         onDownload = { vm.download(it, getNow = false) },
                         onOpenSettings = { showSettings = true },
+                        onAddToPlaylist = { addToPlaylist = it },
                     )
                     val p = podcast
                     if (showSettings && p != null) {
@@ -220,6 +362,7 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                         onPlay = { vm.play(id) },
                         onPlayNext = { vm.playNext(listOf(id)) },
                         onPlayLast = { vm.playLast(listOf(id)) },
+                        onAddToPlaylist = { addToPlaylist = listOf(id) },
                         onDownload = { getNow -> vm.download(listOf(id), getNow) },
                         onDeleteDownload = { e?.let { vm.deleteDownload(it) } },
                         onFavourite = { vm.setFavourite(id, it) },
@@ -229,6 +372,15 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                 }
             }
             if (busy != null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        addToPlaylist?.let { ids ->
+            AddToPlaylistDialog(
+                playlists = playlists,
+                count = ids.size,
+                onPick = { pid -> vm.addToPlaylist(pid, ids); addToPlaylist = null },
+                onNew = { name -> vm.newPlaylistWith(name, ids); addToPlaylist = null },
+                onDismiss = { addToPlaylist = null },
+            )
         }
     }
 }

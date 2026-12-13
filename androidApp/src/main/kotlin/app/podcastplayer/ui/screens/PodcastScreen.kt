@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
@@ -76,6 +77,7 @@ fun PodcastScreen(
     onSetPlayed: (List<Long>, Boolean) -> Unit,
     onDownload: (List<Long>) -> Unit,
     onOpenSettings: () -> Unit,
+    onAddToPlaylist: (List<Long>) -> Unit = {},
 ) {
     var filter by remember { mutableStateOf(EpisodeFilter.ALL) }
     var newestFirst by remember { mutableStateOf(true) }
@@ -112,6 +114,7 @@ fun PodcastScreen(
                     IconButton(onClick = { selected = shown.map { it.id }.toSet() }) { Icon(Icons.Filled.DoneAll, "Select all shown") }
                     IconButton(onClick = { onPlayNext(ids); selected = emptySet() }) { Icon(Icons.Filled.VerticalAlignTop, "Play next") }
                     IconButton(onClick = { onPlayLast(ids); selected = emptySet() }) { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, "Play last") }
+                    IconButton(onClick = { onAddToPlaylist(ids); selected = emptySet() }) { Icon(Icons.AutoMirrored.Filled.QueueMusic, "Add to playlist") }
                     IconButton(onClick = { onSetPlayed(ids, true); selected = emptySet() }) { Icon(Icons.Filled.Done, "Mark played") }
                     IconButton(onClick = { onSetPlayed(ids, false); selected = emptySet() }) { Icon(Icons.Filled.RemoveDone, "Mark unplayed") }
                     IconButton(onClick = { onDownload(ids); selected = emptySet() }) { Icon(Icons.Filled.Download, "Download") }
