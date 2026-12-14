@@ -482,6 +482,8 @@ class PlaybackService : MediaLibraryService() {
             if (newId != null && reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
                 val continuing = newId != previous && exo.playWhenReady
                 scope.launch {
+                    // Whatever is playing heads Up Next; the episode it interrupted comes next.
+                    if (newId != previous) repo.pinToTopOfUpNext(newId)
                     startEpisode(newId)
                     // Ads load after the episode's settings, so the right skip mode applies.
                     currentIdFlow.value = newId

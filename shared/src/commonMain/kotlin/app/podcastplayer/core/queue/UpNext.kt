@@ -20,6 +20,15 @@ object UpNext {
         return queue.filterNot { it in incoming } + incoming
     }
 
+    /**
+     * Puts [episodeId] first, keeping everything else in order. Used when an episode starts
+     * playing, so whatever is playing always heads Up Next and the one it interrupted comes next.
+     * An id that isn't in the queue is not added.
+     */
+    fun pinToTop(queue: List<Long>, episodeId: Long): List<Long> =
+        if (episodeId !in queue || queue.firstOrNull() == episodeId) queue
+        else listOf(episodeId) + queue.filterNot { it == episodeId }
+
     fun remove(queue: List<Long>, episodeIds: Collection<Long>): List<Long> = queue.filterNot { it in episodeIds }
 
     /** Moves the item at [from] to [to], both indexes in the current list. */

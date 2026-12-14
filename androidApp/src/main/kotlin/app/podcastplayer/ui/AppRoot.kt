@@ -220,6 +220,8 @@ fun AppRoot(
                             onRemove = { vm.removeFromUpNext(it) },
                             onReorder = { vm.reorderUpNext(it) },
                             onGetNow = { vm.download(listOf(it), getNow = true) },
+                            pinnedId = player.episodeId,
+                            topLabel = "Play next",
                         )
                     }
                     if (wide) {

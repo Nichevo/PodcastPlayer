@@ -20,9 +20,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.VerticalAlignBottom
+import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.SwipeToDismissBox
@@ -45,7 +51,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import app.podcastplayer.core.library.SwipeTracker
 import app.podcastplayer.core.playback.Speed
+import app.podcastplayer.core.queue.UpNext
 import app.podcastplayer.core.util.Durations
 import app.podcastplayer.data.DownloadState
 import app.podcastplayer.data.QueuedEpisode
@@ -66,6 +74,10 @@ fun UpNextScreen(
     onReorder: (List<Long>) -> Unit,
     onGetNow: (Long) -> Unit,
     title: String = "Up Next",
+    /** Up Next keeps the playing episode first: it can't be dragged, and nothing goes above it. Null for playlists. */
+    pinnedId: Long? = null,
+    /** What "move to the top" is called here: "Play next" in Up Next. */
+    topLabel: String = "Move to top",
     emptyTitle: String = "Up Next is empty",
     emptyBody: String = "Add episodes from a podcast page, or long-press several to queue them at once. Auto-add rules can fill it for you.",
     navigationIcon: @Composable () -> Unit = {},
@@ -79,6 +91,16 @@ fun UpNextScreen(
         if (dragging == null) { items.clear(); items.addAll(queue) }
     }
     val listState = rememberLazyListState()
+    // The playing episode, when it heads the list; the service moves it there as it starts.
+    val pinned = pinnedId?.takeIf { items.firstOrNull()?.episode?.id == it }
+    fun commit(order: List<Long>) {
+        val byId = items.associateBy { it.episode.id }
+        items.clear()
+        items.addAll(order.mapNotNull { byId[it] })
+        onReorder(order)
+    }
+    fun moveToTop(id: Long) = commit(UpNext.playNext(items.map { it.episode.id }, listOf(id), pinned))
+    fun moveToBottom(id: Long) = commit(UpNext.playLast(items.map { it.episode.id }, listOf(id)))
 
     val remainingSec = items.sumOf { q ->
         val d = q.episode.durationSec ?: 0
@@ -110,17 +132,43 @@ fun UpNextScreen(
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
             itemsIndexed(items, key = { _, q -> q.episode.id }) { index, q ->
                 val isDragging = dragging == q.episode.id
+                val isPinned = pinned == q.episode.id
                 val dismiss = rememberSwipeToDismissBoxState()
-                LaunchedEffect(dismiss.currentValue) {
-                    if (dismiss.currentValue != SwipeToDismissBoxValue.Settled) onRemove(q.episode.id)
+                // Right = move to the top, left = remove. One action per swipe, taken once the row settles.
+                val tracker = remember { SwipeTracker() }
+                val moving = dismiss.dismissDirection != SwipeToDismissBoxValue.Settled
+                LaunchedEffect(moving) {
+                    if (moving && dismiss.settledValue == SwipeToDismissBoxValue.Settled) tracker.onDragStart(false)
+                }
+                LaunchedEffect(dismiss.settledValue) {
+                    when (dismiss.settledValue) {
+                        SwipeToDismissBoxValue.Settled -> tracker.onSettledClosed()
+                        SwipeToDismissBoxValue.StartToEnd -> {
+                            if (tracker.onSettledOpen() != null) moveToTop(q.episode.id)
+                            dismiss.reset()
+                        }
+                        SwipeToDismissBoxValue.EndToStart ->
+                            if (tracker.onSettledOpen() != null) onRemove(q.episode.id) else dismiss.reset()
+                    }
                 }
                 SwipeToDismissBox(
                     state = dismiss,
+                    enableDismissFromStartToEnd = !isPinned && index > 0,
                     backgroundContent = {
-                        Box(
-                            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.errorContainer).padding(horizontal = 24.dp),
-                            contentAlignment = Alignment.CenterEnd,
-                        ) { Icon(Icons.Filled.Delete, "Remove", tint = MaterialTheme.colorScheme.onErrorContainer) }
+                        val toTop = dismiss.dismissDirection == SwipeToDismissBoxValue.StartToEnd
+                        val scheme = MaterialTheme.colorScheme
+                        Row(
+                            Modifier.fillMaxSize()
+                                .background(if (toTop) scheme.primaryContainer else scheme.errorContainer)
+                                .padding(horizontal = 24.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = if (toTop) Arrangement.Start else Arrangement.End,
+                        ) {
+                            val fg = if (toTop) scheme.onPrimaryContainer else scheme.onErrorContainer
+                            Icon(if (toTop) Icons.Filled.VerticalAlignTop else Icons.Filled.Delete, null, tint = fg)
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (toTop) topLabel else "Remove", color = fg, style = MaterialTheme.typography.labelLarge)
+                        }
                     },
                     modifier = Modifier
                         .zIndex(if (isDragging) 1f else 0f)
@@ -133,6 +181,13 @@ fun UpNextScreen(
                         onClick = { onOpenEpisode(q.episode.id) },
                         onPlay = { onPlay(q.episode.id) },
                         onGetNow = { onGetNow(q.episode.id) },
+                        isPinned = isPinned,
+                        topLabel = topLabel,
+                        canMoveUp = !isPinned && index > (if (pinned != null) 1 else 0),
+                        canMoveDown = !isPinned && index < items.lastIndex,
+                        onMoveToTop = { moveToTop(q.episode.id) },
+                        onMoveToBottom = { moveToBottom(q.episode.id) },
+                        onRemove = { onRemove(q.episode.id) },
                         dragModifier = Modifier.pointerInput(q.episode.id) {
                             detectDragGesturesAfterLongPress(
                                 onDragStart = { dragging = q.episode.id; dragOffset = 0f },
@@ -147,9 +202,11 @@ fun UpNextScreen(
                                     val from = items.indexOfFirst { it.episode.id == q.episode.id }
                                     val info = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == from }
                                         ?: return@detectDragGesturesAfterLongPress
+                                    // Nothing goes above the pinned playing episode.
+                                    val top = if (pinned != null) 1 else 0
                                     val target = when {
                                         dragOffset > info.size / 2 && from < items.lastIndex -> from + 1
-                                        dragOffset < -info.size / 2 && from > 0 -> from - 1
+                                        dragOffset < -info.size / 2 && from > top -> from - 1
                                         else -> from
                                     }
                                     if (target != from) {
@@ -175,6 +232,13 @@ private fun QueueRow(
     onClick: () -> Unit,
     onPlay: () -> Unit,
     onGetNow: () -> Unit,
+    isPinned: Boolean,
+    topLabel: String,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    onMoveToTop: () -> Unit,
+    onMoveToBottom: () -> Unit,
+    onRemove: () -> Unit,
     dragModifier: Modifier,
 ) {
     val e = q.episode
@@ -192,6 +256,9 @@ private fun QueueRow(
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
+            if (isPinned) {
+                Text("NOW PLAYING", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
             Text(q.podcastTitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(e.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -218,7 +285,36 @@ private fun QueueRow(
                 }
             }
         }
-        Box(dragModifier.padding(16.dp)) { Icon(Icons.Filled.DragHandle, "Hold and drag to reorder") }
+        if (isPinned) {
+            Spacer(Modifier.width(12.dp))
+        } else {
+            var menu by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(topLabel) },
+                        leadingIcon = { Icon(Icons.Filled.VerticalAlignTop, null) },
+                        enabled = canMoveUp,
+                        onClick = { menu = false; onMoveToTop() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Move to bottom") },
+                        leadingIcon = { Icon(Icons.Filled.VerticalAlignBottom, null) },
+                        enabled = canMoveDown,
+                        onClick = { menu = false; onMoveToBottom() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Remove") },
+                        leadingIcon = { Icon(Icons.Filled.Delete, null) },
+                        onClick = { menu = false; onRemove() },
+                    )
+                }
+            }
+            Box(dragModifier.padding(start = 4.dp, end = 16.dp, top = 16.dp, bottom = 16.dp)) {
+                Icon(Icons.Filled.DragHandle, "Hold and drag to reorder")
+            }
+        }
     }
 }
 
