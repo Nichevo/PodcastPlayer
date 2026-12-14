@@ -71,7 +71,7 @@ class ModelDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
         val part = File(target.path + ".part")
         runCatching { setForeground(info(model, 0)) }
         try {
-            Http.client.newCall(Request.Builder().url(model.url).build()).execute().use { resp ->
+            Http.downloadClient.newCall(Request.Builder().url(model.url).build()).execute().use { resp ->
                 if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
                 val total = resp.body.contentLength().takeIf { it > 0 } ?: model.approxBytes
                 var read = 0L
