@@ -78,6 +78,12 @@ platforms can reuse the core later.
   (set one in a podcast's settings) and a warning on shows whose feed failed or has no
   episodes. Tapping an already-subscribed result on the Add screen opens that show.
 
+## Player pages, buttons and on-device chapters
+
+- **Swipe the player sideways** for four pages: Player, Transcript (follow-along, tap a line to play), Chapters and Notes (show notes with tappable timestamps). The Text button and the line under the title jump to the Transcript page.
+- **Player buttons**: the row under the big controls is a shelf you choose and order, up to six of Speed, Sleep timer, Audio effects, Next episode, Star, Mark played (and move on), Episode details, Add to playlist and Share. Change it with the slider icon at the end of the shelf, or in Settings > Player buttons.
+- **On-device chapters and summary**: for an episode with a timed transcript, the Chapters page can make chapters and a three-point summary with the phone's built-in Gemini Nano model (ML Kit GenAI Summarization through Android AICore). Free and private; nothing leaves the phone. Android only allows this while the app is on screen, so it runs while the app is open (a minute or two). Phones without AICore support just don't offer it. Results are stored in the `episode_insights` table (Room v7) and also show on the episode page.
+
 ## What works (Phase 2: rules and playlists)
 
 - **Auto-add rules**: when feeds refresh, new episodes that match a rule go to the top or end of
