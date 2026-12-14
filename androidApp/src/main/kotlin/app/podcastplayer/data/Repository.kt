@@ -51,6 +51,9 @@ class Repository(
     private val json = Json { ignoreUnknownKeys = true }
     private val queueLock = Mutex()
 
+    /** Media volumes remembered per output device (car, earbuds, phone speaker). */
+    val deviceVolumes = DeviceVolumeStore(context)
+
     /** Transcripts, transcript search and detected ads. */
     val transcripts: TranscriptStore by lazy { TranscriptStore(db, this) }
 
@@ -557,6 +560,7 @@ class Repository(
         toPositionMs: Long? = null,
         speed: Float = 1f,
         output: AudioOutput = AudioOutput.UNKNOWN,
+        device: String? = null,
     ) = db.events().insert(
         PlaybackEventEntity(
             episodeId = episodeId,
@@ -566,6 +570,7 @@ class Repository(
             toPositionMs = toPositionMs,
             speed = speed,
             output = output.name,
+            device = device,
         )
     )
 

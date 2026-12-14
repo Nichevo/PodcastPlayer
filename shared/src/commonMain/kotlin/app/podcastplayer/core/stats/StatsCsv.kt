@@ -10,7 +10,7 @@ import app.podcastplayer.core.util.ZoneOffsets
  */
 object StatsCsv {
     fun sessions(stats: ListeningStats): String = table(
-        listOf("date", "start", "podcast", "episode", "from", "to", "minutes listened", "minutes of audio", "speed", "output", "episode guid", "feed url"),
+        listOf("date", "start", "podcast", "episode", "from", "to", "minutes listened", "minutes of audio", "speed", "output", "device", "episode guid", "feed url"),
         stats.listens.map { l ->
             val h = stats.histories[l.episodeId]
             listOf(
@@ -18,7 +18,7 @@ object StatsCsv {
                 h?.podcastTitle.orEmpty(), h?.title.orEmpty(),
                 clock(l.fromMs), clock(l.toMs),
                 minutes(l.listenedMs), minutes(l.audioMs),
-                l.speed.toString(), l.output.name.lowercase(),
+                l.speed.toString(), l.output.name.lowercase(), l.device.orEmpty(),
                 h?.info?.guid.orEmpty(), h?.info?.feedUrl.orEmpty(),
             )
         },
@@ -65,12 +65,12 @@ object StatsCsv {
 
     /** The raw event log, with episode guid and feed url so it stays meaningful outside the app. */
     fun events(events: List<PlaybackEvent>, infos: Map<Long, EpisodeInfo>, zone: ZoneOffsets): String = table(
-        listOf("time", "utc millis", "event", "position", "to position", "speed", "output", "podcast", "episode", "episode guid", "feed url"),
+        listOf("time", "utc millis", "event", "position", "to position", "speed", "output", "device", "podcast", "episode", "episode guid", "feed url"),
         events.sortedBy { it.atMillis }.map { e ->
             val i = infos[e.episodeId]
             listOf(
                 LocalDates.stamp(e.atMillis, zone).toString(), e.atMillis.toString(), e.type.name.lowercase(),
-                clock(e.positionMs), e.toPositionMs?.let { clock(it) }.orEmpty(), e.speed.toString(), e.output.name.lowercase(),
+                clock(e.positionMs), e.toPositionMs?.let { clock(it) }.orEmpty(), e.speed.toString(), e.output.name.lowercase(), e.device.orEmpty(),
                 i?.podcastTitle.orEmpty(), i?.title.orEmpty(), i?.guid.orEmpty(), i?.feedUrl.orEmpty(),
             )
         },

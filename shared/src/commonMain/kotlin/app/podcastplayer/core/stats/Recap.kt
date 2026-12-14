@@ -150,6 +150,16 @@ object StatsText {
         AudioOutput.UNKNOWN -> "Unknown"
     }
 
+    /** "Car (via Bluetooth)" style label for one device, or the output type when the name wasn't recorded. */
+    fun device(d: DeviceStats): String = when {
+        d.device.isNullOrBlank() -> when (d.output) {
+            AudioOutput.BLUETOOTH, AudioOutput.CAR -> output(d.output) + " (device not recorded)"
+            else -> output(d.output)
+        }
+        d.output == AudioOutput.CAR -> "${d.device} (car)"
+        else -> d.device
+    }
+
     fun date(epochDay: Long): String = LocalDates.long(LocalDates.civil(epochDay))
 
     /** Text safe inside a markdown table cell. */

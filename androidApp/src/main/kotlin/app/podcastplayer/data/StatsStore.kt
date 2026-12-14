@@ -51,5 +51,6 @@ fun PlaybackEventEntity.toModel(): PlaybackEvent? {
         toPositionMs = toPositionMs,
         speed = speed,
         output = runCatching { AudioOutput.valueOf(output) }.getOrDefault(AudioOutput.UNKNOWN),
+        device = device,
     )
 }
