@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -82,7 +83,8 @@ fun TranscriptScreen(
     positionMs: Long?,
     hasFeedTranscript: Boolean,
     startAtMs: Long?,
-    onBack: () -> Unit,
+    /** Null when shown as one of the player's pages. */
+    onBack: (() -> Unit)?,
     onPlayFrom: (Long) -> Unit,
     onGetTranscript: () -> Unit,
     onTranscribeOnDevice: () -> Unit,
@@ -94,25 +96,33 @@ fun TranscriptScreen(
     var menu by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
-        TopAppBar(
-            title = {
-                Column {
-                    Text("Transcript", style = MaterialTheme.typography.titleMedium)
-                    item?.let { Text(it.episode.title, style = MaterialTheme.typography.labelSmall, maxLines = 1) }
-                }
-            },
-            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
-            actions = {
-                if (transcript?.status == TranscriptStatus.DONE) {
-                    IconButton(onClick = { finding = !finding; if (!finding) find = "" }) { Icon(Icons.Filled.Search, "Find in transcript") }
-                }
+        val actions: @Composable RowScope.() -> Unit = {
+            if (transcript?.status == TranscriptStatus.DONE) {
+                IconButton(onClick = { finding = !finding; if (!finding) find = "" }) { Icon(Icons.Filled.Search, "Find in transcript") }
+            }
+            Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Transcribe on the phone") }, onClick = { menu = false; onTranscribeOnDevice() })
                     if (transcript != null) DropdownMenuItem(text = { Text("Delete transcript") }, onClick = { menu = false; onDelete() })
                 }
-            },
-        )
+            }
+        }
+        if (onBack != null) {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text("Transcript", style = MaterialTheme.typography.titleMedium)
+                        item?.let { Text(it.episode.title, style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                    }
+                },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                actions = actions,
+            )
+        } else {
+            // Inside the player's pages: the tabs already say where we are.
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, content = actions)
+        }
         when (transcript?.status) {
             TranscriptStatus.DONE -> TranscriptBody(
                 transcript = transcript!!,

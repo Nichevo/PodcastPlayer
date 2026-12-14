@@ -51,6 +51,13 @@ import app.podcastplayer.core.transcript.Transcripts
 import app.podcastplayer.data.toModel
 import app.podcastplayer.ui.screens.ClipsScreen
 import app.podcastplayer.ui.screens.TranscriptScreen
+import app.podcastplayer.ui.screens.ChaptersPage
+import app.podcastplayer.ui.screens.NotesPage
+import app.podcastplayer.ui.screens.PLAYER_PAGES
+import app.podcastplayer.ui.screens.PlayerPages
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import app.podcastplayer.ui.screens.TranscriptSearchScreen
 import androidx.compose.runtime.mutableIntStateOf
 import app.podcastplayer.core.rules.SmartPlaylistQuery
@@ -216,7 +223,7 @@ fun AppRoot(
                         Row(Modifier.fillMaxSize()) {
                             Box(Modifier.weight(1f)) { upNext() }
                             VerticalDivider()
-                            Surface(Modifier.weight(1f).fillMaxHeight()) { Player(vm, player, settings, onClose = null, nav = { nav.navigate(it) }) }
+                            Surface(Modifier.weight(1f).fillMaxHeight()) { Player(vm, player, settings, onClose = null, nav = { nav.navigate(it) }, onAddToPlaylist = { addToPlaylist = it }) }
                         }
                     } else {
                         upNext()
@@ -446,7 +453,7 @@ fun AppRoot(
                     )
                 }
                 composable("player") {
-                    Player(vm, player, settings, onClose = { nav.popBackStack() }, nav = { nav.navigate(it) })
+                    Player(vm, player, settings, onClose = { nav.popBackStack() }, nav = { nav.navigate(it) }, onAddToPlaylist = { addToPlaylist = it })
                 }
                 composable("podcast/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { entry ->
                     val id = entry.arguments?.getLong("id") ?: 0
@@ -563,8 +570,10 @@ fun AppRoot(
                     val episodeClips by remember(id) { vm.clipsFor(id) }.collectAsStateWithLifecycle(emptyList())
                     val e = item?.episode
                     val podcastOfEpisode by remember(e?.podcastId) { vm.podcast(e?.podcastId ?: 0) }.collectAsStateWithLifecycle(null)
+                    val episodeInsight by remember(id) { vm.insight(id) }.collectAsStateWithLifecycle(null)
                     EpisodeScreen(
                         item = item,
+                        insight = episodeInsight,
                         isCurrent = player.episodeId == id,
                         loadChapters = { e?.let { vm.chapters(it) } ?: emptyList() },
                         persons = e?.let { vm.persons(it) } ?: emptyList(),
@@ -625,38 +634,101 @@ private fun Player(
     settings: app.podcastplayer.data.AppSettings,
     onClose: (() -> Unit)?,
     nav: (String) -> Unit,
+    onAddToPlaylist: (List<Long>) -> Unit,
 ) {
     val id = player.episodeId ?: -1L
     val ads by remember(id) { vm.ads(id) }.collectAsStateWithLifecycle(emptyList())
     val lines by remember(id) { vm.transcriptLines(id) }.collectAsStateWithLifecycle(emptyList())
+    val transcript by remember(id) { vm.transcript(id) }.collectAsStateWithLifecycle(null)
+    val item by remember(id) { vm.episode(id) }.collectAsStateWithLifecycle(null)
+    val insight by remember(id) { vm.insight(id) }.collectAsStateWithLifecycle(null)
+    val ai by vm.aiAvailability.collectAsStateWithLifecycle()
+    val work by vm.insightWork.collectAsStateWithLifecycle()
     val clipStart by vm.clipStart.collectAsStateWithLifecycle()
     val models = remember(lines) { lines.map { it.toModel() } }
     val currentLine = Transcripts.indexAt(models, player.positionMs).takeIf { it >= 0 }?.let { models[it].text }
-    PlayerScreen(
-        state = player,
-        adSkipSeconds = settings.adSkipSeconds,
-        skipBackSeconds = settings.skipBackSeconds,
-        skipForwardSeconds = settings.skipForwardSeconds,
-        onClose = onClose,
-        onPlayPause = vm.player::togglePlayPause,
-        onSkipBack = vm.player::skipBack,
-        onSkipForward = vm.player::skipForward,
-        onSkipAd = vm.player::skipAd,
-        onNextEpisode = vm.player::nextEpisode,
-        onSeek = vm.player::seekTo,
-        onSpeed = vm.player::setSpeed,
-        onSaveSpeedForPodcast = { s -> player.episodeId?.let { vm.savePodcastSpeed(it, s) } },
-        onSleep = vm.player::sleep,
-        onOpenEpisode = { nav("episode/$it") },
-        ads = ads,
-        currentLine = currentLine,
-        clipStartMs = clipStart?.takeIf { it.first == id }?.second,
-        onUndoAdSkip = vm.player::undoAdSkip,
-        onOpenTranscript = { nav("transcript/$it") },
-        onToggleClip = vm::toggleClip,
-        onClipLast = vm::clipLast,
-        onCancelClip = vm::cancelClip,
-        effects = settings.effects,
-        onEffects = { e -> vm.updateSettings { it.copy(effects = e) } },
-    )
+    val episode = item?.episode
+    var feedChapters by remember(id) { mutableStateOf<List<app.podcastplayer.core.feed.Chapter>>(emptyList()) }
+    LaunchedEffect(episode?.id) { feedChapters = episode?.let { vm.chapters(it) } ?: emptyList() }
+    LaunchedEffect(Unit) { vm.checkAi() }
+    val podcastOfEpisode by remember(episode?.podcastId) { vm.podcast(episode?.podcastId ?: 0) }.collectAsStateWithLifecycle(null)
+    val pager = rememberPagerState { PLAYER_PAGES.size }
+    val scope = rememberCoroutineScope()
+    val toPage: (Int) -> Unit = { p -> scope.launch { pager.animateScrollToPage(p) } }
+
+    if (player.episodeId == null) {
+        PlayerScreen(
+            state = player, adSkipSeconds = 0, skipBackSeconds = 0, skipForwardSeconds = 0, onClose = onClose,
+            onPlayPause = {}, onSkipBack = {}, onSkipForward = {}, onSkipAd = {}, onNextEpisode = {}, onSeek = {},
+            onSpeed = {}, onSaveSpeedForPodcast = {}, onSleep = {}, onOpenEpisode = {},
+        )
+        return
+    }
+    PlayerPages(pager) { page ->
+        when (page) {
+            0 -> PlayerScreen(
+                state = player,
+                adSkipSeconds = settings.adSkipSeconds,
+                skipBackSeconds = settings.skipBackSeconds,
+                skipForwardSeconds = settings.skipForwardSeconds,
+                onClose = onClose,
+                onPlayPause = vm.player::togglePlayPause,
+                onSkipBack = vm.player::skipBack,
+                onSkipForward = vm.player::skipForward,
+                onSkipAd = vm.player::skipAd,
+                onNextEpisode = vm.player::nextEpisode,
+                onSeek = vm.player::seekTo,
+                onSpeed = vm.player::setSpeed,
+                onSaveSpeedForPodcast = { s -> player.episodeId?.let { vm.savePodcastSpeed(it, s) } },
+                onSleep = vm.player::sleep,
+                onOpenEpisode = { nav("episode/$it") },
+                ads = ads,
+                currentLine = currentLine,
+                clipStartMs = clipStart?.takeIf { it.first == id }?.second,
+                onUndoAdSkip = vm.player::undoAdSkip,
+                onOpenTranscript = { toPage(1) },
+                onToggleClip = vm::toggleClip,
+                onClipLast = vm::clipLast,
+                onCancelClip = vm::cancelClip,
+                effects = settings.effects,
+                onEffects = { e -> vm.updateSettings { it.copy(effects = e) } },
+                shelf = settings.playerShelf,
+                onShelf = { b -> vm.updateSettings { it.copy(playerShelf = b) } },
+                favourite = episode?.favourite == true,
+                onStar = { vm.setFavourite(id, it) },
+                onMarkPlayed = { vm.markPlayedAndNext(id) },
+                onAddToPlaylist = { onAddToPlaylist(listOf(id)) },
+                onShare = { vm.shareEpisode(id) },
+            )
+            1 -> TranscriptScreen(
+                item = item,
+                transcript = transcript,
+                lines = lines,
+                ads = ads,
+                positionMs = player.positionMs,
+                hasFeedTranscript = episode?.let { vm.hasFeedTranscript(it) } ?: false,
+                startAtMs = null,
+                onBack = null,
+                onPlayFrom = { vm.playFrom(id, it) },
+                onGetTranscript = { vm.getTranscript(id) },
+                onTranscribeOnDevice = { vm.transcribeOnDevice(id) },
+                onDelete = { vm.deleteTranscript(id) },
+                onSaveClip = { start, end, text -> vm.saveClip(id, start, end, text) },
+            )
+            2 -> ChaptersPage(
+                feedChapters = feedChapters,
+                insight = insight,
+                transcript = transcript,
+                positionMs = player.positionMs,
+                ai = ai,
+                work = work,
+                episodeId = id,
+                onPlayAt = { vm.playFrom(id, it, PlaybackEventType.SEEK) },
+                onMake = { vm.makeInsights(id) },
+                onDelete = { vm.deleteInsights(id) },
+                onOpenTranscript = { toPage(1) },
+            )
+            else -> NotesPage(episode, podcastOfEpisode?.link) { vm.playFrom(id, it, PlaybackEventType.SEEK) }
+        }
+    }
 }

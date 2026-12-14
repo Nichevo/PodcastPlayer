@@ -428,3 +428,15 @@ interface StatsDao {
     @Query("SELECT DISTINCT episodeId FROM playback_events")
     suspend fun episodeIdsWithEvents(): List<Long>
 }
+
+@Dao
+interface InsightDao {
+    @Query("SELECT * FROM episode_insights WHERE episodeId = :episodeId")
+    fun observe(episodeId: Long): Flow<EpisodeInsightEntity?>
+
+    @Upsert
+    suspend fun save(insight: EpisodeInsightEntity)
+
+    @Query("DELETE FROM episode_insights WHERE episodeId = :episodeId")
+    suspend fun delete(episodeId: Long)
+}

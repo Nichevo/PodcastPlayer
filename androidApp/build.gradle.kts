@@ -125,6 +125,7 @@ dependencies {
     ksp(libs.room.compiler)
 
     implementation(libs.glance.appwidget)
+    implementation(libs.mlkit.genai.summarization)
     implementation(libs.okhttp)
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)

@@ -1,5 +1,7 @@
 package app.podcastplayer.ui.screens
 
+import app.podcastplayer.ui.components.ShelfDialog
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -270,6 +272,23 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             OutlinedButton(onClick = onEditSwipes, modifier = Modifier.padding(top = 8.dp)) { Text("Change swipe actions") }
+
+            Section("Player buttons")
+            Text(
+                settings.playerShelf.joinToString(", ") { it.label }.ifEmpty { "None" } +
+                    ". Swipe the player sideways for the transcript, chapters and show notes.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            var editShelf by remember { mutableStateOf(false) }
+            OutlinedButton(onClick = { editShelf = true }, modifier = Modifier.padding(top = 8.dp)) { Text("Change player buttons") }
+            if (editShelf) {
+                ShelfDialog(
+                    current = settings.playerShelf,
+                    onSave = { b -> onUpdate { it.copy(playerShelf = b) }; editShelf = false },
+                    onDismiss = { editShelf = false },
+                )
+            }
 
             Section("Search")
             Text(
