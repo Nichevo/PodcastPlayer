@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -54,6 +55,7 @@ fun AddScreen(
     onSubmit: (String) -> Unit,
     onSubscribe: (String) -> Unit,
     onImportOpml: (Uri) -> Unit,
+    onFindGuest: () -> Unit = {},
 ) {
     var text by rememberSaveable(initialText) { mutableStateOf(initialText) }
     val pickOpml = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onImportOpml) }
@@ -70,13 +72,20 @@ fun AddScreen(
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { onSubmit(text) }),
         )
-        Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(onClick = { pickOpml.launch(arrayOf("*/*")) }) {
                 Icon(Icons.Filled.FileOpen, null)
                 Spacer(Modifier.width(6.dp))
                 Text("Import OPML")
             }
-            if (busy != null) Text(busy, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            OutlinedButton(onClick = onFindGuest) {
+                Icon(Icons.Filled.PersonSearch, null)
+                Spacer(Modifier.width(6.dp))
+                Text("Find a guest")
+            }
+        }
+        if (busy != null) {
+            Text(busy, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 16.dp))
         }
         Text(
             "Export an OPML file from your previous podcast app and import it here. " +

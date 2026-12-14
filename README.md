@@ -47,6 +47,21 @@ platforms can reuse the core later.
   download them.
 - Adding a podcast moved from its own tab to the + button on the Podcasts tab.
 
+## Guests and episode details
+
+- **Find a guest**: search a person's name to find episodes with them in every podcast, not only
+  subscribed ones. Your own podcasts are searched by guest tags (`podcast:person`), titles, show
+  notes and transcripts; other podcasts through Apple's episode search (no key needed) and, with a
+  Podcast Index key in Settings, its person search. Results are grouped by how sure the match is:
+  listed as a guest, named in the title, named in the show notes, or mentioned in a transcript.
+- Play, queue or download any result without subscribing; its show is kept out of the Podcasts
+  list, refreshes and the OPML export until you subscribe from the result or the podcast page.
+- Open it from an episode page (tap a guest, or a name the title credits, "with Jane Doe") or from
+  **+ > Find a guest**.
+- Episode pages: timestamps in the show notes ("12:34 Topic") and chapters play from that moment
+  even when the episode isn't playing yet; links to the episode's and the show's web pages.
+- Podcast pages show the show's description with its links and its website.
+
 ## What works (Phase 2: rules and playlists)
 
 - **Auto-add rules**: when feeds refresh, new episodes that match a rule go to the top or end of

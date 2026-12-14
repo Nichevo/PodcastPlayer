@@ -5,7 +5,9 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.podcastplayer.PodcastApp
+import app.podcastplayer.core.discovery.GuestEpisode
 import app.podcastplayer.core.discovery.SearchResult
+import app.podcastplayer.data.GuestFinder
 import app.podcastplayer.core.feed.Chapter
 import app.podcastplayer.data.AppSettings
 import app.podcastplayer.data.DownloadState
@@ -357,9 +359,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         say("Transcription stopped")
     }
 
-    /** Plays [episodeId] from [positionMs] (a transcript line, search hit or clip). */
-    fun playFrom(episodeId: Long, positionMs: Long) = viewModelScope.launch {
-        repo.log(episodeId, PlaybackEventType.TRANSCRIPT_SEEK, positionMs)
+    /** Plays [episodeId] from [positionMs] (a transcript line, search hit, clip, chapter or show-notes timestamp). */
+    fun playFrom(episodeId: Long, positionMs: Long, logAs: PlaybackEventType = PlaybackEventType.TRANSCRIPT_SEEK) = viewModelScope.launch {
+        repo.log(episodeId, logAs, positionMs)
         if (player.seekIfCurrent(episodeId, positionMs)) return@launch
         val e = repo.db.episodes().get(episodeId) ?: return@launch
         if (e.played) repo.db.episodes().setPlayed(listOf(episodeId), false, null)
@@ -371,6 +373,55 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _hits = MutableStateFlow<List<TranscriptHit>>(emptyList())
     val hits: StateFlow<List<TranscriptHit>> = _hits.asStateFlow()
     fun search(query: String) = viewModelScope.launch { _hits.value = repo.transcripts.search(query) }
+
+    // ----- Guest search -----
+    private val _guest = MutableStateFlow<GuestFinder.Results?>(null)
+    /** The last guest search; null before the first one. */
+    val guest: StateFlow<GuestFinder.Results?> = _guest.asStateFlow()
+    private val _guestBusy = MutableStateFlow(false)
+    val guestBusy: StateFlow<Boolean> = _guestBusy.asStateFlow()
+
+    fun searchGuest(name: String) = viewModelScope.launch {
+        if (name.isBlank()) return@launch
+        if (_guest.value?.name == name.trim() && _guestBusy.value) return@launch
+        _guestBusy.value = true
+        try {
+            _guest.value = repo.guests.search(name)
+        } catch (e: Exception) {
+            say("Search failed: ${e.message ?: "unknown error"}")
+        } finally {
+            _guestBusy.value = false
+        }
+    }
+
+    /**
+     * Runs [then] with the library id of a guest-search result, adding the episode (but not
+     * subscribing to its show) when it isn't in the app yet.
+     */
+    fun withGuestEpisode(g: GuestEpisode, then: suspend (Long) -> Unit) = viewModelScope.launch {
+        val wasNew = g.episodeId == null
+        if (wasNew) _busy.value = "Getting episode"
+        try {
+            val id = repo.guests.episodeFor(g)
+            if (wasNew) {
+                // Point the result at the library copy so later taps don't fetch it again.
+                _guest.value = _guest.value?.let { r ->
+                    r.copy(episodes = r.episodes.map { if (it == g) it.copy(episodeId = id) else it })
+                }
+            }
+            _busy.value = null
+            then(id)
+        } catch (e: Exception) {
+            say("Couldn't get that episode: ${e.message ?: "unknown error"}")
+        } finally {
+            _busy.value = null
+        }
+    }
+
+    fun guestPlay(g: GuestEpisode) = withGuestEpisode(g) { play(it) }
+    fun guestPlayNext(g: GuestEpisode) = withGuestEpisode(g) { playNext(listOf(it)) }
+    fun guestPlayLast(g: GuestEpisode) = withGuestEpisode(g) { playLast(listOf(it)) }
+    fun guestDownload(g: GuestEpisode) = withGuestEpisode(g) { download(listOf(it), getNow = false) }
 
     // ----- Clips -----
     val clips = repo.db.clips().observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
