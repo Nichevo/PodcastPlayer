@@ -53,6 +53,8 @@ data class Listen(
     val toMs: Long,
     val speed: Float,
     val output: AudioOutput,
+    /** The output device's name, when it was recorded. */
+    val device: String? = null,
 ) {
     val savedMs: Long get() = max(0, audioMs - listenedMs)
 }
@@ -128,6 +130,21 @@ data class PodcastStats(
     val averageSpeed: Float get() = if (listenedMs > 0) audioMs.toFloat() / listenedMs else 1f
 }
 
+/** Listening through one output device (a particular Bluetooth device, wired headphones, the speaker). */
+data class DeviceStats(
+    val output: AudioOutput,
+    /** The device's own name; null for listening logged before device names were recorded. */
+    val device: String?,
+    val listenedMs: Long,
+    val audioMs: Long,
+    val sessions: Int,
+    val episodes: Int,
+    val days: Int,
+    val lastUsedAt: Long,
+) {
+    val averageSpeed: Float get() = if (listenedMs > 0) audioMs.toFloat() / listenedMs else 1f
+}
+
 data class Streaks(
     /** Days in a row up to today (or yesterday, if nothing yet today). */
     val current: Int,
@@ -149,6 +166,8 @@ data class StatsReport(
     /** Time spent by day of week, Monday first. */
     val byWeekday: List<Long>,
     val byOutput: Map<AudioOutput, Long>,
+    /** Time spent through each output device, most used first. */
+    val byDevice: List<DeviceStats>,
     /** Time spent at each speed (rounded to 0.05). */
     val bySpeed: Map<Float, Long>,
     val podcasts: List<PodcastStats>,
@@ -202,6 +221,7 @@ class ListeningStats(
             toMs = s.startPositionMs + audio,
             speed = speed,
             output = s.output,
+            device = s.device?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -321,6 +341,19 @@ class ListeningStats(
             bySpeed[s] = (bySpeed[s] ?: 0) + l.listenedMs
         }
 
+        val byDevice = ls.groupBy { it.output to it.device }.map { (key, l) ->
+            DeviceStats(
+                output = key.first,
+                device = key.second,
+                listenedMs = l.sumOf { it.listenedMs },
+                audioMs = l.sumOf { it.audioMs },
+                sessions = l.size,
+                episodes = l.map { it.episodeId }.distinct().size,
+                days = l.map { it.start.epochDay }.distinct().size,
+                lastUsedAt = l.maxOf { it.startedAt + it.listenedMs },
+            )
+        }.sortedByDescending { it.listenedMs }
+
         val episodesInRange = byEpisode.map { (id, l) ->
             EpisodeInRange(histories.getValue(id), l.sumOf { it.listenedMs }, l.sumOf { it.audioMs })
         }.sortedByDescending { it.listenedMs }
@@ -355,6 +388,7 @@ class ListeningStats(
             byHour = byHour,
             byWeekday = byWeekday,
             byOutput = byOutput,
+            byDevice = byDevice,
             bySpeed = bySpeed.toSortedMap(),
             podcasts = podcasts,
             episodes = episodesInRange,

@@ -205,6 +205,23 @@ private fun LazyListScope.reportItems(report: StatsReport, stats: ListeningStats
             BarRow("At ${StatsText.speed(s)}", "${ms * 100 / total}%", StatsText.duration(ms), ms.toFloat() / total)
         }
     }
+    if (report.byDevice.isNotEmpty()) item {
+        SectionTitle("By device")
+        val total = report.totals.listenedMs.coerceAtLeast(1)
+        report.byDevice.take(12).forEach { d ->
+            BarRow(
+                label = StatsText.device(d),
+                value = "${d.listenedMs * 100 / total}%",
+                detail = listOf(
+                    StatsText.duration(d.listenedMs),
+                    "${d.episodes} episode" + if (d.episodes == 1) "" else "s",
+                    "${d.days} day" + if (d.days == 1) "" else "s",
+                    "avg ${StatsText.speed(d.averageSpeed)}",
+                ).joinToString(" · "),
+                fraction = d.listenedMs.toFloat() / total,
+            )
+        }
+    }
     episodeList("Stood out", report.standouts, onOpenEpisode) { h ->
         buildList {
             if (h.info?.favourite == true) add("★ favourite")

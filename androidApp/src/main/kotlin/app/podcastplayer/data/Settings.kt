@@ -47,6 +47,8 @@ data class AppSettings(
     val swipeLeft: SwipeAction = SwipeAction.PLAY_LAST,
     /** Playlist that the "Add to playlist" swipe uses; 0 = ask each time. */
     val swipePlaylistId: Long = 0,
+    /** Set the media volume back to what it last was on each output device (car, earbuds, speaker). */
+    val rememberDeviceVolume: Boolean = true,
 )
 
 /** A swipe on an episode row. The Up Next actions remove an episode that's already queued. */
@@ -127,6 +129,7 @@ class SettingsStore(private val context: Context) {
         val swipePlaylist = longPreferencesKey("swipe_playlist_id")
         val swipeRight = stringPreferencesKey("swipe_right")
         val swipeLeft = stringPreferencesKey("swipe_left")
+        val deviceVolume = booleanPreferencesKey("remember_device_volume")
     }
 
     val flow: Flow<AppSettings> = context.dataStore.data.map { it.toSettings() }
@@ -180,6 +183,7 @@ class SettingsStore(private val context: Context) {
             swipeRight = this[K.swipeRight]?.let { runCatching { SwipeAction.valueOf(it) }.getOrNull() } ?: SwipeAction.PLAY_NEXT,
             swipeLeft = this[K.swipeLeft]?.let { runCatching { SwipeAction.valueOf(it) }.getOrNull() } ?: SwipeAction.PLAY_LAST,
             swipePlaylistId = this[K.swipePlaylist] ?: 0L,
+            rememberDeviceVolume = this[K.deviceVolume] ?: true,
         )
     }
 
@@ -224,6 +228,7 @@ class SettingsStore(private val context: Context) {
             p[K.swipePlaylist] = s.swipePlaylistId
             p[K.swipeRight] = s.swipeRight.name
             p[K.swipeLeft] = s.swipeLeft.name
+            p[K.deviceVolume] = s.rememberDeviceVolume
         }
     }
 }

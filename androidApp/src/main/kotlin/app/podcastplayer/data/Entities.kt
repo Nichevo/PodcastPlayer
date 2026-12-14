@@ -144,6 +144,8 @@ data class PlaybackEventEntity(
     val toPositionMs: Long? = null,
     val speed: Float,
     val output: String,
+    /** The output device's name (e.g. a Bluetooth device), when known. */
+    val device: String? = null,
 )
 
 /** Episode row joined with its podcast, for lists that mix podcasts. */

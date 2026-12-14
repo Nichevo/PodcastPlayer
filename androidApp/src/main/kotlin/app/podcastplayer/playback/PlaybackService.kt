@@ -2,8 +2,6 @@ package app.podcastplayer.playback
 
 import android.app.PendingIntent
 import android.content.Intent
-import android.media.AudioDeviceInfo
-import android.media.AudioManager
 import android.os.Bundle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -23,7 +21,6 @@ import androidx.media3.session.CommandButton
 import app.podcastplayer.core.ads.AdDetector
 import app.podcastplayer.core.ads.AdSegment
 import app.podcastplayer.core.ads.AdSkipState
-import app.podcastplayer.core.playback.AudioOutput
 import app.podcastplayer.core.playback.PlaybackEventType
 import app.podcastplayer.core.rules.Trim
 import app.podcastplayer.data.AppSettings
@@ -80,6 +77,8 @@ class PlaybackService : MediaLibraryService() {
     /** Set while the service seeks on its own (resume, intro skip) so it isn't logged as a user seek. */
     private var silentSeek = false
     private var lastFinishedId: Long? = null
+    private lateinit var routes: AudioRoutes
+    private lateinit var volumeKeeper: VolumeKeeper
 
     // Ads in the current episode (detected from its transcript or chapters).
     private val currentIdFlow = MutableStateFlow<Long?>(null)
@@ -94,6 +93,17 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         settings = runBlocking { repo.settings.current() }
+
+        routes = AudioRoutes(this)
+        volumeKeeper = VolumeKeeper(
+            context = this,
+            scope = scope,
+            store = repo.deviceVolumes,
+            routes = routes,
+            enabled = { settings.rememberDeviceVolume },
+            carConnected = { carConnected },
+            onOutputChanged = { _, _ -> if (exo.isPlaying) log(PlaybackEventType.OUTPUT_CHANGED) },
+        )
 
         exo = ExoPlayer.Builder(this)
             .setAudioAttributes(
@@ -125,6 +135,8 @@ class PlaybackService : MediaLibraryService() {
         scope.launch { tickLoop() }
         scope.launch { observeAds() }
         scope.launch { observeSpeed() }
+
+        volumeKeeper.start()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
@@ -136,6 +148,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        volumeKeeper.stop()
         saveCurrentPosition()
         session?.release()
         exo.release()
@@ -199,20 +212,8 @@ class PlaybackService : MediaLibraryService() {
     private fun log(type: PlaybackEventType, episodeId: Long? = currentEpisodeId, pos: Long = exo.currentPosition, to: Long? = null) {
         val id = episodeId ?: return
         val speed = exo.playbackParameters.speed
-        val output = currentOutput()
-        scope.launch(Dispatchers.IO) { repo.log(id, type, pos, to, speed, output) }
-    }
-
-    private fun currentOutput(): AudioOutput {
-        if (carConnected) return AudioOutput.CAR
-        val am = getSystemService(AudioManager::class.java)
-        val types = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }.toSet()
-        return when {
-            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP in types || AudioDeviceInfo.TYPE_BLE_HEADSET in types -> AudioOutput.BLUETOOTH
-            AudioDeviceInfo.TYPE_WIRED_HEADPHONES in types || AudioDeviceInfo.TYPE_WIRED_HEADSET in types ||
-                AudioDeviceInfo.TYPE_USB_HEADSET in types -> AudioOutput.WIRED
-            else -> AudioOutput.PHONE_SPEAKER
-        }
+        val device = routes.current(carConnected)
+        scope.launch(Dispatchers.IO) { repo.log(id, type, pos, to, speed, device.kind, device.name) }
     }
 
     private fun finishEpisode(id: Long) {
@@ -417,6 +418,7 @@ class PlaybackService : MediaLibraryService() {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (playWhenReady) {
                 lastFinishedId = null
+                volumeKeeper.onPlay()
                 log(PlaybackEventType.PLAY)
             } else {
                 pausedAt = System.currentTimeMillis()

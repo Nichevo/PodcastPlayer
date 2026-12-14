@@ -15,6 +15,8 @@ enum class PlaybackEventType {
     EXPIRED, SKIP_INTRO, SKIP_OUTRO, ADDED_TO_PLAYLIST, REMOVED_FROM_PLAYLIST,
     // Phase 3: transcripts, clips and ads
     AD_AUTO_SKIPPED, AD_SKIP_UNDONE, CLIP_SAVED, TRANSCRIPT_SEEK,
+    // Audio moved to another output (e.g. earbuds connected) while playing.
+    OUTPUT_CHANGED,
 }
 
 /** Where the audio was going, useful for "how I listened" statistics. */
@@ -32,6 +34,8 @@ data class PlaybackEvent(
     val toPositionMs: Long? = null,
     val speed: Float = 1f,
     val output: AudioOutput = AudioOutput.UNKNOWN,
+    /** The output device's own name (e.g. a Bluetooth device's name), when known. */
+    val device: String? = null,
 )
 
 /** A continuous stretch of listening, derived from PLAY and PAUSE-like events. */
@@ -44,6 +48,7 @@ data class ListeningSession(
     val endPositionMs: Long,
     val speed: Float,
     val output: AudioOutput,
+    val device: String? = null,
 ) {
     val wallClockMs: Long get() = endedAtMillis - startedAtMillis
 }

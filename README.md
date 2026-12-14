@@ -22,6 +22,9 @@ platforms can reuse the core later.
 - **Playback** (Media3): 0.5x–3x in 0.05 steps, per-podcast speed, skip silence, configurable
   skip intervals, manual skip-ad button, sleep timer (minutes or end of episode), rewind a
   little after a long pause, pause when headphones disconnect.
+- **Volume per device**: the media volume is remembered separately for each Bluetooth device
+  (car, earbuds…), wired headphones and the phone speaker, and put back when audio switches to
+  that device or playback starts on it. Settings › Volume per device lists them; forget any.
 - **Controls everywhere**: media notification, lock screen, Bluetooth / headset (next and
   previous skip within the episode), Android Auto browse (Up Next, new, downloaded), watch
   media controls.
@@ -91,7 +94,8 @@ platforms can reuse the core later.
 - **Listening stats** (Podcasts › chart icon, or Settings › Your data): last 7 days, 30 days, this year
   or all time. Time listened and audio covered, time saved by speed, average speed, a bar per day
   (or week), streaks, top podcasts, when you listen (hour and weekday), how you listen (speaker,
-  Bluetooth, car… and at what speed), and what you chose: finished, dropped part-way (with how far
+  Bluetooth, car… and at what speed), listening by device (each car, pair of earbuds or speaker
+  by its name, with time, episodes, days and average speed), and what you chose: finished, dropped part-way (with how far
   you got), and passed over without starting. "Stood out" ranks episodes by favourites, clips,
   rewinds and transcript use. Time is counted from the audio actually covered, so a killed app or a
   forgotten pause doesn't inflate it.

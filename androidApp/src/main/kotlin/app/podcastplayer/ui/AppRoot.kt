@@ -100,6 +100,7 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
     val results by vm.results.collectAsStateWithLifecycle()
     val downloadedBytes by vm.downloadedBytes.collectAsStateWithLifecycle()
     val eventCount by vm.eventCount.collectAsStateWithLifecycle()
+    val deviceVolumes by vm.repo.deviceVolumes.flow.collectAsStateWithLifecycle()
     val playlists by vm.playlists.collectAsStateWithLifecycle()
     val playlistCounts by vm.playlistCounts.collectAsStateWithLifecycle()
     val rules by vm.rules.collectAsStateWithLifecycle()
@@ -419,6 +420,9 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                         onExportNow = vm::exportNow,
                         onPauseAutoDownloads = { vm.setAutoDownloadsPaused(it) },
                         onEditSwipes = { editSwipes = true },
+                        rememberedVolumes = deviceVolumes.entries,
+                        onForgetVolume = { vm.repo.deviceVolumes.forget(it) },
+                        onForgetAllVolumes = { vm.repo.deviceVolumes.forgetAll() },
                     )
                 }
                 composable("player") {

@@ -45,7 +45,10 @@ import app.podcastplayer.core.download.DownloadSettings
 import app.podcastplayer.core.download.NetworkPolicy
 import app.podcastplayer.download.DownloadPause
 import kotlinx.coroutines.delay
+import app.podcastplayer.core.playback.RememberedVolume
 import app.podcastplayer.core.playback.Speed
+import app.podcastplayer.core.stats.StatsText
+import kotlin.math.roundToInt
 import app.podcastplayer.core.transcript.WhisperModel
 import app.podcastplayer.core.transcript.WhisperModels
 import app.podcastplayer.data.AppSettings
@@ -83,6 +86,9 @@ fun SettingsScreen(
     /** Pause automatic downloads until a time (epoch millis), or resume them with 0. */
     onPauseAutoDownloads: (Long) -> Unit = {},
     onEditSwipes: () -> Unit = {},
+    rememberedVolumes: List<RememberedVolume> = emptyList(),
+    onForgetVolume: (String) -> Unit = {},
+    onForgetAllVolumes: () -> Unit = {},
 ) {
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-opml")) { uri -> uri?.let(onExportOpml) }
     val d = settings.download
@@ -179,6 +185,15 @@ fun SettingsScreen(
                 "Headset and car next / previous buttons skip forward and back within the episode.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Section("Volume per device")
+            DeviceVolumesSection(
+                enabled = settings.rememberDeviceVolume,
+                volumes = rememberedVolumes,
+                onToggle = { v -> onUpdate { it.copy(rememberDeviceVolume = v) } },
+                onForget = onForgetVolume,
+                onForgetAll = onForgetAllVolumes,
             )
 
             Section("Transcripts and ads")
@@ -357,6 +372,47 @@ private fun PauseAutoDownloads(pausedUntil: Long, onPause: (Long) -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+@Composable
+private fun DeviceVolumesSection(
+    enabled: Boolean,
+    volumes: List<RememberedVolume>,
+    onToggle: (Boolean) -> Unit,
+    onForget: (String) -> Unit,
+    onForgetAll: () -> Unit,
+) {
+    SwitchRow("Remember volume for each device", enabled, onToggle)
+    Text(
+        "Your car, each pair of earbuds or headphones, wired headphones and the phone speaker each keep their own media volume. " +
+            "It is put back when audio switches to that device or playback starts on it.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (volumes.isEmpty()) {
+        Text(
+            if (enabled) "No devices yet. Play something and set the volume; it's remembered for that device." else "Turned off.",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(vertical = 6.dp),
+        )
+        return
+    }
+    volumes.forEach { v ->
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(v.name, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "${StatsText.output(v.kind)} · volume ${(v.fraction * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TextButton(onClick = { onForget(v.key) }) { Text("Forget") }
+        }
+    }
+    if (volumes.size > 1) {
+        OutlinedButton(onClick = onForgetAll) { Text("Forget all devices") }
     }
 }
 

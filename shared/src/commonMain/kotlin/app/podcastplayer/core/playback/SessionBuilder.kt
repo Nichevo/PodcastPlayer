@@ -26,6 +26,17 @@ object SessionBuilder {
                     out += close(start, e, e.positionMs)
                     open = null
                 }
+                start != null && e.type == PlaybackEventType.OUTPUT_CHANGED -> {
+                    // Same listening, now through another device: split so each part has one output.
+                    out += close(start, e, e.positionMs)
+                    open = start.copy(
+                        type = PlaybackEventType.PLAY,
+                        atMillis = e.atMillis,
+                        positionMs = e.positionMs,
+                        output = e.output,
+                        device = e.device,
+                    )
+                }
                 start != null && (e.type == PlaybackEventType.SPEED_CHANGE || e.type == PlaybackEventType.SEEK ||
                     e.type == PlaybackEventType.SKIP_FORWARD || e.type == PlaybackEventType.SKIP_BACK ||
                     e.type == PlaybackEventType.SKIP_AD) -> {
@@ -61,5 +72,6 @@ object SessionBuilder {
         endPositionMs = endPos,
         speed = start.speed,
         output = start.output,
+        device = start.device,
     )
 }
