@@ -4,6 +4,7 @@ import app.podcastplayer.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
@@ -21,6 +22,16 @@ object Http {
         .addInterceptor { chain ->
             chain.proceed(chain.request().newBuilder().header("User-Agent", userAgent).build())
         }
+        .build()
+
+    /**
+     * For episode and model downloads. HTTP/1.1 gives each download its own connection, so a
+     * download the app reads slowly is held back by the network. Over HTTP/2, many downloads share
+     * one connection and OkHttp buffers up to 16 MB per download in memory, which ran the app out
+     * of memory with many episodes downloading at once.
+     */
+    val downloadClient: OkHttpClient = client.newBuilder()
+        .protocols(listOf(Protocol.HTTP_1_1))
         .build()
 
     suspend fun getText(url: String, headers: Map<String, String> = emptyMap()): String = withContext(Dispatchers.IO) {
