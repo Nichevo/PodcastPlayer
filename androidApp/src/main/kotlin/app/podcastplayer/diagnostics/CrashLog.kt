@@ -53,6 +53,44 @@ object CrashLog {
         if (::appContext.isInitialized) runCatching { write("caught", "Error caught in $where (the app kept running)", error) }
     }
 
+    // ---------- What the app is doing, for Android's exit record ----------
+
+    private val running = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /**
+     * Counts a kind of work (e.g. "download") as running until [block] ends. The counts are handed
+     * to Android, which returns them with the record of how the process ended, so a report shows
+     * what was going on when the app was killed.
+     */
+    inline fun <T> during(what: String, block: () -> T): T {
+        started(what)
+        try {
+            return block()
+        } finally {
+            stopped(what)
+        }
+    }
+
+    fun started(what: String) { running.merge(what, 1, Int::plus); publishState() }
+    fun stopped(what: String) { running.computeIfPresent(what) { _, n -> (n - 1).takeIf { it > 0 } }; publishState() }
+
+    /** Sets a yes/no state, e.g. "playing". */
+    fun set(what: String, on: Boolean) {
+        if (on) running[what] = 1 else running.remove(what)
+        publishState()
+    }
+
+    private fun publishState() {
+        if (!::appContext.isInitialized) return
+        val rt = Runtime.getRuntime()
+        val heapMb = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024)
+        val text = (running.entries.sortedBy { it.key }.joinToString(" ") { "${it.key}=${it.value}" } + " heap=${heapMb}MB").trim()
+        runCatching {
+            appContext.getSystemService(ActivityManager::class.java)
+                ?.setProcessStateSummary(text.encodeToByteArray().copyOf(minOf(128, text.length)))
+        }
+    }
+
     private fun dir(context: Context) = File(context.filesDir, DIR).apply { mkdirs() }
 
     private fun write(kind: String, title: String, error: Throwable) {
@@ -157,6 +195,7 @@ object CrashLog {
                 appendLine()
                 append("  memory: ${e.pss / 1024} MB PSS, ${e.rss / 1024} MB RSS")
                 appendLine()
+                e.processStateSummary?.takeIf { it.isNotEmpty() }?.let { appendLine("  running: ${it.decodeToString()}") }
                 if (e.reason == ApplicationExitInfo.REASON_ANR || e.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
                     val trace = runCatching {
                         e.traceInputStream?.bufferedReader()?.use { r -> r.lineSequence().take(80).joinToString("\n") }

@@ -10,10 +10,25 @@ package app.podcastplayer.core.xml
  */
 object XmlParser {
 
-    fun parse(input: String): XmlElement {
+    /**
+     * [consume] sees each element as it closes, with its parent's name and the root element's
+     * attributes. Returning true hands the element over: it is left out of the tree, so a caller
+     * can handle a long run of elements (a feed's items) one at a time instead of holding them all.
+     */
+    fun parse(
+        input: String,
+        consume: ((element: XmlElement, parentName: String, rootAttributes: Map<String, String>) -> Boolean)? = null,
+    ): XmlElement {
         val p = Cursor(input)
         val root = Builder("#document", emptyMap())
         val stack = ArrayList<Builder>().apply { add(root) }
+        fun attach(done: XmlElement) {
+            val parent = stack.last()
+            if (consume != null && parent !== root &&
+                consume(done, parent.name, stack.getOrNull(1)?.attrs ?: emptyMap())
+            ) return
+            parent.children.add(done)
+        }
 
         while (!p.atEnd()) {
             if (p.peek() != '<') {
@@ -38,7 +53,7 @@ object XmlParser {
                     if (idx > 0) {
                         while (stack.size > idx) {
                             val done = stack.removeAt(stack.size - 1)
-                            stack.last().children.add(done.build())
+                            attach(done.build())
                         }
                     }
                 }
@@ -78,13 +93,13 @@ object XmlParser {
                         }
                     }
                     val b = Builder(name, attrs)
-                    if (selfClosing) stack.last().children.add(b.build()) else stack.add(b)
+                    if (selfClosing) attach(b.build()) else stack.add(b)
                 }
             }
         }
         while (stack.size > 1) {
             val done = stack.removeAt(stack.size - 1)
-            stack.last().children.add(done.build())
+            attach(done.build())
         }
         return root.build().children.firstOrNull()
             ?: throw XmlParseException("No root element")

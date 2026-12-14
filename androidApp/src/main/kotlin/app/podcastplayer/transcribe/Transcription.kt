@@ -1,5 +1,6 @@
 package app.podcastplayer.transcribe
 
+import app.podcastplayer.diagnostics.CrashLog
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -100,7 +101,9 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
     @Volatile private var progressText = ""
     @Volatile private var progress = 0f
 
-    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+    override suspend fun doWork(): Result = CrashLog.during("transcribe") { work() }
+
+    private suspend fun work(): Result = withContext(Dispatchers.IO) {
         coroutineContext[Job]?.invokeOnCompletion { if (it != null) WhisperNative.abort() }
         val repo = app.repository
         val settings = repo.settings.current()

@@ -501,7 +501,10 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
-        override fun onIsPlayingChanged(isPlaying: Boolean) = updateWidgets()
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            CrashLog.set("playing", isPlaying)
+            updateWidgets()
+        }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (playWhenReady) {

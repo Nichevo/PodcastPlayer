@@ -17,13 +17,20 @@ object RssParser {
     private const val ITUNES_NS = "http://www.itunes.com/dtds/podcast-1.0.dtd"
 
     fun parse(feedUrl: String, xml: String): ParsedPodcast {
-        val rss = XmlParser.parse(xml)
+        // Items are parsed as each one closes and then dropped, so a feed with thousands of
+        // episodes never sits in memory as one big tree.
+        val episodes = ArrayList<ParsedEpisode>()
+        var itemNs: Prefixes? = null
+        val rss = XmlParser.parse(xml) { element, parentName, rootAttributes ->
+            if (element.name != "item" || parentName.substringAfter(':') != "channel") return@parse false
+            val prefixes = itemNs ?: prefixesOf(rootAttributes).also { itemNs = it }
+            parseItem(element, prefixes)?.let(episodes::add)
+            true
+        }
         val channel = rss.childLocal("channel") ?: if (rss.localName == "channel") rss else
             throw FeedException("Not an RSS feed: root element <${rss.name}>")
 
-        val podcastPrefix = prefixFor(rss, PODCAST_NS) ?: "podcast"
-        val itunesPrefix = prefixFor(rss, ITUNES_NS) ?: "itunes"
-        val ns = Prefixes(podcastPrefix, itunesPrefix)
+        val ns = prefixesOf(rss.attributes)
 
         val image = channel.child("${ns.itunes}:image")?.attr("href")?.trim()
             ?: channel.child("image")?.childText("url")
@@ -31,8 +38,6 @@ object RssParser {
         val categories = channel.childrenNamed("${ns.itunes}:category").flatMap { cat ->
             listOfNotNull(cat.attr("text")) + cat.childrenNamed("${ns.itunes}:category").mapNotNull { it.attr("text") }
         }.distinct()
-
-        val episodes = channel.childrenNamed("item").mapNotNull { parseItem(it, ns) }
 
         return ParsedPodcast(
             feedUrl = feedUrl,
@@ -52,8 +57,13 @@ object RssParser {
 
     private data class Prefixes(val podcast: String, val itunes: String)
 
-    private fun prefixFor(root: XmlElement, namespace: String): String? =
-        root.attributes.entries.firstOrNull { (k, v) ->
+    private fun prefixesOf(rootAttributes: Map<String, String>) = Prefixes(
+        podcast = prefixFor(rootAttributes, PODCAST_NS) ?: "podcast",
+        itunes = prefixFor(rootAttributes, ITUNES_NS) ?: "itunes",
+    )
+
+    private fun prefixFor(rootAttributes: Map<String, String>, namespace: String): String? =
+        rootAttributes.entries.firstOrNull { (k, v) ->
             k.startsWith("xmlns:") && v.trimEnd('/') == namespace.trimEnd('/')
         }?.key?.removePrefix("xmlns:")
 
