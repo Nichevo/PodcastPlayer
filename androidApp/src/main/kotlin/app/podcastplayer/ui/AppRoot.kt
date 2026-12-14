@@ -116,9 +116,9 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
     val inPlaylists by vm.playlistEpisodeIds.collectAsStateWithLifecycle()
     var editSwipes by remember { mutableStateOf(false) }
     val swipePlaylist = playlists.firstOrNull { it.id == settings.swipePlaylistId && !it.smart }
-    val swipe = SwipeSetup(settings.swipeRight, settings.swipeLeft, upIds, inPlaylists, swipePlaylist?.name) { id, action ->
+    val swipe = SwipeSetup(settings.swipeRight, settings.swipeLeft, upIds, inPlaylists, swipePlaylist?.name) { id, action, remove ->
         when {
-            action.upNext && id in upIds -> vm.removeFromUpNextWithNote(id)
+            remove -> vm.removeFromUpNextWithNote(id)
             action == SwipeAction.PLAY_NEXT -> vm.playNext(listOf(id))
             action == SwipeAction.PLAY_LAST -> vm.playLast(listOf(id))
             action == SwipeAction.PLAYLIST ->

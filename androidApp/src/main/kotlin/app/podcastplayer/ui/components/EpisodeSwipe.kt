@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.podcastplayer.data.PlaylistEntity
 import app.podcastplayer.data.SwipeAction
+import app.podcastplayer.core.library.SwipeTracker
 
 /**
  * What swiping an episode row does, shared by the New tab, podcast pages and smart playlists.
@@ -58,7 +59,8 @@ data class SwipeSetup(
     val inPlaylistIds: Set<Long>,
     /** The default playlist for [SwipeAction.PLAYLIST], or null to ask each time. */
     val playlistName: String?,
-    val onSwipe: (episodeId: Long, action: SwipeAction) -> Unit,
+    /** [removeFromUpNext] is decided when the swipe began: true only if the episode was already in Up Next. */
+    val onSwipe: (episodeId: Long, action: SwipeAction, removeFromUpNext: Boolean) -> Unit,
 ) {
     fun removes(id: Long, action: SwipeAction) = action.upNext && id in upNextIds
 
@@ -113,15 +115,20 @@ fun EpisodeSwipe(
     // the background doesn't flip to "Remove from Up Next" once the add has gone through.
     val moving = state.dismissDirection != SwipeToDismissBoxValue.Settled
     val queuedAtStart = remember(moving) { episodeId in setup.upNextIds }
+    // One swipe, one action: the tracker only answers once per drag it saw start.
+    val tracker = remember { SwipeTracker() }
+    LaunchedEffect(moving) {
+        if (moving && state.settledValue == SwipeToDismissBoxValue.Settled) tracker.onDragStart(episodeId in current.upNextIds)
+    }
     // Act only once the row has fully settled after the finger lifts. Reacting to currentValue
     // fired mid-drag, and the spring-back then lost to the still-running drag, leaving the row stuck.
     LaunchedEffect(state.settledValue) {
         val action = when (state.settledValue) {
             SwipeToDismissBoxValue.StartToEnd -> current.right
             SwipeToDismissBoxValue.EndToStart -> current.left
-            SwipeToDismissBoxValue.Settled -> return@LaunchedEffect
+            SwipeToDismissBoxValue.Settled -> { tracker.onSettledClosed(); return@LaunchedEffect }
         }
-        current.onSwipe(episodeId, action)
+        tracker.onSettledOpen()?.let { current.onSwipe(episodeId, action, action.upNext && it.removeFromUpNext) }
         state.reset()
     }
     SwipeToDismissBox(
