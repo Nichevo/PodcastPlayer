@@ -54,7 +54,8 @@ object RecentFeed {
 
     fun <T> arrange(items: List<T>, options: RecentOptions, nowMs: Long, facts: (T) -> RecentFacts): List<T> {
         val since = options.window.since(nowMs)
-        val kept = items.filter {
+        // Each episode once: the list is keyed by episode, and a repeated key closes the app.
+        val kept = items.distinctBy { facts(it).id }.filter {
             val f = facts(it)
             f.publishedAt >= since &&
                 (!options.unplayedOnly || (!f.played && f.positionMs == 0L)) &&

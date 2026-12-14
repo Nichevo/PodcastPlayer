@@ -91,6 +91,7 @@ fun SettingsScreen(
     rememberedVolumes: List<RememberedVolume> = emptyList(),
     onForgetVolume: (String) -> Unit = {},
     onForgetAllVolumes: () -> Unit = {},
+    onShowCrashReport: () -> Unit = {},
 ) {
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-opml")) { uri -> uri?.let(onExportOpml) }
     val d = settings.download
@@ -326,6 +327,14 @@ fun SettingsScreen(
                 onConnectDropbox = onConnectDropbox,
                 onFinishDropbox = onFinishDropbox,
                 onExportNow = onExportNow,
+            )
+            Section("Problems")
+            OutlinedButton(onClick = onShowCrashReport) { Text("Crash report") }
+            Text(
+                "If the app closes by itself, the reason is saved here so it can be shared and fixed.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp),
             )
             Spacer(Modifier.height(16.dp))
             Text("PodcastPlayer ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

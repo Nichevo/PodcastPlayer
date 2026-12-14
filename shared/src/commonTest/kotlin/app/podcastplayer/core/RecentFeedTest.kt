@@ -62,4 +62,10 @@ class RecentFeedTest {
         assertEquals(listOf("Today", "Yesterday", "Friday"), sections.map { it.heading })
         assertEquals(listOf(2, 1, 1), sections.map { it.items.size })
     }
+
+    @Test fun eachEpisodeOnlyOnce() {
+        // The list is keyed by episode id; a repeat would crash it.
+        val items = listOf(ep(1, 1), ep(2, 2), ep(1, 1), ep(2, 2))
+        assertEquals(listOf(1L, 2L), ids(RecentFeed.arrange(items, RecentOptions(), now) { it }))
+    }
 }

@@ -44,6 +44,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import app.podcastplayer.ui.components.CrashPrompt
+import app.podcastplayer.ui.components.CrashReportDialog
 import app.podcastplayer.ui.components.LocalTranscriptStatus
 import app.podcastplayer.ui.components.MiniPlayer
 import app.podcastplayer.core.playback.PlaybackEventType
@@ -132,6 +134,7 @@ fun AppRoot(
     val upIds by vm.upNextIds.collectAsStateWithLifecycle()
     val inPlaylists by vm.playlistEpisodeIds.collectAsStateWithLifecycle()
     var editSwipes by remember { mutableStateOf(false) }
+    var crashReport by remember { mutableStateOf(false) }
     val swipePlaylist = playlists.firstOrNull { it.id == settings.swipePlaylistId && !it.smart }
     val swipe = SwipeSetup(settings.swipeRight, settings.swipeLeft, upIds, inPlaylists, swipePlaylist?.name) { id, action, remove ->
         when {
@@ -450,6 +453,7 @@ fun AppRoot(
                         rememberedVolumes = deviceVolumes.entries,
                         onForgetVolume = { vm.repo.deviceVolumes.forget(it) },
                         onForgetAllVolumes = { vm.repo.deviceVolumes.forgetAll() },
+                        onShowCrashReport = { crashReport = true },
                     )
                 }
                 composable("player") {
@@ -604,6 +608,8 @@ fun AppRoot(
             }
             if (busy != null) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
+        CrashPrompt(onOpen = { crashReport = true })
+        if (crashReport) CrashReportDialog(onDismiss = { crashReport = false })
         if (editSwipes) {
             SwipeSettingsDialog(
                 right = settings.swipeRight,

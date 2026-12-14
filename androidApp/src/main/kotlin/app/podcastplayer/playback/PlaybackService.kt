@@ -1,5 +1,6 @@
 package app.podcastplayer.playback
 
+import app.podcastplayer.diagnostics.CrashLog
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
@@ -38,6 +39,7 @@ import java.io.File
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -68,7 +70,7 @@ import kotlinx.coroutines.runBlocking
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaLibraryService() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + CrashLog.handler("playback service"))
     private val repo get() = (application as PodcastApp).repository
 
     private lateinit var exo: ExoPlayer
@@ -164,7 +166,14 @@ class PlaybackService : MediaLibraryService() {
         }
         scope.launch {
             repo.db.queue().observeIds().distinctUntilChanged().collect {
-                reconcile(it)
+                // One failed pass mustn't stop the player following Up Next for the rest of the session.
+                try {
+                    reconcile(it)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    CrashLog.caught("Up Next sync", e)
+                }
                 updateWidgets()
             }
         }

@@ -23,7 +23,10 @@ import app.podcastplayer.core.library.RecentOptions
 import app.podcastplayer.core.library.RecentWindow
 import app.podcastplayer.data.SwipeAction
 import app.podcastplayer.data.PlaylistEntity
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.plus
+import app.podcastplayer.diagnostics.CrashLog
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -87,6 +90,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val rules = repo.db.rules().observeAll().map { list -> list.map(repo::ruleOf) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    /**
+     * For actions started from the UI: an error shows a message and is kept in the crash report,
+     * instead of closing the app.
+     */
+    private val scope = viewModelScope + CoroutineExceptionHandler { _, e ->
+        CrashLog.caught("UI action", e)
+        say("Something went wrong: ${e.message ?: e.javaClass.simpleName}")
+    }
+
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
     fun clearMessage() { _message.value = null }
@@ -107,7 +119,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setSwipes(right: SwipeAction, left: SwipeAction, playlistId: Long) =
         updateSettings { it.copy(swipeRight = right, swipeLeft = left, swipePlaylistId = playlistId) }
 
-    fun removeFromUpNextWithNote(id: Long) = viewModelScope.launch {
+    fun removeFromUpNextWithNote(id: Long) = scope.launch {
         repo.removeFromUpNext(listOf(id))
         say("Removed from Up Next")
     }
@@ -115,13 +127,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ----- Playback -----
     fun play(episodeId: Long) = player.play(episodeId)
 
-    fun playNext(ids: List<Long>) = viewModelScope.launch {
+    fun playNext(ids: List<Long>) = scope.launch {
         repo.addToUpNext(ids, playNext = true, currentId = player.state.value.episodeId)
         say(if (ids.size == 1) "Playing next" else "${ids.size} episodes playing next")
         autoDownload(ids)
     }
 
-    fun playLast(ids: List<Long>) = viewModelScope.launch {
+    fun playLast(ids: List<Long>) = scope.launch {
         repo.addToUpNext(ids, playNext = false)
         say(if (ids.size == 1) "Added to Up Next" else "${ids.size} episodes added to Up Next")
         autoDownload(ids)
@@ -138,14 +150,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun removeFromUpNext(id: Long) = viewModelScope.launch { repo.removeFromUpNext(listOf(id)) }
-    fun reorderUpNext(ids: List<Long>) = viewModelScope.launch { repo.setUpNextOrder(ids) }
+    fun removeFromUpNext(id: Long) = scope.launch { repo.removeFromUpNext(listOf(id)) }
+    fun reorderUpNext(ids: List<Long>) = scope.launch { repo.setUpNextOrder(ids) }
 
-    fun setPlayed(ids: List<Long>, played: Boolean) = viewModelScope.launch { repo.setPlayed(ids, played) }
-    fun setFavourite(id: Long, fav: Boolean) = viewModelScope.launch { repo.setFavourite(id, fav) }
+    fun setPlayed(ids: List<Long>, played: Boolean) = scope.launch { repo.setPlayed(ids, played) }
+    fun setFavourite(id: Long, fav: Boolean) = scope.launch { repo.setFavourite(id, fav) }
 
     // ----- Downloads -----
-    fun download(ids: List<Long>, getNow: Boolean) = viewModelScope.launch {
+    fun download(ids: List<Long>, getNow: Boolean) = scope.launch {
         val s = repo.settings.current()
         var queued = 0
         for (e in repo.db.episodes().getAll(ids)) {
@@ -169,18 +181,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (untilMillis == 0L) DownloadPause.resume(podcastApp) else DownloadPause.pause(podcastApp, untilMillis)
     }
 
-    fun deleteDownload(e: EpisodeEntity) = viewModelScope.launch(Dispatchers.IO) {
+    fun deleteDownload(e: EpisodeEntity) = scope.launch(Dispatchers.IO) {
         Downloads.cancel(getApplication(), e.id)
         e.downloadPath?.let { File(it).delete() }
         repo.db.episodes().setDownload(e.id, DownloadState.NONE, 0f, null, 0, null)
     }
 
-    fun cleanUpStorage() = viewModelScope.launch(Dispatchers.IO) {
+    fun cleanUpStorage() = scope.launch(Dispatchers.IO) {
         SyncWorker.applyStoragePlan(podcastApp)
         say("Storage rules applied")
     }
 
-    fun refreshAll() = viewModelScope.launch {
+    fun refreshAll() = scope.launch {
         _busy.value = "Refreshing feeds"
         val n = runCatching { repo.refreshAll() }.getOrDefault(0)
         _busy.value = null
@@ -192,7 +204,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _results = MutableStateFlow<List<SearchResult>>(emptyList())
     val results: StateFlow<List<SearchResult>> = _results.asStateFlow()
 
-    fun submitAddInput(text: String, onSubscribed: (Long) -> Unit) = viewModelScope.launch {
+    fun submitAddInput(text: String, onSubscribed: (Long) -> Unit) = scope.launch {
         if (text.isBlank()) return@launch
         _busy.value = "Searching"
         try {
@@ -213,7 +225,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun subscribe(feedUrl: String, onSubscribed: (Long) -> Unit) = viewModelScope.launch {
+    fun subscribe(feedUrl: String, onSubscribed: (Long) -> Unit) = scope.launch {
         _busy.value = "Adding podcast"
         try {
             val id = repo.subscribe(feedUrl)
@@ -226,10 +238,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun unsubscribe(id: Long) = viewModelScope.launch { repo.unsubscribe(id); say("Unsubscribed") }
-    fun updatePodcast(p: PodcastEntity) = viewModelScope.launch { repo.updatePodcast(p) }
+    fun unsubscribe(id: Long) = scope.launch { repo.unsubscribe(id); say("Unsubscribed") }
+    fun updatePodcast(p: PodcastEntity) = scope.launch { repo.updatePodcast(p) }
 
-    fun importOpml(uri: Uri) = viewModelScope.launch {
+    fun importOpml(uri: Uri) = scope.launch {
         val text = withContext(Dispatchers.IO) {
             getApplication<Application>().contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
         } ?: return@launch say("Couldn't read that file")
@@ -243,7 +255,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         Downloads.syncNow(getApplication(), refreshFeeds = false)
     }
 
-    fun exportOpml(uri: Uri) = viewModelScope.launch {
+    fun exportOpml(uri: Uri) = scope.launch {
         val text = repo.exportOpml()
         withContext(Dispatchers.IO) {
             getApplication<Application>().contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
@@ -268,48 +280,48 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun queryOf(p: PlaylistEntity) = repo.queryOf(p)
 
-    fun createPlaylist(name: String, query: SmartPlaylistQuery?, then: (Long) -> Unit = {}) = viewModelScope.launch {
+    fun createPlaylist(name: String, query: SmartPlaylistQuery?, then: (Long) -> Unit = {}) = scope.launch {
         val id = repo.createPlaylist(name, query)
         then(id)
     }
 
-    fun saveSmartPlaylist(p: PlaylistEntity, name: String, query: SmartPlaylistQuery) = viewModelScope.launch {
+    fun saveSmartPlaylist(p: PlaylistEntity, name: String, query: SmartPlaylistQuery) = scope.launch {
         repo.updatePlaylist(p.copy(name = name.trim().ifEmpty { p.name }, queryJson = repo.encodeQuery(query)))
     }
 
-    fun updatePlaylist(p: PlaylistEntity) = viewModelScope.launch { repo.updatePlaylist(p) }
+    fun updatePlaylist(p: PlaylistEntity) = scope.launch { repo.updatePlaylist(p) }
 
-    fun deletePlaylist(id: Long) = viewModelScope.launch { repo.deletePlaylist(id); say("Playlist deleted") }
+    fun deletePlaylist(id: Long) = scope.launch { repo.deletePlaylist(id); say("Playlist deleted") }
 
-    fun addToPlaylist(playlistId: Long, ids: List<Long>) = viewModelScope.launch {
+    fun addToPlaylist(playlistId: Long, ids: List<Long>) = scope.launch {
         repo.addToPlaylist(playlistId, ids, atTop = false)
         val name = repo.db.playlists().get(playlistId)?.name ?: "playlist"
         say(if (ids.size == 1) "Added to $name" else "${ids.size} episodes added to $name")
     }
 
-    fun newPlaylistWith(name: String, ids: List<Long>) = viewModelScope.launch {
+    fun newPlaylistWith(name: String, ids: List<Long>) = scope.launch {
         val id = repo.createPlaylist(name, null)
         repo.addToPlaylist(id, ids, atTop = false)
         say("Added to ${name.trim().ifEmpty { "Playlist" }}")
     }
 
-    fun removeFromPlaylist(playlistId: Long, id: Long) = viewModelScope.launch { repo.removeFromPlaylist(playlistId, listOf(id)) }
-    fun reorderPlaylist(playlistId: Long, ids: List<Long>) = viewModelScope.launch { repo.setPlaylistOrder(playlistId, ids) }
+    fun removeFromPlaylist(playlistId: Long, id: Long) = scope.launch { repo.removeFromPlaylist(playlistId, listOf(id)) }
+    fun reorderPlaylist(playlistId: Long, ids: List<Long>) = scope.launch { repo.setPlaylistOrder(playlistId, ids) }
 
     // ----- Rules -----
-    fun saveRule(rule: AutoAddRule) = viewModelScope.launch { repo.saveRule(rule); say("Rule saved") }
-    fun deleteRule(id: Long) = viewModelScope.launch { repo.deleteRule(id); say("Rule deleted") }
-    fun setRuleEnabled(id: Long, enabled: Boolean) = viewModelScope.launch { repo.setRuleEnabled(id, enabled) }
-    fun moveRule(id: Long, up: Boolean) = viewModelScope.launch { repo.moveRule(id, up) }
+    fun saveRule(rule: AutoAddRule) = scope.launch { repo.saveRule(rule); say("Rule saved") }
+    fun deleteRule(id: Long) = scope.launch { repo.deleteRule(id); say("Rule deleted") }
+    fun setRuleEnabled(id: Long, enabled: Boolean) = scope.launch { repo.setRuleEnabled(id, enabled) }
+    fun moveRule(id: Long, up: Boolean) = scope.launch { repo.moveRule(id, up) }
     suspend fun previewRule(rule: AutoAddRule): List<EpisodeWithPodcast> = withContext(Dispatchers.Default) { repo.previewRule(rule) }
 
     // ----- Details -----
     suspend fun chapters(e: EpisodeEntity): List<Chapter> = repo.chapters(e)
     fun persons(e: EpisodeEntity) = repo.persons(e)
 
-    fun updateSettings(transform: (AppSettings) -> AppSettings) = viewModelScope.launch { repo.settings.update(transform) }
+    fun updateSettings(transform: (AppSettings) -> AppSettings) = scope.launch { repo.settings.update(transform) }
 
-    fun savePodcastSpeed(episodeId: Long, speed: Float) = viewModelScope.launch {
+    fun savePodcastSpeed(episodeId: Long, speed: Float) = scope.launch {
         val e = repo.db.episodes().get(episodeId) ?: return@launch
         val p = repo.db.podcasts().get(e.podcastId) ?: return@launch
         repo.updatePodcast(p.copy(speed = speed))
@@ -329,7 +341,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun hasFeedTranscript(e: EpisodeEntity) = repo.transcripts.hasFeedTranscript(e)
 
     /** The publisher's transcript if the feed has one, otherwise transcribe on the phone. */
-    fun getTranscript(episodeId: Long) = viewModelScope.launch {
+    fun getTranscript(episodeId: Long) = scope.launch {
         val e = repo.db.episodes().get(episodeId) ?: return@launch
         if (repo.transcripts.hasFeedTranscript(e)) {
             _busy.value = "Fetching transcript"
@@ -340,7 +352,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         transcribeOnDevice(episodeId)
     }
 
-    fun transcribeOnDevice(episodeId: Long) = viewModelScope.launch {
+    fun transcribeOnDevice(episodeId: Long) = scope.launch {
         val e = repo.db.episodes().get(episodeId) ?: return@launch
         val model = WhisperModels.byId(settings.value.whisperModel)
         when {
@@ -357,16 +369,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun deleteTranscript(episodeId: Long) = viewModelScope.launch { repo.transcripts.delete(episodeId); say("Transcript deleted") }
+    fun deleteTranscript(episodeId: Long) = scope.launch { repo.transcripts.delete(episodeId); say("Transcript deleted") }
 
-    fun stopTranscription() = viewModelScope.launch {
+    fun stopTranscription() = scope.launch {
         Transcription.stop(getApplication())
         repo.db.transcripts().requeueStuck()
         say("Transcription stopped")
     }
 
     /** Plays [episodeId] from [positionMs] (a transcript line, search hit, clip, chapter or show-notes timestamp). */
-    fun playFrom(episodeId: Long, positionMs: Long, logAs: PlaybackEventType = PlaybackEventType.TRANSCRIPT_SEEK) = viewModelScope.launch {
+    fun playFrom(episodeId: Long, positionMs: Long, logAs: PlaybackEventType = PlaybackEventType.TRANSCRIPT_SEEK) = scope.launch {
         repo.log(episodeId, logAs, positionMs)
         if (player.seekIfCurrent(episodeId, positionMs)) return@launch
         val e = repo.db.episodes().get(episodeId) ?: return@launch
@@ -378,7 +390,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ----- Search -----
     private val _hits = MutableStateFlow<List<TranscriptHit>>(emptyList())
     val hits: StateFlow<List<TranscriptHit>> = _hits.asStateFlow()
-    fun search(query: String) = viewModelScope.launch { _hits.value = repo.transcripts.search(query) }
+    fun search(query: String) = scope.launch { _hits.value = repo.transcripts.search(query) }
 
     // ----- Guest search -----
     private val _guest = MutableStateFlow<GuestFinder.Results?>(null)
@@ -387,7 +399,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _guestBusy = MutableStateFlow(false)
     val guestBusy: StateFlow<Boolean> = _guestBusy.asStateFlow()
 
-    fun searchGuest(name: String) = viewModelScope.launch {
+    fun searchGuest(name: String) = scope.launch {
         if (name.isBlank()) return@launch
         if (_guest.value?.name == name.trim() && _guestBusy.value) return@launch
         _guestBusy.value = true
@@ -404,7 +416,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * Runs [then] with the library id of a guest-search result, adding the episode (but not
      * subscribing to its show) when it isn't in the app yet.
      */
-    fun withGuestEpisode(g: GuestEpisode, then: suspend (Long) -> Unit) = viewModelScope.launch {
+    fun withGuestEpisode(g: GuestEpisode, then: suspend (Long) -> Unit) = scope.launch {
         val wasNew = g.episodeId == null
         if (wasNew) _busy.value = "Getting episode"
         try {
@@ -439,12 +451,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun insight(episodeId: Long) = repo.db.insights().observe(episodeId)
 
-    fun checkAi() = viewModelScope.launch { _aiAvailability.value = ai.availability() }
+    fun checkAi() = scope.launch { _aiAvailability.value = ai.availability() }
 
     /** Makes chapters and a summary from the transcript, on the phone, while the app is open. */
     fun makeInsights(episodeId: Long) {
         if (_insightWork.value != null) return say("Already making chapters for another episode")
-        viewModelScope.launch {
+        scope.launch {
             _insightWork.value = InsightWork(episodeId, 0, 0)
             try {
                 var status = ai.availability()
@@ -473,15 +485,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun deleteInsights(episodeId: Long) = viewModelScope.launch { repo.db.insights().delete(episodeId) }
+    fun deleteInsights(episodeId: Long) = scope.launch { repo.db.insights().delete(episodeId) }
 
     /** Marks the playing episode played and moves on to the next one in Up Next. */
-    fun markPlayedAndNext(episodeId: Long) = viewModelScope.launch {
+    fun markPlayedAndNext(episodeId: Long) = scope.launch {
         player.nextEpisode()
         repo.setPlayed(listOf(episodeId), true)
     }
 
-    fun shareEpisode(episodeId: Long) = viewModelScope.launch {
+    fun shareEpisode(episodeId: Long) = scope.launch {
         val e = repo.db.episodes().get(episodeId) ?: return@launch
         val p = repo.db.podcasts().get(e.podcastId)
         val text = listOfNotNull(e.title + (p?.let { " - ${it.title}" } ?: ""), e.link ?: e.audioUrl).joinToString("\n")
@@ -520,14 +532,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         saveClip(id, (st.positionMs - seconds * 1000L).coerceAtLeast(0), st.positionMs)
     }
 
-    fun saveClip(episodeId: Long, startMs: Long, endMs: Long, text: String? = null) = viewModelScope.launch {
+    fun saveClip(episodeId: Long, startMs: Long, endMs: Long, text: String? = null) = scope.launch {
         if (endMs - startMs < 1000 && endMs >= startMs) return@launch say("That clip is too short")
         val saved = repo.clips.save(episodeId, startMs, endMs, text) ?: return@launch
         say(if (saved.audioSaved) "Clip saved" else "Clip saved (text and times only; download the episode to keep audio)")
     }
 
-    fun updateClipNote(c: ClipEntity, note: String) = viewModelScope.launch { repo.clips.updateNote(c, note) }
-    fun deleteClip(c: ClipEntity) = viewModelScope.launch { repo.clips.delete(c); say("Clip deleted") }
+    fun updateClipNote(c: ClipEntity, note: String) = scope.launch { repo.clips.updateNote(c, note) }
+    fun deleteClip(c: ClipEntity) = scope.launch { repo.clips.delete(c); say("Clip deleted") }
 
     fun shareClip(c: ClipEntity) {
         val app = getApplication<Application>()
@@ -547,7 +559,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         app.startActivity(Intent.createChooser(send, "Share clip").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    fun exportClips(uri: Uri) = viewModelScope.launch {
+    fun exportClips(uri: Uri) = scope.launch {
         runCatching { repo.clips.exportZip(uri) }
             .onSuccess { say("Exported $it clips") }
             .onFailure { say("Export failed: ${it.message}") }
@@ -560,7 +572,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelModelDownload() { WhisperModelStore.cancelDownload(getApplication()) }
     fun deleteModel(m: WhisperModel) { WhisperModelStore.delete(getApplication(), m); say("${m.label} deleted") }
 
-    fun scheduleTranscription() = viewModelScope.launch { Transcription.schedule(getApplication()) }
+    fun scheduleTranscription() = scope.launch { Transcription.schedule(getApplication()) }
 
     // ----- Listening stats -----
     private val statsRetry = MutableStateFlow(0)
@@ -591,14 +603,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun retryStats() { statsRetry.value++ }
 
-    fun exportStatsZip(uri: Uri) = viewModelScope.launch {
+    fun exportStatsZip(uri: Uri) = scope.launch {
         runCatching { Exporter(getApplication(), repo).writeStatsZip(uri) }
             .onSuccess { say("Stats exported") }
             .onFailure { say("Export failed: ${it.message}") }
     }
 
     // ----- Nightly export -----
-    fun updateExportSettings(transform: (ExportSettings) -> ExportSettings) = viewModelScope.launch {
+    fun updateExportSettings(transform: (ExportSettings) -> ExportSettings) = scope.launch {
         repo.settings.update { it.copy(export = transform(it.export)) }
         Exports.schedule(getApplication(), repo.settings.current().export)
     }
@@ -616,7 +628,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Opens Dropbox's consent page; the code it shows is pasted back into [finishDropbox]. */
-    fun connectDropbox(appKey: String) = viewModelScope.launch {
+    fun connectDropbox(appKey: String) = scope.launch {
         val random = java.security.SecureRandom()
         val verifier = DropboxAuth.verifier { random.nextInt(it) }
         val challenge = DropboxAuth.challenge(verifier) {
@@ -629,7 +641,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }.onFailure { say("Couldn't open the browser") }
     }
 
-    fun finishDropbox(code: String) = viewModelScope.launch {
+    fun finishDropbox(code: String) = scope.launch {
         val e = repo.settings.current().export
         runCatching { DropboxTarget.exchange(e.dropboxAppKey, code, e.dropboxVerifier) }
             .onSuccess { token ->

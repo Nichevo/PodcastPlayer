@@ -2,6 +2,7 @@ package app.podcastplayer
 
 import android.app.Application
 import app.podcastplayer.data.AppDatabase
+import app.podcastplayer.diagnostics.CrashLog
 import app.podcastplayer.data.Repository
 import app.podcastplayer.data.SettingsStore
 import app.podcastplayer.download.Downloads
@@ -17,7 +18,7 @@ import app.podcastplayer.playback.PlayerConnection
 
 class PodcastApp : Application() {
     /** For short app-wide jobs that shouldn't be tied to a screen. */
-    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CrashLog.handler("app"))
 
     lateinit var repository: Repository
         private set
@@ -26,6 +27,7 @@ class PodcastApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashLog.install(this)
         repository = Repository(this, AppDatabase.build(this), SettingsStore(this))
         player = PlayerConnection(this)
         Downloads.schedulePeriodicSync(this)

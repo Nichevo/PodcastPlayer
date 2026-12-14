@@ -1,5 +1,6 @@
 package app.podcastplayer.download
 
+import app.podcastplayer.diagnostics.CrashLog
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import app.podcastplayer.PodcastApp
@@ -15,7 +16,7 @@ import kotlinx.coroutines.launch
  * Long-press opens the app.
  */
 class DownloadPauseTileService : TileService() {
-    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + CrashLog.handler("download tile"))
     private val app get() = applicationContext as PodcastApp
 
     override fun onStartListening() {
