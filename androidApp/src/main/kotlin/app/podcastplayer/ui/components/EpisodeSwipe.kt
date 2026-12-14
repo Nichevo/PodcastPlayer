@@ -109,12 +109,19 @@ fun EpisodeSwipe(
     }
     val state = rememberSwipeToDismissBoxState()
     val current by rememberUpdatedState(setup)
-    LaunchedEffect(state.currentValue) {
-        when (state.currentValue) {
-            SwipeToDismissBoxValue.StartToEnd -> current.onSwipe(episodeId, current.right)
-            SwipeToDismissBoxValue.EndToStart -> current.onSwipe(episodeId, current.left)
+    // Whether the episode was in Up Next when this swipe began. Kept for the whole swipe, so
+    // the background doesn't flip to "Remove from Up Next" once the add has gone through.
+    val moving = state.dismissDirection != SwipeToDismissBoxValue.Settled
+    val queuedAtStart = remember(moving) { episodeId in setup.upNextIds }
+    // Act only once the row has fully settled after the finger lifts. Reacting to currentValue
+    // fired mid-drag, and the spring-back then lost to the still-running drag, leaving the row stuck.
+    LaunchedEffect(state.settledValue) {
+        val action = when (state.settledValue) {
+            SwipeToDismissBoxValue.StartToEnd -> current.right
+            SwipeToDismissBoxValue.EndToStart -> current.left
             SwipeToDismissBoxValue.Settled -> return@LaunchedEffect
         }
+        current.onSwipe(episodeId, action)
         state.reset()
     }
     SwipeToDismissBox(
@@ -129,7 +136,7 @@ fun EpisodeSwipe(
                 SwipeToDismissBoxValue.EndToStart -> setup.left
                 SwipeToDismissBoxValue.Settled -> null
             }
-            val removing = action != null && setup.removes(episodeId, action)
+            val removing = action != null && action.upNext && queuedAtStart
             val scheme = MaterialTheme.colorScheme
             val (bg, fg) = when {
                 action == null -> scheme.surface to scheme.onSurface
