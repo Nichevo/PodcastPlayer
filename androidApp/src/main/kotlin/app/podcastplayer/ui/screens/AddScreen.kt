@@ -80,7 +80,7 @@ fun AddScreen(
         }
         Text(
             "Export an OPML file from your previous podcast app and import it here. " +
-                "Older episodes are marked played so only the latest show as new.",
+                "Episodes start unplayed; only listening or marking them played changes that.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp),

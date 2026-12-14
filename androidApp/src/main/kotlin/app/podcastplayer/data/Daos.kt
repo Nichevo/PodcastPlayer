@@ -157,9 +157,12 @@ interface EpisodeDao {
     @Query("SELECT id, showNotes FROM episodes WHERE id IN (:ids)")
     suspend fun notesFor(ids: List<Long>): List<EpisodeNotesRow>
 
-    /** Marks everything published before [before] as played, e.g. right after an OPML import. */
-    @Query("UPDATE episodes SET played = 1, playedAt = :now WHERE podcastId = :podcastId AND publishedAt < :before AND played = 0")
-    suspend fun markOlderPlayed(podcastId: Long, before: Long, now: Long)
+    /**
+     * Clears "played" on episodes that were never listened to or marked played by hand
+     * (no playback events at all). Older versions marked an imported back catalogue played.
+     */
+    @Query("UPDATE episodes SET played = 0, playedAt = NULL WHERE played = 1 AND id NOT IN (SELECT DISTINCT episodeId FROM playback_events)")
+    suspend fun unmarkPlayedWithoutHistory(): Int
 }
 
 @Dao
