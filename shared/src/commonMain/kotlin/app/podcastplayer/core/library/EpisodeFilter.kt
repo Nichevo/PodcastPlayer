@@ -1,7 +1,7 @@
 package app.podcastplayer.core.library
 
 /** Filters on the podcast page. */
-enum class EpisodeFilter { ALL, UNPLAYED, IN_PROGRESS, PLAYED, FAVOURITES, DOWNLOADED }
+enum class EpisodeFilter { ALL, UNPLAYED, IN_PROGRESS, PLAYED, FAVOURITES, DOWNLOADED, HAS_TRANSCRIPT }
 
 enum class EpisodeSort { NEWEST_FIRST, OLDEST_FIRST }
 
@@ -10,6 +10,8 @@ data class EpisodeState(
     val positionMs: Long,
     val favourite: Boolean,
     val downloaded: Boolean,
+    /** A finished transcript (from the feed or made on the phone). */
+    val hasTranscript: Boolean = false,
 )
 
 object EpisodeFilters {
@@ -20,5 +22,6 @@ object EpisodeFilters {
         EpisodeFilter.PLAYED -> s.played
         EpisodeFilter.FAVOURITES -> s.favourite
         EpisodeFilter.DOWNLOADED -> s.downloaded
+        EpisodeFilter.HAS_TRANSCRIPT -> s.hasTranscript
     }
 }

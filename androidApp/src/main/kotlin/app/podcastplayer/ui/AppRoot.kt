@@ -25,6 +25,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -43,6 +44,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import app.podcastplayer.ui.components.LocalTranscriptStatus
 import app.podcastplayer.ui.components.MiniPlayer
 import app.podcastplayer.core.transcript.Transcripts
 import app.podcastplayer.data.toModel
@@ -104,6 +106,7 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
     val podcastEntities = podcasts.map { it.podcast }
     val transcribedCount by vm.transcribedCount.collectAsStateWithLifecycle()
     val transcribing by vm.transcribing.collectAsStateWithLifecycle()
+    val transcriptStatus by vm.transcriptStatus.collectAsStateWithLifecycle()
     val modelDownload by vm.modelDownload.collectAsStateWithLifecycle()
     var modelsVersion by remember { mutableIntStateOf(0) }
     val clips by vm.clips.collectAsStateWithLifecycle()
@@ -113,9 +116,9 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
     val inPlaylists by vm.playlistEpisodeIds.collectAsStateWithLifecycle()
     var editSwipes by remember { mutableStateOf(false) }
     val swipePlaylist = playlists.firstOrNull { it.id == settings.swipePlaylistId && !it.smart }
-    val swipe = SwipeSetup(settings.swipeRight, settings.swipeLeft, upIds, inPlaylists, swipePlaylist?.name) { id, action ->
+    val swipe = SwipeSetup(settings.swipeRight, settings.swipeLeft, upIds, inPlaylists, swipePlaylist?.name) { id, action, remove ->
         when {
-            action.upNext && id in upIds -> vm.removeFromUpNextWithNote(id)
+            remove -> vm.removeFromUpNextWithNote(id)
             action == SwipeAction.PLAY_NEXT -> vm.playNext(listOf(id))
             action == SwipeAction.PLAY_LAST -> vm.playLast(listOf(id))
             action == SwipeAction.PLAYLIST ->
@@ -144,6 +147,7 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
 
+    CompositionLocalProvider(LocalTranscriptStatus provides transcriptStatus) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
@@ -445,6 +449,7 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                             podcast = p,
                             global = settings,
                             onSave = { vm.updatePodcast(it); showSettings = false },
+                            upNextCount = episodes.count { it.id in upIds },
                             onUnsubscribe = { vm.unsubscribe(p.id); showSettings = false; nav.popBackStack() },
                             onDismiss = { showSettings = false },
                         )
@@ -554,6 +559,7 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                 onDismiss = { addToPlaylist = null },
             )
         }
+    }
     }
 }
 

@@ -52,6 +52,7 @@ import app.podcastplayer.data.QueuedEpisode
 import app.podcastplayer.playback.PlayerUiState
 import app.podcastplayer.ui.components.Artwork
 import app.podcastplayer.ui.components.DownloadBadge
+import app.podcastplayer.ui.components.TranscriptBadge
 import app.podcastplayer.ui.components.Format
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -196,6 +197,7 @@ private fun QueueRow(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(Format.timeInfo(e.durationSec, e.positionMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 DownloadBadge(e)
+                TranscriptBadge(e.id)
                 val why = when {
                     q.source == "auto" -> "Auto-added"
                     q.source.startsWith("rule:") -> q.source.removePrefix("rule:")

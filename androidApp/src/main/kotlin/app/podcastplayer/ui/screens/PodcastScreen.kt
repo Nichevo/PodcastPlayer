@@ -51,9 +51,11 @@ import app.podcastplayer.ui.components.Artwork
 import app.podcastplayer.ui.components.AddedBadges
 import app.podcastplayer.ui.components.EpisodeRow
 import app.podcastplayer.ui.components.EpisodeSwipe
+import app.podcastplayer.ui.components.LocalTranscriptStatus
 import app.podcastplayer.ui.components.SwipeSetup
 import app.podcastplayer.ui.components.SelectionAction
 import app.podcastplayer.ui.components.SelectionTopBar
+import app.podcastplayer.data.TranscriptStatus
 
 private val filterLabels = linkedMapOf(
     EpisodeFilter.ALL to "All",
@@ -62,6 +64,7 @@ private val filterLabels = linkedMapOf(
     EpisodeFilter.PLAYED to "Played",
     EpisodeFilter.FAVOURITES to "Favourites",
     EpisodeFilter.DOWNLOADED to "Downloaded",
+    EpisodeFilter.HAS_TRANSCRIPT to "Has transcript",
 )
 
 /**
@@ -87,12 +90,14 @@ fun PodcastScreen(
     var filter by remember { mutableStateOf(EpisodeFilter.ALL) }
     var newestFirst by remember { mutableStateOf(true) }
     var selected by remember { mutableStateOf(setOf<Long>()) }
+    val transcripts = LocalTranscriptStatus.current
+    fun hasTranscript(id: Long) = transcripts[id] == TranscriptStatus.DONE
 
     val shown = episodes
         .filter {
             EpisodeFilters.matches(
                 filter,
-                EpisodeState(it.played, it.positionMs, it.favourite, it.downloadState == DownloadState.DONE),
+                EpisodeState(it.played, it.positionMs, it.favourite, it.downloadState == DownloadState.DONE, hasTranscript(it.id)),
             )
         }
         .let { if (newestFirst) it else it.reversed() }
@@ -138,8 +143,15 @@ fun PodcastScreen(
                             Text(podcast.title, style = MaterialTheme.typography.titleMedium)
                             podcast.author?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             val unplayed = episodes.count { !it.played }
+                            val transcribed = episodes.count { hasTranscript(it.id) }
+                            val pending = episodes.count { transcripts[it.id] == TranscriptStatus.QUEUED || transcripts[it.id] == TranscriptStatus.WORKING }
                             Text(
-                                "${episodes.size} episodes · $unplayed unplayed",
+                                listOfNotNull(
+                                    "${episodes.size} episodes",
+                                    "$unplayed unplayed",
+                                    "$transcribed transcribed".takeIf { transcribed > 0 },
+                                    "$pending transcript${if (pending == 1) "" else "s"} queued".takeIf { pending > 0 },
+                                ).joinToString(" · "),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                             )

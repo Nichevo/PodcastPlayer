@@ -34,6 +34,8 @@ fun PodcastSettingsDialog(
     global: AppSettings,
     onSave: (PodcastEntity) -> Unit,
     onUnsubscribe: () -> Unit,
+    /** Episodes of this podcast in Up Next; unsubscribing removes them, so the confirm step says so. */
+    upNextCount: Int = 0,
     onDismiss: () -> Unit,
 ) {
     var p by remember { mutableStateOf(podcast) }
@@ -100,7 +102,16 @@ fun PodcastSettingsDialog(
                 TextButton(onClick = { confirmUnsub = true }) {
                     Text(if (confirmUnsub) "Tap again to unsubscribe" else "Unsubscribe", color = MaterialTheme.colorScheme.error)
                 }
-                if (confirmUnsub) TextButton(onClick = onUnsubscribe) { Text("Unsubscribe and delete downloads", color = MaterialTheme.colorScheme.error) }
+                if (confirmUnsub) {
+                    if (upNextCount > 0) {
+                        Text(
+                            "This also takes $upNextCount episode${if (upNextCount == 1) "" else "s"} out of Up Next.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    TextButton(onClick = onUnsubscribe) { Text("Unsubscribe and delete downloads", color = MaterialTheme.colorScheme.error) }
+                }
             }
         },
         confirmButton = { TextButton(onClick = { onSave(p) }) { Text("Save") } },

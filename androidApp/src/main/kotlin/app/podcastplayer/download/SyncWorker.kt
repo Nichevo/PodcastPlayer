@@ -59,7 +59,10 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             )
 
             val byId = episodes.associateBy { it.id }
+            // Up Next may have changed while the plan was made: read it again and never delete from it.
+            val upNextNow = repo.db.queue().ids().toSet()
             for (id in plan.toDelete) {
+                if (id in upNextNow) continue
                 val e = byId[id] ?: continue
                 e.downloadPath?.let { File(it).delete() }
                 repo.db.episodes().setDownload(id, DownloadState.NONE, 0f, null, 0, null)

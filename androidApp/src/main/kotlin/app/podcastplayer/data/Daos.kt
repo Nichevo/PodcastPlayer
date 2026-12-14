@@ -17,7 +17,8 @@ interface PodcastDao {
         """SELECT p.*,
            (SELECT COUNT(*) FROM episodes e WHERE e.podcastId = p.id AND e.played = 0) AS unplayedCount,
            (SELECT MAX(publishedAt) FROM episodes e WHERE e.podcastId = p.id) AS latestAt,
-           (SELECT COALESCE(SUM(downloadedBytes), 0) FROM episodes e WHERE e.podcastId = p.id) AS downloadedBytes
+           (SELECT COALESCE(SUM(downloadedBytes), 0) FROM episodes e WHERE e.podcastId = p.id) AS downloadedBytes,
+           (SELECT COUNT(*) FROM transcripts t JOIN episodes e ON e.id = t.episodeId WHERE e.podcastId = p.id AND t.status = 3) AS transcriptCount
            FROM podcasts p ORDER BY latestAt DESC"""
     )
     fun observeAllWithCounts(): Flow<List<PodcastWithCounts>>
@@ -156,9 +157,12 @@ interface EpisodeDao {
     @Query("SELECT id, showNotes FROM episodes WHERE id IN (:ids)")
     suspend fun notesFor(ids: List<Long>): List<EpisodeNotesRow>
 
-    /** Marks everything published before [before] as played, e.g. right after an OPML import. */
-    @Query("UPDATE episodes SET played = 1, playedAt = :now WHERE podcastId = :podcastId AND publishedAt < :before AND played = 0")
-    suspend fun markOlderPlayed(podcastId: Long, before: Long, now: Long)
+    /**
+     * Clears "played" on episodes that were never listened to or marked played by hand
+     * (no playback events at all). Older versions marked an imported back catalogue played.
+     */
+    @Query("UPDATE episodes SET played = 0, playedAt = NULL WHERE played = 1 AND id NOT IN (SELECT DISTINCT episodeId FROM playback_events)")
+    suspend fun unmarkPlayedWithoutHistory(): Int
 }
 
 @Dao
@@ -307,6 +311,10 @@ interface TranscriptDao {
 
     @Query("SELECT COUNT(*) FROM transcripts WHERE status = 3")
     fun observeDoneCount(): Flow<Int>
+
+    /** Every episode's transcript state, for the badges on episode lists. */
+    @Query("SELECT episodeId, status FROM transcripts")
+    fun observeStatuses(): Flow<List<TranscriptStatusRow>>
 
     @Upsert
     suspend fun upsert(t: TranscriptEntity)
