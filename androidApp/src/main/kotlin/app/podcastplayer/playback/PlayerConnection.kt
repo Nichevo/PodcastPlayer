@@ -1,5 +1,6 @@
 package app.podcastplayer.playback
 
+import app.podcastplayer.diagnostics.CrashLog
 import android.content.ComponentName
 import android.content.Context
 import android.os.Bundle
@@ -45,7 +46,7 @@ data class PlayerUiState(
 
 /** UI-side connection to [PlaybackService] through a MediaController. */
 class PlayerConnection(private val context: Context) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + CrashLog.handler("player connection"))
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
