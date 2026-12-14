@@ -8,7 +8,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -32,6 +34,8 @@ import app.podcastplayer.ui.components.NumberField
 fun PodcastSettingsDialog(
     podcast: PodcastEntity,
     global: AppSettings,
+    /** Folder names already in use, offered as one-tap choices. */
+    folders: List<String> = emptyList(),
     onSave: (PodcastEntity) -> Unit,
     onUnsubscribe: () -> Unit,
     /** Episodes of this podcast in Up Next; unsubscribing removes them, so the confirm step says so. */
@@ -46,6 +50,7 @@ fun PodcastSettingsDialog(
         title = { Text("Settings for this podcast") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SwitchRow("Notify me of new episodes", p.notifyNew) { p = p.copy(notifyNew = it) }
                 SwitchRow("Download new episodes", p.autoDownload) { p = p.copy(autoDownload = it) }
                 SwitchRow("Add new episodes to Up Next", p.autoAddToUpNext) { p = p.copy(autoAddToUpNext = it) }
 
@@ -86,6 +91,23 @@ fun PodcastSettingsDialog(
                     NumberField("Outro", p.trimOutroSec, Modifier.weight(1f)) { p = p.copy(trimOutroSec = it?.takeIf { s -> s > 0 }) }
                 }
 
+                Text("Folder", style = MaterialTheme.typography.labelLarge)
+                OutlinedTextField(
+                    value = p.folder ?: "",
+                    onValueChange = { p = p.copy(folder = it.takeIf { f -> f.isNotBlank() }) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text("None") },
+                )
+                if (folders.isNotEmpty()) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = p.folder.isNullOrBlank(), onClick = { p = p.copy(folder = null) }, label = { Text("None") })
+                        folders.forEach { f ->
+                            FilterChip(selected = p.folder.equals(f, ignoreCase = true), onClick = { p = p.copy(folder = f) }, label = { Text(f) })
+                        }
+                    }
+                }
+
                 SwitchRow("Skip ads automatically", p.autoSkipAds) { p = p.copy(autoSkipAds = it) }
                 Text(
                     "Skips ads found in this podcast's episodes, with an undo. Needs on-device transcription; otherwise ads are only marked.",
@@ -114,7 +136,7 @@ fun PodcastSettingsDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(p) }) { Text("Save") } },
+        confirmButton = { TextButton(onClick = { onSave(p.copy(folder = p.folder?.trim()?.takeIf(String::isNotEmpty))) }) { Text("Save") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

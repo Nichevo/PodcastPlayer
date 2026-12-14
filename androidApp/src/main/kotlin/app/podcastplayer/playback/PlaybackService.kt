@@ -3,6 +3,15 @@ package app.podcastplayer.playback
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.RenderersFactory
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import app.podcastplayer.R
+import app.podcastplayer.widget.PlayerWidgets
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
@@ -56,6 +65,7 @@ import kotlinx.coroutines.runBlocking
  *
  * Every play, pause, seek, skip and speed change is logged for statistics.
  */
+@OptIn(UnstableApi::class)
 class PlaybackService : MediaLibraryService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -79,6 +89,8 @@ class PlaybackService : MediaLibraryService() {
     private var lastFinishedId: Long? = null
     private lateinit var routes: AudioRoutes
     private lateinit var volumeKeeper: VolumeKeeper
+    /** Volume boost, voice clarity and mono. */
+    private val speechProcessor = SpeechAudioProcessor()
 
     // Ads in the current episode (detected from its transcript or chapters).
     private val currentIdFlow = MutableStateFlow<Long?>(null)
@@ -105,7 +117,15 @@ class PlaybackService : MediaLibraryService() {
             onOutputChanged = { _, _ -> if (exo.isPlaying) log(PlaybackEventType.OUTPUT_CHANGED) },
         )
 
-        exo = ExoPlayer.Builder(this)
+        speechProcessor.effects = settings.effects
+        // Audio only: one audio renderer whose sink runs the speech effects.
+        val renderers = RenderersFactory { handler, _, audioListener, _, _ ->
+            val sink = DefaultAudioSink.Builder(this)
+                .setAudioProcessors(arrayOf(speechProcessor))
+                .build()
+            arrayOf(MediaCodecAudioRenderer(this, MediaCodecSelector.DEFAULT, handler, audioListener, sink))
+        }
+        exo = ExoPlayer.Builder(this, renderers)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -129,8 +149,19 @@ class PlaybackService : MediaLibraryService() {
             .setSessionActivity(activityIntent)
             .build()
 
-        scope.launch { repo.settings.flow.collect { s -> settings = s; exo.skipSilenceEnabled = s.skipSilence } }
-        scope.launch { repo.db.queue().observeIds().distinctUntilChanged().collect { reconcile(it) } }
+        scope.launch {
+            repo.settings.flow.collect { s ->
+                settings = s
+                exo.skipSilenceEnabled = s.skipSilence
+                speechProcessor.effects = s.effects
+            }
+        }
+        scope.launch {
+            repo.db.queue().observeIds().distinctUntilChanged().collect {
+                reconcile(it)
+                updateWidgets()
+            }
+        }
         scope.launch { savePositionLoop() }
         scope.launch { tickLoop() }
         scope.launch { observeAds() }
@@ -150,6 +181,8 @@ class PlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         volumeKeeper.stop()
         saveCurrentPosition()
+        PlayerWidgets.saveState(this, currentEpisodeId, false, exo.currentPosition, exo.duration, offeredAd != null)
+        PlayerWidgets.requestUpdate(this)
         session?.release()
         exo.release()
         scope.cancel()
@@ -256,9 +289,11 @@ class PlaybackService : MediaLibraryService() {
 
     /** Every second while playing: the podcast's outro trim, and ads. */
     private suspend fun tickLoop() {
+        var ticks = 0
         while (scope.isActive) {
             delay(1000)
             if (!exo.isPlaying) continue
+            if (++ticks % 30 == 0) updateWidgets()
             val id = currentEpisodeId ?: continue
             if (Trim.inOutro(exo.currentPosition, exo.duration, outroSec)) {
                 outro(id)
@@ -386,6 +421,7 @@ class PlaybackService : MediaLibraryService() {
             }
             currentEpisodeId = newId
             repo.nowPlayingId = newId
+            updateWidgets()
             if (newId != previous) {
                 offeredAd = null
                 skippedAd = null
@@ -414,6 +450,8 @@ class PlaybackService : MediaLibraryService() {
                 if (sleepAt == END_OF_EPISODE) clearSleepTimer()
             }
         }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) = updateWidgets()
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (playWhenReady) {
@@ -486,14 +524,61 @@ class PlaybackService : MediaLibraryService() {
                 putLong(Commands.EXTRA_SKIPPED_AD_AT, skippedAdAt)
             }
         )
-        // While an ad plays, the notification, lock screen and car get a "Skip ad" button.
+        // The notification, lock screen, car and watch get "Clip" (the last 30 seconds),
+        // and "Skip ad" while an ad plays.
+        val clip = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+            .setCustomIconResId(R.drawable.ic_w_clip)
+            .setDisplayName("Clip last 30 seconds")
+            .setSessionCommand(Commands.clipLast)
+            .build()
         val buttons = if (offeredAd != null) listOf(
             CommandButton.Builder(CommandButton.ICON_FAST_FORWARD)
                 .setDisplayName("Skip ad")
                 .setSessionCommand(Commands.skipAd)
-                .build()
-        ) else emptyList()
+                .build(),
+            clip,
+        ) else listOf(clip)
         s.setMediaButtonPreferences(buttons)
+        updateWidgets()
+    }
+
+    // ---------- Widgets and clips ----------
+
+    private var lastWidgetUpdate = 0L
+
+    /** Tells the home-screen widgets what's playing; throttled so a burst of events is one redraw. */
+    private fun updateWidgets() {
+        if (!::exo.isInitialized) return
+        PlayerWidgets.saveState(this, currentEpisodeId, exo.isPlaying || exo.playWhenReady, exo.currentPosition, exo.duration, offeredAd != null, exo.playbackParameters.speed)
+        val now = System.currentTimeMillis()
+        if (now - lastWidgetUpdate < 700) {
+            scope.launch {
+                delay(800)
+                if (System.currentTimeMillis() - lastWidgetUpdate >= 700) {
+                    lastWidgetUpdate = System.currentTimeMillis()
+                    PlayerWidgets.requestUpdate(this@PlaybackService)
+                }
+            }
+            return
+        }
+        lastWidgetUpdate = now
+        PlayerWidgets.requestUpdate(this)
+    }
+
+    /** Saves the last [seconds] heard as a clip, from the notification, car, watch or widget. */
+    private fun clipLast(seconds: Int) {
+        val id = currentEpisodeId ?: return
+        val end = exo.currentPosition
+        val start = (end - seconds * 1000L).coerceAtLeast(0)
+        scope.launch {
+            val saved = runCatching { repo.clips.save(id, start, end) }.getOrNull()
+            val msg = when {
+                saved == null -> "Couldn't save the clip"
+                saved.audioSaved -> "Clip saved"
+                else -> "Clip saved (text and times only)"
+            }
+            Toast.makeText(this@PlaybackService, msg, Toast.LENGTH_SHORT).show()
+        }
     }
 
     // ---------- Player wrapper ----------
@@ -576,6 +661,7 @@ class PlaybackService : MediaLibraryService() {
                 Commands.SLEEP -> setSleepTimer(args.getInt(Commands.ARG_MINUTES, 0))
                 Commands.SKIP_AD -> skipAd()
                 Commands.UNDO_AD_SKIP -> undoAdSkip()
+                Commands.CLIP_LAST -> clipLast(args.getInt(Commands.ARG_SECONDS, 30))
                 Commands.NEXT_EPISODE -> {
                     currentEpisodeId?.let { id ->
                         log(PlaybackEventType.REMOVED_FROM_UP_NEXT, id)

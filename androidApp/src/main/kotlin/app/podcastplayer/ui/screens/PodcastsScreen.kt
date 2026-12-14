@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -29,6 +30,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import app.podcastplayer.core.library.PodcastList
+import app.podcastplayer.core.library.PodcastListOptions
+import app.podcastplayer.core.library.PodcastSort
+import app.podcastplayer.core.library.PodcastSummary
 import app.podcastplayer.data.PodcastWithCounts
 import app.podcastplayer.ui.components.Artwork
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -43,12 +66,48 @@ fun PodcastsScreen(
     onOpenClips: () -> Unit = {},
     onOpenStats: () -> Unit = {},
     onAdd: () -> Unit = {},
+    sort: PodcastSort = PodcastSort.LATEST,
+    onSort: (PodcastSort) -> Unit = {},
 ) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var folder by rememberSaveable { mutableStateOf<String?>(null) }
+    var sortOpen by remember { mutableStateOf(false) }
+    val byId = remember(podcasts) { podcasts.associateBy { it.podcast.id } }
+    val summaries = remember(podcasts) {
+        podcasts.map {
+            PodcastSummary(
+                id = it.podcast.id,
+                title = it.podcast.title,
+                author = it.podcast.author,
+                latestAt = it.latestAt,
+                unplayed = it.unplayedCount,
+                episodeCount = it.episodeCount,
+                folder = it.podcast.folder,
+                refreshError = it.podcast.lastRefreshError,
+            )
+        }
+    }
+    val folders = remember(summaries) { PodcastList.folders(summaries) }
+    val shown = remember(summaries, query, folder, sort) {
+        PodcastList.arrange(summaries, PodcastListOptions(query, folder, sort)).mapNotNull { s -> byId[s.id]?.let { it to s } }
+    }
+
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             title = { Text("Podcasts") },
             actions = {
                 IconButton(onClick = onAdd) { Icon(Icons.Filled.Add, "Add a podcast") }
+                Box {
+                    IconButton(onClick = { sortOpen = true }) { Icon(Icons.Filled.Sort, "Sort podcasts") }
+                    DropdownMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
+                        PodcastSort.entries.forEach { s ->
+                            DropdownMenuItem(
+                                text = { Text(if (s == sort) "✓  ${s.label}" else s.label) },
+                                onClick = { onSort(s); sortOpen = false },
+                            )
+                        }
+                    }
+                }
                 IconButton(onClick = onOpenStats) { Icon(Icons.Filled.BarChart, "Listening stats") }
                 IconButton(onClick = onSearchTranscripts) { Icon(Icons.Filled.Search, "Search transcripts") }
                 IconButton(onClick = onOpenClips) { Icon(Icons.Filled.ContentCut, "Clips") }
@@ -59,12 +118,39 @@ fun PodcastsScreen(
             EmptyState("No podcasts yet", "Tap + to search, paste a feed link, or import an OPML file from your old app.")
             return
         }
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            singleLine = true,
+            placeholder = { Text("Filter ${podcasts.size} podcasts") },
+            leadingIcon = { Icon(Icons.Filled.Search, null) },
+            trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Clear filter") } },
+        )
+        if (folders.isNotEmpty()) {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FilterChip(selected = folder == null, onClick = { folder = null }, label = { Text("All") })
+                folders.forEach { f -> FilterChip(selected = folder == f, onClick = { folder = if (folder == f) null else f }, label = { Text(f) }) }
+                FilterChip(selected = folder == "", onClick = { folder = if (folder == "") null else "" }, label = { Text("No folder") })
+            }
+        }
+        if (shown.isEmpty()) {
+            Text(
+                "No podcasts match.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(16.dp),
+            )
+        }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(104.dp),
             contentPadding = PaddingValues(12.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            items(podcasts, key = { it.podcast.id }) { p ->
+            items(shown, key = { it.first.podcast.id }) { (p, summary) ->
                 Column(Modifier.padding(6.dp).clickable { onOpen(p.podcast.id) }) {
                     Box {
                         BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1f)) {
@@ -81,6 +167,17 @@ fun PodcastsScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 4.dp),
                     )
+                    if (summary.hasProblem) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Warning, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.padding(end = 2.dp).size(12.dp))
+                            Text(
+                                if (summary.refreshError != null) "Feed error" else "No episodes",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                     if (p.transcriptCount > 0) {
                         Text(
                             "${p.transcriptCount} transcript${if (p.transcriptCount == 1) "" else "s"}",

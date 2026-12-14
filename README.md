@@ -62,6 +62,22 @@ platforms can reuse the core later.
   even when the episode isn't playing yet; links to the episode's and the show's web pages.
 - Podcast pages show the show's description with its links and its website.
 
+## Widgets, audio effects and notifications
+
+- **Home-screen widgets** (also on a foldable's cover screen): *Player* (4×2) with skip back,
+  play/pause, skip forward and **Clip**, which turns into **Skip ad** during an ad; *Player and
+  Up Next* (4×4) with the next episodes underneath, tap one to play it. With nothing loaded,
+  both offer the top of Up Next.
+- **Clip from anywhere**: the media notification, lock screen, Android Auto and watch controls
+  have a Clip button that saves the last 30 seconds.
+- **Audio effects** (player › equaliser icon): volume boost (low or high, with a soft limiter so
+  it never clips), voice clarity (cuts rumble, lifts speech) and mono.
+- **New-episode notifications**, per podcast (podcast settings › Notify me), with Play next,
+  Add to end and Download buttons. Five or more at once are summed up in one notification.
+- **Podcasts tab**: filter box, sort by latest episode, A to Z or most unplayed, folders
+  (set one in a podcast's settings) and a warning on shows whose feed failed or has no
+  episodes. Tapping an already-subscribed result on the Add screen opens that show.
+
 ## What works (Phase 2: rules and playlists)
 
 - **Auto-add rules**: when feeds refresh, new episodes that match a rule go to the top or end of

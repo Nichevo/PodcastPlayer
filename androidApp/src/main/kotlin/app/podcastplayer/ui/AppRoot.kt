@@ -92,7 +92,13 @@ private val tabs = listOf(
 )
 
 @Composable
-fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewModel = viewModel()) {
+fun AppRoot(
+    sharedText: String?,
+    onSharedTextConsumed: () -> Unit,
+    openRoute: String? = null,
+    onOpenRouteConsumed: () -> Unit = {},
+    vm: MainViewModel = viewModel(),
+) {
     val nav = rememberNavController()
     val player by vm.player.state.collectAsStateWithLifecycle()
     val queue by vm.upNext.collectAsStateWithLifecycle()
@@ -145,6 +151,13 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
             onSharedTextConsumed()
             nav.navigate("add") { launchSingleTop = true }
             vm.submitAddInput(sharedText) { id -> nav.navigate("podcast/$id") }
+        }
+    }
+
+    LaunchedEffect(openRoute) {
+        if (openRoute != null) {
+            onOpenRouteConsumed()
+            runCatching { nav.navigate(openRoute) { launchSingleTop = true } }
         }
     }
 
@@ -212,6 +225,8 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                 composable("podcasts") {
                     PodcastsScreen(
                         podcasts,
+                        sort = settings.podcastSort,
+                        onSort = { sort -> vm.updateSettings { it.copy(podcastSort = sort) } },
                         onOpen = { nav.navigate("podcast/$it") },
                         onRefresh = vm::refreshAll,
                         onSearchTranscripts = { nav.navigate("search") },
@@ -389,7 +404,8 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                     AddScreen(
                         initialText = addText,
                         results = results,
-                        subscribedUrls = podcasts.map { it.podcast.feedUrl }.toSet(),
+                        subscribed = podcasts.associate { it.podcast.feedUrl to it.podcast.id },
+                        onOpenPodcast = { id -> nav.navigate("podcast/$id") },
                         busy = busy,
                         onSubmit = { text -> vm.submitAddInput(text) { id -> nav.navigate("podcast/$id") } },
                         onSubscribe = { url -> vm.subscribe(url) { id -> nav.navigate("podcast/$id") } },
@@ -457,6 +473,7 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                         PodcastSettingsDialog(
                             podcast = p,
                             global = settings,
+                            folders = remember(podcasts) { podcastEntities.mapNotNull { it.folder?.trim()?.takeIf(String::isNotEmpty) }.distinctBy { it.lowercase() }.sortedBy { it.lowercase() } },
                             onSave = { vm.updatePodcast(it); showSettings = false },
                             upNextCount = episodes.count { it.id in upIds },
                             onUnsubscribe = { vm.unsubscribe(p.id); showSettings = false; nav.popBackStack() },
@@ -639,5 +656,7 @@ private fun Player(
         onToggleClip = vm::toggleClip,
         onClipLast = vm::clipLast,
         onCancelClip = vm::cancelClip,
+        effects = settings.effects,
+        onEffects = { e -> vm.updateSettings { it.copy(effects = e) } },
     )
 }

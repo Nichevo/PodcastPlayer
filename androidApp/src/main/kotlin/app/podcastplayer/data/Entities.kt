@@ -36,6 +36,10 @@ data class PodcastEntity(
     val expireAfterDays: Int? = null,
     /** Skip detected ads without asking (with an undo). Off: ads are only marked, with a tap to skip. */
     @ColumnInfo(defaultValue = "0") val autoSkipAds: Boolean = false,
+    /** Folder on the Podcasts tab; null or blank = not in a folder. */
+    val folder: String? = null,
+    /** Post a notification for each new episode. */
+    @ColumnInfo(defaultValue = "0") val notifyNew: Boolean = false,
 )
 
 /** False for a show kept only for episodes picked from guest search. */
@@ -182,6 +186,7 @@ data class PodcastWithCounts(
     @ColumnInfo(name = "downloadedBytes") val downloadedBytes: Long,
     /** Episodes with a finished transcript. */
     @ColumnInfo(name = "transcriptCount") val transcriptCount: Int = 0,
+    @ColumnInfo(name = "episodeCount") val episodeCount: Int = 0,
 )
 
 /** An episode's transcript state (TranscriptStatus), without the rest of the row. */

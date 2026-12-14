@@ -1,6 +1,7 @@
 package app.podcastplayer.data
 
 import android.content.Context
+import app.podcastplayer.notify.NewEpisodeNotifier
 import app.podcastplayer.core.discovery.AddInput
 import app.podcastplayer.core.discovery.PodcastIndexAuth
 import app.podcastplayer.core.discovery.SearchDecoders
@@ -102,7 +103,13 @@ class Repository(
                 lastRefreshedAt = System.currentTimeMillis(),
             )
         ).takeIf { it > 0 } ?: db.podcasts().byFeedUrl(feedUrl)!!.id
-        insertEpisodes(id, parsed.episodes)
+        try {
+            insertEpisodes(id, parsed.episodes)
+        } catch (e: Exception) {
+            // Don't leave a subscribed show with no episodes behind: it would look missing.
+            if (db.episodes().forPodcast(id).isEmpty()) db.podcasts().delete(id)
+            throw e
+        }
         id
     }
 
@@ -133,7 +140,9 @@ class Repository(
 
     suspend fun refreshAll(): Int = coroutineScope {
         val gate = Semaphore(6)
-        db.podcasts().subscribed().map { p -> async { gate.withPermit { refresh(p).size } } }.awaitAll().sum()
+        val newIds = db.podcasts().subscribed().map { p -> async { gate.withPermit { refresh(p) } } }.awaitAll().flatten()
+        runCatching { NewEpisodeNotifier.notify(context, this@Repository, newIds) }
+        newIds.size
     }
 
     internal suspend fun insertEpisodes(podcastId: Long, episodes: List<ParsedEpisode>): List<Long> {

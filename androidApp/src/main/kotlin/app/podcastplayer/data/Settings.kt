@@ -9,8 +9,11 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import app.podcastplayer.core.audio.SpeechEffects
+import app.podcastplayer.core.audio.VolumeBoost
 import app.podcastplayer.core.download.DownloadSettings
 import app.podcastplayer.core.download.NetworkPolicy
+import app.podcastplayer.core.library.PodcastSort
 import app.podcastplayer.core.library.RecentOptions
 import app.podcastplayer.core.library.RecentSort
 import app.podcastplayer.core.library.RecentWindow
@@ -49,6 +52,10 @@ data class AppSettings(
     val swipePlaylistId: Long = 0,
     /** Set the media volume back to what it last was on each output device (car, earbuds, speaker). */
     val rememberDeviceVolume: Boolean = true,
+    /** Volume boost, voice clarity and mono, for every podcast. */
+    val effects: SpeechEffects = SpeechEffects(),
+    /** Order of the Podcasts tab. */
+    val podcastSort: PodcastSort = PodcastSort.LATEST,
 )
 
 /** A swipe on an episode row. The Up Next actions remove an episode that's already queued. */
@@ -130,6 +137,10 @@ class SettingsStore(private val context: Context) {
         val swipeRight = stringPreferencesKey("swipe_right")
         val swipeLeft = stringPreferencesKey("swipe_left")
         val deviceVolume = booleanPreferencesKey("remember_device_volume")
+        val boost = stringPreferencesKey("volume_boost")
+        val clarity = booleanPreferencesKey("voice_clarity")
+        val mono = booleanPreferencesKey("mono_audio")
+        val podcastSort = stringPreferencesKey("podcast_sort")
     }
 
     val flow: Flow<AppSettings> = context.dataStore.data.map { it.toSettings() }
@@ -184,6 +195,12 @@ class SettingsStore(private val context: Context) {
             swipeLeft = this[K.swipeLeft]?.let { runCatching { SwipeAction.valueOf(it) }.getOrNull() } ?: SwipeAction.PLAY_LAST,
             swipePlaylistId = this[K.swipePlaylist] ?: 0L,
             rememberDeviceVolume = this[K.deviceVolume] ?: true,
+            effects = SpeechEffects(
+                boost = this[K.boost]?.let { runCatching { VolumeBoost.valueOf(it) }.getOrNull() } ?: VolumeBoost.OFF,
+                voiceClarity = this[K.clarity] ?: false,
+                mono = this[K.mono] ?: false,
+            ),
+            podcastSort = this[K.podcastSort]?.let { runCatching { PodcastSort.valueOf(it) }.getOrNull() } ?: PodcastSort.LATEST,
         )
     }
 
@@ -229,6 +246,10 @@ class SettingsStore(private val context: Context) {
             p[K.swipeRight] = s.swipeRight.name
             p[K.swipeLeft] = s.swipeLeft.name
             p[K.deviceVolume] = s.rememberDeviceVolume
+            p[K.boost] = s.effects.boost.name
+            p[K.clarity] = s.effects.voiceClarity
+            p[K.mono] = s.effects.mono
+            p[K.podcastSort] = s.podcastSort.name
         }
     }
 }
