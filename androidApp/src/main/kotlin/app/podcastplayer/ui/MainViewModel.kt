@@ -133,7 +133,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (e.downloadState == DownloadState.DONE || e.downloadState == DownloadState.DOWNLOADING) continue
             val p = repo.db.podcasts().get(e.podcastId)
             if (Downloads.enqueue(getApplication(), e.id, s, p, getNow = false)) {
-                repo.db.episodes().setDownload(e.id, DownloadState.QUEUED, 0f, null, 0, null)
+                repo.db.episodes().markQueued(e.id)
             }
         }
     }
@@ -151,7 +151,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         for (e in repo.db.episodes().getAll(ids)) {
             if (e.downloadState == DownloadState.DONE) continue
             if (Downloads.enqueue(getApplication(), e.id, s, repo.db.podcasts().get(e.podcastId), getNow)) {
-                repo.db.episodes().setDownload(e.id, DownloadState.QUEUED, 0f, null, 0, null)
+                repo.db.episodes().markQueued(e.id)
                 queued++
             }
         }
@@ -185,7 +185,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val n = runCatching { repo.refreshAll() }.getOrDefault(0)
         _busy.value = null
         say(if (n == 0) "No new episodes" else "$n new episodes")
-        Downloads.syncNow(getApplication())
+        Downloads.syncNow(getApplication(), refreshFeeds = false)
     }
 
     // ----- Adding -----
@@ -240,7 +240,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             "Imported ${result.added} podcasts" +
                 if (result.failed.isNotEmpty()) ", ${result.failed.size} failed" else ""
         )
-        Downloads.syncNow(getApplication())
+        Downloads.syncNow(getApplication(), refreshFeeds = false)
     }
 
     fun exportOpml(uri: Uri) = viewModelScope.launch {

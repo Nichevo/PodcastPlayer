@@ -457,8 +457,8 @@ fun AppRoot(
                 }
                 composable("podcast/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { entry ->
                     val id = entry.arguments?.getLong("id") ?: 0
-                    val podcast by vm.podcast(id).collectAsStateWithLifecycle(null)
-                    val episodes by vm.episodes(id).collectAsStateWithLifecycle(emptyList())
+                    val podcast by remember(id) { vm.podcast(id) }.collectAsStateWithLifecycle(null)
+                    val episodes by remember(id) { vm.episodes(id) }.collectAsStateWithLifecycle(emptyList())
                     var showSettings by remember { mutableStateOf(false) }
                     PodcastScreen(
                         podcast = podcast,
@@ -497,7 +497,7 @@ fun AppRoot(
                 ) { entry ->
                     val id = entry.arguments?.getLong("id") ?: 0
                     val at = entry.arguments?.getLong("at")?.takeIf { it >= 0 }
-                    val item by vm.episode(id).collectAsStateWithLifecycle(null)
+                    val item by remember(id) { vm.episode(id) }.collectAsStateWithLifecycle(null)
                     val transcript by remember(id) { vm.transcript(id) }.collectAsStateWithLifecycle(null)
                     val lines by remember(id) { vm.transcriptLines(id) }.collectAsStateWithLifecycle(emptyList())
                     val ads by remember(id) { vm.ads(id) }.collectAsStateWithLifecycle(emptyList())
@@ -565,7 +565,7 @@ fun AppRoot(
                 }
                 composable("episode/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { entry ->
                     val id = entry.arguments?.getLong("id") ?: 0
-                    val item by vm.episode(id).collectAsStateWithLifecycle(null)
+                    val item by remember(id) { vm.episode(id) }.collectAsStateWithLifecycle(null)
                     val transcript by remember(id) { vm.transcript(id) }.collectAsStateWithLifecycle(null)
                     val episodeClips by remember(id) { vm.clipsFor(id) }.collectAsStateWithLifecycle(emptyList())
                     val e = item?.episode

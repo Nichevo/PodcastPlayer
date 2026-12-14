@@ -61,7 +61,8 @@ object StoragePlanner {
         val protected = wanted + upNext + favourites.filter { it.downloadedBytes > 0 }.map { it.id }
 
         val downloaded = episodes.filter { it.downloadedBytes > 0 }
-        val toDelete = mutableListOf<Long>()
+        // A set that keeps its order: "is it already going?" is asked for every file, every time room is made.
+        val toDelete = LinkedHashSet<Long>()
 
         // 1) Played and not wanted: delete if the setting says so.
         if (settings.deleteAfterPlayed) {
@@ -94,6 +95,6 @@ object StoragePlanner {
         }
         // Belt and braces: whatever the rules above decide, Up Next files stay.
         toDelete.removeAll(upNext)
-        return StoragePlan(toDownload, toDelete)
+        return StoragePlan(toDownload, toDelete.toList())
     }
 }

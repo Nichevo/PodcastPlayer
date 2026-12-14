@@ -122,7 +122,7 @@ class NewEpisodeActionReceiver : BroadcastReceiver() {
                     NewEpisodeNotifier.ACTION_DOWNLOAD -> {
                         val e = repo.db.episodes().get(id)
                         if (e != null && Downloads.enqueue(app, id, repo.settings.current(), repo.db.podcasts().get(e.podcastId), getNow = true)) {
-                            repo.db.episodes().setDownload(id, DownloadState.QUEUED, 0f, null, 0, null)
+                            repo.db.episodes().markQueued(id)
                         }
                     }
                 }

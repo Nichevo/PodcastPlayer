@@ -108,14 +108,16 @@ fun PodcastScreen(
     val transcripts = LocalTranscriptStatus.current
     fun hasTranscript(id: Long) = transcripts[id] == TranscriptStatus.DONE
 
-    val shown = episodes
-        .filter {
-            EpisodeFilters.matches(
-                filter,
-                EpisodeState(it.played, it.positionMs, it.favourite, it.downloadState == DownloadState.DONE, hasTranscript(it.id)),
-            )
-        }
-        .let { if (newestFirst) it else it.reversed() }
+    val shown = remember(episodes, filter, newestFirst, transcripts) {
+        episodes
+            .filter {
+                EpisodeFilters.matches(
+                    filter,
+                    EpisodeState(it.played, it.positionMs, it.favourite, it.downloadState == DownloadState.DONE, hasTranscript(it.id)),
+                )
+            }
+            .let { if (newestFirst) it else it.reversed() }
+    }
 
     Column(Modifier.fillMaxSize()) {
         if (selected.isEmpty()) {

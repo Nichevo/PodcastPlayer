@@ -206,6 +206,19 @@ data class EpisodeFactsRow(
     val episodeType: String?,
 )
 
+/** What the storage rules need to know about an episode. */
+data class EpisodeStorageRow(
+    val id: Long,
+    val podcastId: Long,
+    val publishedAt: Long,
+    val downloadState: Int,
+    val downloadedBytes: Long,
+    val downloadPath: String?,
+    val played: Boolean,
+    val favourite: Boolean,
+    val lastPlayedAt: Long?,
+)
+
 object TranscriptStatus {
     const val QUEUED = 1
     const val WORKING = 2

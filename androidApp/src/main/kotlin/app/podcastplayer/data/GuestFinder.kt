@@ -82,7 +82,7 @@ class GuestFinder(private val repo: Repository) {
         }
         val seen = tagged.mapNotNull { it.episodeId }.toSet()
         val transcriptIds = repo.transcripts.search("\"$name\"", limit = 500).map { it.episodeId }.distinct().filter { it !in seen }
-        val spoken = transcriptIds.chunked(500).flatMap { db.episodes().withPodcastByIds(it) }
+        val spoken = transcriptIds.chunked(500).flatMap { db.episodes().withPodcastAndNotesByIds(it) }
             .map { it.toGuest(feeds, GuestMatch.TRANSCRIPT, null) }
         tagged + spoken
     }

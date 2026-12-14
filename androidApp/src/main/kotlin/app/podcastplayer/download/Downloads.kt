@@ -45,8 +45,10 @@ object Downloads {
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(SYNC_PERIODIC, ExistingPeriodicWorkPolicy.KEEP, req)
     }
 
-    fun syncNow(context: Context) {
+    /** [refreshFeeds] false when the feeds were refreshed a moment ago and only downloads need planning. */
+    fun syncNow(context: Context, refreshFeeds: Boolean = true) {
         val req = OneTimeWorkRequestBuilder<SyncWorker>()
+            .setInputData(workDataOf(SyncWorker.KEY_SKIP_REFRESH to !refreshFeeds))
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(SYNC_NOW, ExistingWorkPolicy.REPLACE, req)

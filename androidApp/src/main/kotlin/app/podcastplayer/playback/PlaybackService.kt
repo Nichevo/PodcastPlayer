@@ -87,6 +87,12 @@ class PlaybackService : MediaLibraryService() {
     /** Set while the service seeks on its own (resume, intro skip) so it isn't logged as a user seek. */
     private var silentSeek = false
     private var lastFinishedId: Long? = null
+    /** Where the episode that just ran to its end stopped (episode id, position), from the player's own report. */
+    private var autoEnd: Pair<Long, Long>? = null
+    /** The loaded episode's length, as last seen while it played. */
+    private var knownDurationMs = 0L
+    /** The episode whose outro was already skipped, so pressing play again there lets it play. */
+    private var outroDoneFor: Long? = null
     private lateinit var routes: AudioRoutes
     private lateinit var volumeKeeper: VolumeKeeper
     /** Volume boost, voice clarity and mono. */
@@ -180,7 +186,8 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         volumeKeeper.stop()
-        saveCurrentPosition()
+        // On the app's scope: this service's own scope is cancelled a few lines down, before a save could run.
+        saveCurrentPosition((application as PodcastApp).appScope)
         PlayerWidgets.saveState(this, currentEpisodeId, false, exo.currentPosition, exo.duration, offeredAd != null)
         PlayerWidgets.requestUpdate(this)
         session?.release()
@@ -191,36 +198,56 @@ class PlaybackService : MediaLibraryService() {
 
     // ---------- Queue mirroring ----------
 
-    private suspend fun reconcile(queue: List<Long>) {
-        val currentId = exo.currentMediaItem?.mediaId?.toLongOrNull()
-        val playlistIds = (0 until exo.mediaItemCount).map { exo.getMediaItemAt(it).mediaId.toLong() }
+    /** Loads [ids] as playable items, in order, with one query. */
+    private suspend fun playables(ids: List<Long>): List<MediaItem> {
+        if (ids.isEmpty()) return emptyList()
+        val byId = ids.chunked(500).flatMap { repo.db.episodes().withPodcastByIds(it) }.associateBy { it.episode.id }
+        return ids.mapNotNull { byId[it] }.map(MediaItems::playable)
+    }
 
-        if (currentId == null) {
-            if (queue.isEmpty()) return
-            val first = repo.db.episodes().getWithPodcast(queue.first()) ?: return
-            val items = queue.mapNotNull { repo.db.episodes().getWithPodcast(it) }.map(MediaItems::playable)
-            exo.setMediaItems(items, 0, first.episode.positionMs)
-            exo.prepare()
+    private suspend fun reconcile(queue: List<Long>) {
+        // Loading episodes suspends, and the player can move on meanwhile: go round again if it did.
+        repeat(3) {
+            val currentId = exo.currentMediaItem?.mediaId?.toLongOrNull()
+            val playlistIds = (0 until exo.mediaItemCount).map { exo.getMediaItemAt(it).mediaId.toLong() }
+
+            // Nothing loaded, or what's loaded has finished and left Up Next while not playing:
+            // load Up Next from its head, so "play" starts the next episode and not the finished one again.
+            val finishedAndGone = currentId != null && currentId !in queue &&
+                (exo.playbackState == Player.STATE_ENDED || (currentId == lastFinishedId && !exo.playWhenReady))
+            if (currentId == null || finishedAndGone) {
+                if (queue.isEmpty()) return
+                val first = repo.db.episodes().get(queue.first()) ?: return
+                val items = playables(queue)
+                if (exo.currentMediaItem?.mediaId?.toLongOrNull() != currentId) return@repeat
+                // An episode added after everything finished waits for "play"; it doesn't start by itself.
+                if (finishedAndGone) exo.pause()
+                exo.setMediaItems(items, 0, if (first.played) 0 else first.positionMs)
+                exo.prepare()
+                return
+            }
+
+            val desired = if (currentId in queue) queue else listOf(currentId) + queue
+            if (desired == playlistIds) return
+
+            val idx = desired.indexOf(currentId)
+            val before = playables(desired.subList(0, idx))
+            val after = playables(desired.subList(idx + 1, desired.size))
+            if (exo.currentMediaItem?.mediaId?.toLongOrNull() != currentId) return@repeat
+
+            val cur = exo.currentMediaItemIndex
+            if (cur + 1 < exo.mediaItemCount) exo.removeMediaItems(cur + 1, exo.mediaItemCount)
+            if (cur > 0) exo.removeMediaItems(0, cur)
+            exo.addMediaItems(after)
+            exo.addMediaItems(0, before)
             return
         }
-
-        val desired = if (currentId in queue) queue else listOf(currentId) + queue
-        if (desired == playlistIds) return
-
-        val idx = desired.indexOf(currentId)
-        val before = desired.subList(0, idx).mapNotNull { repo.db.episodes().getWithPodcast(it) }.map(MediaItems::playable)
-        val after = desired.subList(idx + 1, desired.size).mapNotNull { repo.db.episodes().getWithPodcast(it) }.map(MediaItems::playable)
-
-        val cur = exo.currentMediaItemIndex
-        if (cur + 1 < exo.mediaItemCount) exo.removeMediaItems(cur + 1, exo.mediaItemCount)
-        if (cur > 0) exo.removeMediaItems(0, cur)
-        exo.addMediaItems(after)
-        exo.addMediaItems(0, before)
     }
 
     private suspend fun resolveQueueFrom(episodeId: Long): MediaSession.MediaItemsWithStartPosition {
         val queue = repo.db.queue().ids().let { q -> if (episodeId in q) q else listOf(episodeId) + q }
-        val items = queue.mapNotNull { repo.db.episodes().getWithPodcast(it) }
+        val byId = queue.chunked(500).flatMap { repo.db.episodes().withPodcastByIds(it) }.associateBy { it.episode.id }
+        val items = queue.mapNotNull { byId[it] }
         val start = items.indexOfFirst { it.episode.id == episodeId }.coerceAtLeast(0)
         val startPos = items.getOrNull(start)?.episode?.let { if (it.played) 0 else it.positionMs } ?: 0
         return MediaSession.MediaItemsWithStartPosition(items.map(MediaItems::playable), start, startPos)
@@ -235,23 +262,27 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun saveCurrentPosition() {
+    private fun saveCurrentPosition(on: CoroutineScope = scope) {
         val id = exo.currentMediaItem?.mediaId?.toLongOrNull() ?: return
         if (id == lastFinishedId) return
         val pos = exo.currentPosition
-        scope.launch(Dispatchers.IO) { repo.db.episodes().savePosition(id, pos, System.currentTimeMillis()) }
+        val repo = repo
+        on.launch(Dispatchers.IO) { repo.db.episodes().savePosition(id, pos, System.currentTimeMillis()) }
     }
 
     private fun log(type: PlaybackEventType, episodeId: Long? = currentEpisodeId, pos: Long = exo.currentPosition, to: Long? = null) {
         val id = episodeId ?: return
         val speed = exo.playbackParameters.speed
         val device = routes.current(carConnected)
-        scope.launch(Dispatchers.IO) { repo.log(id, type, pos, to, speed, device.kind, device.name) }
+        // Stamped now: the save runs in the background, and events are ordered by this time.
+        val at = System.currentTimeMillis()
+        scope.launch(Dispatchers.IO) { repo.log(id, type, pos, to, speed, device.kind, device.name, at) }
     }
 
-    private fun finishEpisode(id: Long) {
+    /** [endPositionMs] is where [id] stopped playing; the player may already be on the next episode. */
+    private fun finishEpisode(id: Long, endPositionMs: Long) {
         lastFinishedId = id
-        log(PlaybackEventType.COMPLETED, id, pos = exo.duration.takeIf { it > 0 } ?: 0)
+        log(PlaybackEventType.COMPLETED, id, pos = endPositionMs.coerceAtLeast(0))
         scope.launch(Dispatchers.IO) {
             repo.db.episodes().setPlayed(listOf(id), true, System.currentTimeMillis())
             repo.finished(listOf(id))
@@ -295,7 +326,8 @@ class PlaybackService : MediaLibraryService() {
             if (!exo.isPlaying) continue
             if (++ticks % 30 == 0) updateWidgets()
             val id = currentEpisodeId ?: continue
-            if (Trim.inOutro(exo.currentPosition, exo.duration, outroSec)) {
+            exo.duration.takeIf { it > 0 }?.let { knownDurationMs = it }
+            if (id != outroDoneFor && Trim.inOutro(exo.currentPosition, exo.duration, outroSec)) {
                 outro(id)
                 continue
             }
@@ -305,8 +337,10 @@ class PlaybackService : MediaLibraryService() {
 
     /** Moves on when playback reaches the podcast's outro. */
     private fun outro(id: Long) {
+        outroDoneFor = id
         log(PlaybackEventType.SKIP_OUTRO, id, to = exo.duration)
-        finishEpisode(id)
+        // Listening stopped here, not at the very end: the skipped outro isn't counted as heard.
+        finishEpisode(id, exo.currentPosition)
         when {
             sleepAt == END_OF_EPISODE -> {
                 exo.pause()
@@ -412,7 +446,9 @@ class PlaybackService : MediaLibraryService() {
             val previous = currentEpisodeId
             val newId = mediaItem?.mediaId?.toLongOrNull()
             if (previous != null && previous != newId && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                finishEpisode(previous)
+                // The player is already on the next episode here, so its position and length are the
+                // new episode's: use where the old one actually ended.
+                finishEpisode(previous, autoEnd?.takeIf { it.first == previous }?.second ?: knownDurationMs)
                 if (sleepAt == END_OF_EPISODE) {
                     exo.pause()
                     clearSleepTimer()
@@ -423,6 +459,11 @@ class PlaybackService : MediaLibraryService() {
             repo.nowPlayingId = newId
             updateWidgets()
             if (newId != previous) {
+                autoEnd = null
+                knownDurationMs = 0
+                outroDoneFor = null
+                // "Rewind a little after a long pause" is about the episode that was paused, not a new one.
+                pausedAt = 0
                 offeredAd = null
                 skippedAd = null
                 skippedAdAt = 0
@@ -446,7 +487,7 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onPlaybackStateChanged(state: Int) {
             if (state == Player.STATE_ENDED) {
-                currentEpisodeId?.let { finishEpisode(it) }
+                currentEpisodeId?.let { finishEpisode(it, exo.duration.takeIf { d -> d > 0 } ?: exo.currentPosition) }
                 if (sleepAt == END_OF_EPISODE) clearSleepTimer()
             }
         }
@@ -468,6 +509,9 @@ class PlaybackService : MediaLibraryService() {
         override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
             val oldId = old.mediaItem?.mediaId?.toLongOrNull()
             val newId = new.mediaItem?.mediaId?.toLongOrNull()
+            if (oldId != null && oldId != newId && reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                autoEnd = oldId to old.positionMs
+            }
             if (oldId != null && oldId != newId && reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION && oldId != lastFinishedId) {
                 // Leaving an episode part-way: remember where, under that episode's id.
                 val pos = old.positionMs
@@ -707,8 +751,7 @@ class PlaybackService : MediaLibraryService() {
                     MediaItems.folder(MediaItems.DOWNLOADED, "Downloaded"),
                 )
                 MediaItems.PLAYLISTS -> repo.db.playlists().all().map { MediaItems.folder(MediaItems.playlistId(it.id), it.name) }
-                MediaItems.UP_NEXT -> repo.db.queue().ids().mapNotNull { repo.db.episodes().getWithPodcast(it) }
-                    .map(MediaItems::playable)
+                MediaItems.UP_NEXT -> playables(repo.db.queue().ids())
                 MediaItems.LATEST -> repo.db.episodes().latest(50).filter { !it.episode.played }.map(MediaItems::playable)
                 MediaItems.DOWNLOADED -> repo.db.episodes().downloaded().map(MediaItems::playable)
                 else -> MediaItems.parsePlaylistId(parentId)?.let { id -> playlistItems(id) }.orEmpty()
@@ -721,9 +764,7 @@ class PlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             mediaItems: List<MediaItem>,
         ): ListenableFuture<List<MediaItem>> = scope.future {
-            mediaItems.mapNotNull { item ->
-                item.mediaId.toLongOrNull()?.let { repo.db.episodes().getWithPodcast(it) }?.let(MediaItems::playable)
-            }
+            playables(mediaItems.mapNotNull { it.mediaId.toLongOrNull() })
         }
 
         /** Choosing one episode (from the app or the car) plays Up Next from that episode. */
