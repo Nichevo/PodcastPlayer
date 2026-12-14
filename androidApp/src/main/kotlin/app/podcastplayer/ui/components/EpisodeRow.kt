@@ -21,18 +21,21 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.automirrored.filled.Subject
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.podcastplayer.data.DownloadState
 import app.podcastplayer.data.EpisodeEntity
+import app.podcastplayer.data.TranscriptStatus
 
 @Composable
 fun DownloadBadge(e: EpisodeEntity) {
@@ -42,6 +45,28 @@ fun DownloadBadge(e: EpisodeEntity) {
         DownloadState.DOWNLOADING -> Icon(Icons.Filled.Downloading, "Downloading", Modifier.size(16.dp), tint = tint)
         DownloadState.QUEUED -> Icon(Icons.Filled.Schedule, "Waiting to download", Modifier.size(16.dp), tint = tint)
         DownloadState.FAILED -> Icon(Icons.Filled.ErrorOutline, "Download failed", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+    }
+}
+
+/** Transcript state (TranscriptStatus) by episode id; provided once at the app root. */
+val LocalTranscriptStatus = compositionLocalOf<Map<Long, Int>> { emptyMap() }
+
+/**
+ * Shows whether an episode has a transcript: a filled "Transcript" tag when it's done,
+ * a muted one while it's waiting or being made. Nothing when there's none.
+ */
+@Composable
+fun TranscriptBadge(episodeId: Long) {
+    val status = LocalTranscriptStatus.current[episodeId] ?: return
+    val (label, color) = when (status) {
+        TranscriptStatus.DONE -> "Transcript" to MaterialTheme.colorScheme.primary
+        TranscriptStatus.WORKING -> "Transcribing" to MaterialTheme.colorScheme.onSurfaceVariant
+        TranscriptStatus.QUEUED -> "Transcript queued" to MaterialTheme.colorScheme.onSurfaceVariant
+        else -> return
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        Icon(Icons.AutoMirrored.Filled.Subject, null, Modifier.size(14.dp), tint = color)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = color, maxLines = 1)
     }
 }
 
@@ -106,6 +131,7 @@ fun EpisodeRow(
                     )
                 }
                 DownloadBadge(e)
+                TranscriptBadge(e.id)
                 badges()
             }
             val d = e.durationSec

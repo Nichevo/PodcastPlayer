@@ -315,6 +315,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun transcriptLines(episodeId: Long) = repo.db.transcripts().observeSegments(episodeId)
     fun ads(episodeId: Long) = repo.db.ads().observe(episodeId)
     val transcribedCount = repo.db.transcripts().observeDoneCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+    /** Transcript state (TranscriptStatus) by episode id, for list badges and the "Has transcript" filter. */
+    val transcriptStatus = repo.db.transcripts().observeStatuses().map { rows -> rows.associate { it.episodeId to it.status } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
     val transcribing = repo.db.transcripts().observeWorking().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     fun hasFeedTranscript(e: EpisodeEntity) = repo.transcripts.hasFeedTranscript(e)

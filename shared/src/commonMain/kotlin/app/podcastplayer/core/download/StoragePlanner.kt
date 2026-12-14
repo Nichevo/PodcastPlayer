@@ -25,7 +25,12 @@ data class StoragePlan(
 /**
  * Applies the keep rule: keep the latest N unplayed episodes of every podcast,
  * plus everything in Up Next, then unplayed episodes in playlists (and favourites, if enabled). Then enforces the
- * storage cap by deleting the oldest played files first; Up Next is never touched.
+ * storage cap by deleting the oldest played files first.
+ *
+ * Up Next is never touched: an episode that is in Up Next (by [upNextOrder] or its
+ * [StoredEpisode.inUpNext] flag) is never in [StoragePlan.toDelete], whether it is
+ * played, old, outside the keep-latest rule, from a podcast without auto-download,
+ * or the storage cap is full.
  */
 object StoragePlanner {
 
@@ -52,7 +57,8 @@ object StoragePlanner {
         queued.forEach { wanted += it.id }
         latest.sortedByDescending { it.publishedAtMillis }.forEach { wanted += it.id }
         episodes.filter { it.inPlaylist && !it.played }.sortedByDescending { it.publishedAtMillis }.forEach { wanted += it.id }
-        val protected = wanted + favourites.filter { it.downloadedBytes > 0 }.map { it.id }
+        val upNext = upNextOrder.toSet() + episodes.filter { it.inUpNext }.map { it.id }
+        val protected = wanted + upNext + favourites.filter { it.downloadedBytes > 0 }.map { it.id }
 
         val downloaded = episodes.filter { it.downloadedBytes > 0 }
         val toDelete = mutableListOf<Long>()
@@ -86,6 +92,8 @@ object StoragePlanner {
                 used += averageEpisodeBytes
             }
         }
+        // Belt and braces: whatever the rules above decide, Up Next files stay.
+        toDelete.removeAll(upNext)
         return StoragePlan(toDownload, toDelete)
     }
 }

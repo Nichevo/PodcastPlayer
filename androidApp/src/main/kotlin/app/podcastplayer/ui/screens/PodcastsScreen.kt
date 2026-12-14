@@ -81,6 +81,14 @@ fun PodcastsScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 4.dp),
                     )
+                    if (p.transcriptCount > 0) {
+                        Text(
+                            "${p.transcriptCount} transcript${if (p.transcriptCount == 1) "" else "s"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }

@@ -178,7 +178,12 @@ data class PodcastWithCounts(
     @ColumnInfo(name = "unplayedCount") val unplayedCount: Int,
     @ColumnInfo(name = "latestAt") val latestAt: Long?,
     @ColumnInfo(name = "downloadedBytes") val downloadedBytes: Long,
+    /** Episodes with a finished transcript. */
+    @ColumnInfo(name = "transcriptCount") val transcriptCount: Int = 0,
 )
+
+/** An episode's transcript state (TranscriptStatus), without the rest of the row. */
+data class TranscriptStatusRow(val episodeId: Long, val status: Int)
 
 /** The few columns rules and smart playlists look at, so all episodes can be scanned cheaply. */
 data class EpisodeFactsRow(

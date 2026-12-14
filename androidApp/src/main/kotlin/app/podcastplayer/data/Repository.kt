@@ -190,8 +190,8 @@ class Repository(
     data class ImportResult(val added: Int, val failed: List<String>)
 
     /**
-     * Imports an OPML file. Older episodes are marked played so the podcast
-     * pages start clean; the latest episode of each show stays unplayed.
+     * Imports an OPML file. Episodes keep their real state: nothing is marked played
+     * unless it is listened to or marked played by hand.
      */
     suspend fun importOpml(text: String, onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }): ImportResult =
         coroutineScope {
@@ -203,11 +203,7 @@ class Repository(
             val results = feeds.map { f ->
                 async {
                     gate.withPermit {
-                        val ok = runCatching { subscribe(f.feedUrl) }.onSuccess { id ->
-                            val eps = db.episodes().forPodcast(id)
-                            val newest = eps.maxOfOrNull { it.publishedAt }
-                            if (newest != null) db.episodes().markOlderPlayed(id, newest, System.currentTimeMillis())
-                        }.isSuccess
+                        val ok = runCatching { subscribe(f.feedUrl) }.isSuccess
                         lock.withLock {
                             done++
                             if (!ok) failed += (f.title ?: f.feedUrl)
@@ -219,6 +215,9 @@ class Repository(
             }.awaitAll()
             ImportResult(results.count { it }, failed)
         }
+
+    /** One-off repair for episodes an earlier import marked played; returns how many were fixed. */
+    suspend fun repairImportedPlayed(): Int = withContext(Dispatchers.IO) { db.episodes().unmarkPlayedWithoutHistory() }
 
     suspend fun exportOpml(): String =
         Opml.write(db.podcasts().subscribed().map { OpmlFeed(it.title, it.feedUrl) })
