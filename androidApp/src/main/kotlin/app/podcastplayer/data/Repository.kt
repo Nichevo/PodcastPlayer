@@ -1,5 +1,6 @@
 package app.podcastplayer.data
 
+import app.podcastplayer.diagnostics.CrashLog
 import android.content.Context
 import app.podcastplayer.notify.NewEpisodeNotifier
 import app.podcastplayer.core.discovery.AddInput
@@ -125,6 +126,7 @@ class Repository(
      * hasn't changed since the last successful refresh is not downloaded or parsed again.
      */
     suspend fun refresh(podcast: PodcastEntity): List<Long> = withContext(Dispatchers.IO) {
+        CrashLog.started("feed")
         try {
             // Only trust "unchanged" when the last refresh went through cleanly.
             val known = feedVersions.get(podcast.id).takeIf { podcast.lastRefreshedAt > 0 && podcast.lastRefreshError == null }
@@ -159,11 +161,13 @@ class Repository(
         } catch (e: Exception) {
             db.podcasts().setRefreshError(podcast.id, e.message ?: e.toString())
             emptyList()
+        } finally {
+            CrashLog.stopped("feed")
         }
     }
 
     suspend fun refreshAll(): Int = coroutineScope {
-        val gate = Semaphore(6)
+        val gate = Semaphore(3)
         val newIds = db.podcasts().subscribed().map { p -> async { gate.withPermit { refresh(p) } } }.awaitAll().flatten()
         runCatching { NewEpisodeNotifier.notify(context, this@Repository, newIds) }
         newIds.size

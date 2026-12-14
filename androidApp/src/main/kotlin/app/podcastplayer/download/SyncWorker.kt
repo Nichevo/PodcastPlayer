@@ -1,5 +1,6 @@
 package app.podcastplayer.download
 
+import app.podcastplayer.diagnostics.CrashLog
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
@@ -17,7 +18,9 @@ import java.io.File
  * queues downloads for what should be on the phone and deletes what should not.
  */
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result = CrashLog.during("sync") { work() }
+
+    private suspend fun work(): Result {
         val app = applicationContext as PodcastApp
         val repo = app.repository
         // The app's own refresh button has just refreshed the feeds: don't download them all twice.
