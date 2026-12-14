@@ -14,6 +14,8 @@ import app.podcastplayer.core.audio.VolumeBoost
 import app.podcastplayer.core.download.DownloadSettings
 import app.podcastplayer.core.download.NetworkPolicy
 import app.podcastplayer.core.library.PodcastSort
+import app.podcastplayer.core.playback.PlayerShelf
+import app.podcastplayer.core.playback.ShelfButton
 import app.podcastplayer.core.library.RecentOptions
 import app.podcastplayer.core.library.RecentSort
 import app.podcastplayer.core.library.RecentWindow
@@ -56,6 +58,8 @@ data class AppSettings(
     val effects: SpeechEffects = SpeechEffects(),
     /** Order of the Podcasts tab. */
     val podcastSort: PodcastSort = PodcastSort.LATEST,
+    /** Buttons on the player's shelf, in order. */
+    val playerShelf: List<ShelfButton> = PlayerShelf.defaults,
 )
 
 /** A swipe on an episode row. The Up Next actions remove an episode that's already queued. */
@@ -141,6 +145,7 @@ class SettingsStore(private val context: Context) {
         val clarity = booleanPreferencesKey("voice_clarity")
         val mono = booleanPreferencesKey("mono_audio")
         val podcastSort = stringPreferencesKey("podcast_sort")
+        val playerShelf = stringPreferencesKey("player_shelf")
     }
 
     val flow: Flow<AppSettings> = context.dataStore.data.map { it.toSettings() }
@@ -201,6 +206,7 @@ class SettingsStore(private val context: Context) {
                 mono = this[K.mono] ?: false,
             ),
             podcastSort = this[K.podcastSort]?.let { runCatching { PodcastSort.valueOf(it) }.getOrNull() } ?: PodcastSort.LATEST,
+            playerShelf = PlayerShelf.parse(this[K.playerShelf]),
         )
     }
 
@@ -250,6 +256,7 @@ class SettingsStore(private val context: Context) {
             p[K.clarity] = s.effects.voiceClarity
             p[K.mono] = s.effects.mono
             p[K.podcastSort] = s.podcastSort.name
+            p[K.playerShelf] = PlayerShelf.format(s.playerShelf)
         }
     }
 }

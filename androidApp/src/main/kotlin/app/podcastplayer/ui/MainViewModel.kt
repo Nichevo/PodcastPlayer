@@ -39,6 +39,12 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import app.podcastplayer.ai.AiAvailability
+import app.podcastplayer.ai.OnDeviceInsights
+import app.podcastplayer.core.ads.AdSegment
+import app.podcastplayer.core.insights.AutoChapters
+import app.podcastplayer.data.EpisodeInsightEntity
+import app.podcastplayer.data.toModel
 import android.content.Intent
 import androidx.core.content.FileProvider
 import app.podcastplayer.core.clips.ClipExport
@@ -423,6 +429,66 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun guestPlayLast(g: GuestEpisode) = withGuestEpisode(g) { playLast(listOf(it)) }
     fun guestDownload(g: GuestEpisode) = withGuestEpisode(g) { download(listOf(it), getNow = false) }
 
+    // ----- On-device chapters and summaries -----
+    private val ai = OnDeviceInsights(app)
+    private val _aiAvailability = MutableStateFlow(AiAvailability.CHECKING)
+    val aiAvailability: StateFlow<AiAvailability> = _aiAvailability.asStateFlow()
+    private val _insightWork = MutableStateFlow<InsightWork?>(null)
+    /** The chapters being made right now, if any. */
+    val insightWork: StateFlow<InsightWork?> = _insightWork.asStateFlow()
+
+    fun insight(episodeId: Long) = repo.db.insights().observe(episodeId)
+
+    fun checkAi() = viewModelScope.launch { _aiAvailability.value = ai.availability() }
+
+    /** Makes chapters and a summary from the transcript, on the phone, while the app is open. */
+    fun makeInsights(episodeId: Long) {
+        if (_insightWork.value != null) return say("Already making chapters for another episode")
+        viewModelScope.launch {
+            _insightWork.value = InsightWork(episodeId, 0, 0)
+            try {
+                var status = ai.availability()
+                if (status == AiAvailability.DOWNLOADABLE || status == AiAvailability.DOWNLOADING) {
+                    _insightWork.value = InsightWork(episodeId, 0, 0, downloading = true)
+                    ai.download()
+                    status = ai.availability()
+                }
+                _aiAvailability.value = status
+                if (status != AiAvailability.READY) return@launch say("This phone's on-device AI isn't available right now")
+                val lines = repo.db.transcripts().segments(episodeId).map { it.toModel() }
+                val ads = repo.db.ads().forEpisode(episodeId).map { AdSegment(it.startMs, it.endMs, it.source, it.confidence) }
+                val duration = (repo.db.episodes().get(episodeId)?.durationSec ?: 0) * 1000
+                val (chapters, summary) = ai.make(lines, ads, duration) { done, total ->
+                    _insightWork.value = InsightWork(episodeId, done, total)
+                }
+                repo.db.insights().save(EpisodeInsightEntity(episodeId, summary, AutoChapters.encode(chapters)))
+                say("Made ${chapters.size} chapters")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                say("Couldn't make chapters: ${e.message ?: e.javaClass.simpleName}. Keep the app open while it works.")
+            } finally {
+                _insightWork.value = null
+            }
+        }
+    }
+
+    fun deleteInsights(episodeId: Long) = viewModelScope.launch { repo.db.insights().delete(episodeId) }
+
+    /** Marks the playing episode played and moves on to the next one in Up Next. */
+    fun markPlayedAndNext(episodeId: Long) = viewModelScope.launch {
+        player.nextEpisode()
+        repo.setPlayed(listOf(episodeId), true)
+    }
+
+    fun shareEpisode(episodeId: Long) = viewModelScope.launch {
+        val e = repo.db.episodes().get(episodeId) ?: return@launch
+        val p = repo.db.podcasts().get(e.podcastId)
+        val text = listOfNotNull(e.title + (p?.let { " - ${it.title}" } ?: ""), e.link ?: e.audioUrl).joinToString("\n")
+        val send = Intent(Intent.ACTION_SEND).apply { putExtra(Intent.EXTRA_TEXT, text); type = "text/plain" }
+        getApplication<Application>().startActivity(Intent.createChooser(send, "Share episode").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
     // ----- Clips -----
     val clips = repo.db.clips().observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     fun clipsFor(episodeId: Long) = repo.db.clips().observeForEpisode(episodeId)
@@ -580,3 +646,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         say("Exporting in the background")
     }
 }
+
+/** Progress of on-device chapter making: [done] of [total] chapters. */
+data class InsightWork(val episodeId: Long, val done: Int, val total: Int, val downloading: Boolean = false)

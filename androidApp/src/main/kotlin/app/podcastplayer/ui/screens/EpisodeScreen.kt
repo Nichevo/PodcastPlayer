@@ -68,6 +68,9 @@ import app.podcastplayer.data.TranscriptEntity
 import app.podcastplayer.data.TranscriptStatus
 import app.podcastplayer.data.DownloadState
 import app.podcastplayer.data.EpisodeWithPodcast
+import app.podcastplayer.data.EpisodeEntity
+import app.podcastplayer.data.EpisodeInsightEntity
+import app.podcastplayer.core.insights.AutoChapters
 import app.podcastplayer.ui.components.Artwork
 import app.podcastplayer.ui.components.Format
 
@@ -78,6 +81,8 @@ fun EpisodeScreen(
     item: EpisodeWithPodcast?,
     isCurrent: Boolean,
     loadChapters: suspend () -> List<Chapter>,
+    /** Chapters and summary made on the phone, if any. */
+    insight: EpisodeInsightEntity? = null,
     persons: List<Person>,
     /** The podcast's website, shown with the episode's own page. */
     podcastLink: String? = null,
@@ -235,6 +240,32 @@ fun EpisodeScreen(
                 }
             }
 
+            insight?.summary?.let { summary ->
+                Spacer(Modifier.height(16.dp))
+                Text("Summary (made on this phone)", style = MaterialTheme.typography.titleSmall)
+                Text(summary, style = MaterialTheme.typography.bodyMedium)
+            }
+            val autoChapters = remember(insight) { AutoChapters.decode(insight?.chaptersJson) }
+            if (chapters.isEmpty() && autoChapters.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                Text("Chapters (made on this phone)", style = MaterialTheme.typography.titleSmall)
+                autoChapters.forEach { c ->
+                    Row(Modifier.fillMaxWidth().clickable { onPlayAt(c.startMs) }.padding(vertical = 6.dp)) {
+                        Text(
+                            Durations.clock(c.startMs / 1000),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.width(64.dp),
+                        )
+                        Text(
+                            c.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (c.ad) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+
             if (chapters.isNotEmpty()) {
                 Spacer(Modifier.height(16.dp))
                 Text("Chapters", style = MaterialTheme.typography.titleSmall)
@@ -256,47 +287,56 @@ fun EpisodeScreen(
             Spacer(Modifier.height(16.dp))
             HorizontalDivider()
             Spacer(Modifier.height(12.dp))
-            val linkColor = MaterialTheme.colorScheme.primary
-            val linkStyles = TextLinkStyles(style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))
-            val notes = remember(e.showNotes, e.durationSec) {
-                val base = AnnotatedString.fromHtml(
-                    (e.showNotes ?: "No show notes.").let { if ('<' in it) it else it.replace("\n", "<br>") },
-                    linkStyles = linkStyles,
-                )
-                // Timestamps in the notes ("12:34 Topic") play from that moment.
-                buildAnnotatedString {
-                    append(base)
-                    ShowNoteTimes.find(base.text, e.durationSec).forEach { t ->
-                        if (base.getLinkAnnotations(t.start, t.end).isEmpty()) {
-                            addLink(
-                                LinkAnnotation.Clickable("t${t.start}", linkStyles) { onPlayAt(t.seconds * 1000) },
-                                t.start, t.end,
-                            )
-                        }
-                    }
-                }
-            }
-            Text(notes, style = MaterialTheme.typography.bodyMedium)
+            ShowNotes(e, podcastLink, onPlayAt)
+            Spacer(Modifier.height(80.dp))
+        }
+    }
+}
 
-            // The episode's and the show's web pages, where publishers put more links and details.
-            val uri = LocalUriHandler.current
-            val pages = listOfNotNull(
-                e.link?.takeIf { it.startsWith("http") }?.let { "Episode web page" to it },
-                podcastLink?.takeIf { it.startsWith("http") && it != e.link }?.let { "Podcast website" to it },
+/** Show notes with tappable timestamps, and links to the episode's and podcast's web pages. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ShowNotes(e: EpisodeEntity, podcastLink: String?, onPlayAt: (Long) -> Unit) {
+    Column {
+        val linkColor = MaterialTheme.colorScheme.primary
+        val linkStyles = TextLinkStyles(style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))
+        val notes = remember(e.showNotes, e.durationSec) {
+            val base = AnnotatedString.fromHtml(
+                (e.showNotes ?: "No show notes.").let { if ('<' in it) it else it.replace("\n", "<br>") },
+                linkStyles = linkStyles,
             )
-            if (pages.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    pages.forEach { (label, url) ->
-                        AssistChip(
-                            onClick = { runCatching { uri.openUri(url) } },
-                            label = { Text(label) },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null) },
+            // Timestamps in the notes ("12:34 Topic") play from that moment.
+            buildAnnotatedString {
+                append(base)
+                ShowNoteTimes.find(base.text, e.durationSec).forEach { t ->
+                    if (base.getLinkAnnotations(t.start, t.end).isEmpty()) {
+                        addLink(
+                            LinkAnnotation.Clickable("t${t.start}", linkStyles) { onPlayAt(t.seconds * 1000) },
+                            t.start, t.end,
                         )
                     }
                 }
             }
-            Spacer(Modifier.height(80.dp))
+        }
+        Text(notes, style = MaterialTheme.typography.bodyMedium)
+
+        // The episode's and the show's web pages, where publishers put more links and details.
+        val uri = LocalUriHandler.current
+        val pages = listOfNotNull(
+            e.link?.takeIf { it.startsWith("http") }?.let { "Episode web page" to it },
+            podcastLink?.takeIf { it.startsWith("http") && it != e.link }?.let { "Podcast website" to it },
+        )
+        if (pages.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pages.forEach { (label, url) ->
+                    AssistChip(
+                        onClick = { runCatching { uri.openUri(url) } },
+                        label = { Text(label) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null) },
+                    )
+                }
+            }
         }
     }
 }

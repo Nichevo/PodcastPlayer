@@ -18,7 +18,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ExpandMore
@@ -28,8 +27,6 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -66,11 +63,21 @@ import app.podcastplayer.core.audio.VolumeBoost
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material.icons.filled.Tune
+import app.podcastplayer.core.playback.PlayerShelf
+import app.podcastplayer.core.playback.ShelfButton
+import app.podcastplayer.ui.components.ShelfDialog
+import app.podcastplayer.ui.components.icon
 
 /**
  * Full player, laid out for one-handed use on a narrow cover screen:
  * the big controls sit in the lower half, within thumb reach.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlayerScreen(
     state: PlayerUiState,
@@ -100,6 +107,13 @@ fun PlayerScreen(
     onCancelClip: () -> Unit = {},
     effects: SpeechEffects = SpeechEffects(),
     onEffects: (SpeechEffects) -> Unit = {},
+    shelf: List<ShelfButton> = PlayerShelf.defaults,
+    onShelf: (List<ShelfButton>) -> Unit = {},
+    favourite: Boolean = false,
+    onStar: (Boolean) -> Unit = {},
+    onMarkPlayed: () -> Unit = {},
+    onAddToPlaylist: () -> Unit = {},
+    onShare: () -> Unit = {},
 ) {
     if (state.episodeId == null) {
         EmptyState("Nothing playing", "Pick an episode from Up Next or a podcast page.")
@@ -118,7 +132,7 @@ fun PlayerScreen(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (onClose != null) IconButton(onClick = onClose) { Icon(Icons.Filled.ExpandMore, "Close player") }
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = { effectsOpen = true }) {
+            if (ShelfButton.EFFECTS !in shelf) IconButton(onClick = { effectsOpen = true }) {
                 Icon(
                     Icons.Filled.GraphicEq,
                     "Audio effects",
@@ -231,41 +245,60 @@ fun PlayerScreen(
         }
 
         Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Column {
-                OutlinedButton(onClick = { speedOpen = true }) { Text(Speed.label(state.speed)) }
-                DropdownMenu(expanded = speedOpen, onDismissRequest = { speedOpen = false }) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp)) {
-                        TextButton(onClick = { onSpeed(Speed.step(state.speed, up = false)) }) { Text("−0.05") }
-                        Text(Speed.label(state.speed), style = MaterialTheme.typography.titleMedium)
-                        TextButton(onClick = { onSpeed(Speed.step(state.speed, up = true)) }) { Text("+0.05") }
+        var editShelf by remember { mutableStateOf(false) }
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            shelf.forEach { b ->
+                when (b) {
+                    ShelfButton.SPEED -> Box {
+                        ShelfChip(b, Speed.label(state.speed)) { speedOpen = true }
+                        DropdownMenu(expanded = speedOpen, onDismissRequest = { speedOpen = false }) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp)) {
+                                TextButton(onClick = { onSpeed(Speed.step(state.speed, up = false)) }) { Text("−0.05") }
+                                Text(Speed.label(state.speed), style = MaterialTheme.typography.titleMedium)
+                                TextButton(onClick = { onSpeed(Speed.step(state.speed, up = true)) }) { Text("+0.05") }
+                            }
+                            Speed.presets.forEach { s ->
+                                DropdownMenuItem(text = { Text(Speed.label(s)) }, onClick = { onSpeed(s); speedOpen = false })
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Always use ${Speed.label(state.speed)} for this podcast") },
+                                onClick = { onSaveSpeedForPodcast(state.speed); speedOpen = false },
+                            )
+                        }
                     }
-                    Speed.presets.forEach { s ->
-                        DropdownMenuItem(text = { Text(Speed.label(s)) }, onClick = { onSpeed(s); speedOpen = false })
+                    ShelfButton.SLEEP -> Box {
+                        val sleepLabel = when {
+                            state.sleepEndOfEpisode -> "End of episode"
+                            state.sleepAtMillis > 0 -> "Sleep ${((state.sleepAtMillis - System.currentTimeMillis()) / 60_000 + 1).coerceAtLeast(1)}m"
+                            else -> "Sleep"
+                        }
+                        ShelfChip(b, sleepLabel, on = state.sleepEndOfEpisode || state.sleepAtMillis > 0) { sleepOpen = true }
+                        DropdownMenu(expanded = sleepOpen, onDismissRequest = { sleepOpen = false }) {
+                            listOf(5, 15, 30, 45, 60).forEach { m ->
+                                DropdownMenuItem(text = { Text("$m minutes") }, onClick = { onSleep(m); sleepOpen = false })
+                            }
+                            DropdownMenuItem(text = { Text("End of episode") }, onClick = { onSleep(Commands.SLEEP_END_OF_EPISODE); sleepOpen = false })
+                            DropdownMenuItem(text = { Text("Off") }, onClick = { onSleep(0); sleepOpen = false })
+                        }
                     }
-                    DropdownMenuItem(
-                        text = { Text("Always use ${Speed.label(state.speed)} for this podcast") },
-                        onClick = { onSaveSpeedForPodcast(state.speed); speedOpen = false },
-                    )
+                    ShelfButton.EFFECTS -> ShelfChip(b, "Effects", on = effects.active) { effectsOpen = true }
+                    ShelfButton.NEXT -> ShelfChip(b, "Next", onClick = onNextEpisode)
+                    ShelfButton.STAR -> ShelfChip(b, if (favourite) "Starred" else "Star", on = favourite, starred = favourite) { onStar(!favourite) }
+                    ShelfButton.MARK_PLAYED -> ShelfChip(b, "Played", onClick = onMarkPlayed)
+                    ShelfButton.DETAILS -> ShelfChip(b, "Details") { onOpenEpisode(state.episodeId) }
+                    ShelfButton.PLAYLIST -> ShelfChip(b, "Playlist", onClick = onAddToPlaylist)
+                    ShelfButton.SHARE -> ShelfChip(b, "Share", onClick = onShare)
                 }
             }
-            Column {
-                val sleepLabel = when {
-                    state.sleepEndOfEpisode -> "End of episode"
-                    state.sleepAtMillis > 0 -> "Sleep ${((state.sleepAtMillis - System.currentTimeMillis()) / 60_000 + 1).coerceAtLeast(1)}m"
-                    else -> "Sleep"
-                }
-                AssistChip(onClick = { sleepOpen = true }, label = { Text(sleepLabel) }, leadingIcon = { Icon(Icons.Filled.Bedtime, null) })
-                DropdownMenu(expanded = sleepOpen, onDismissRequest = { sleepOpen = false }) {
-                    listOf(5, 15, 30, 45, 60).forEach { m ->
-                        DropdownMenuItem(text = { Text("$m minutes") }, onClick = { onSleep(m); sleepOpen = false })
-                    }
-                    DropdownMenuItem(text = { Text("End of episode") }, onClick = { onSleep(Commands.SLEEP_END_OF_EPISODE); sleepOpen = false })
-                    DropdownMenuItem(text = { Text("Off") }, onClick = { onSleep(0); sleepOpen = false })
-                }
+            IconButton(onClick = { editShelf = true }) {
+                Icon(Icons.Filled.Tune, "Change player buttons", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            AssistChip(onClick = onNextEpisode, label = { Text("Next") }, leadingIcon = { Icon(Icons.Filled.SkipNext, null) })
         }
+        if (editShelf) ShelfDialog(shelf, onSave = { onShelf(it); editShelf = false }, onDismiss = { editShelf = false })
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -300,4 +333,20 @@ private fun EffectsDialog(effects: SpeechEffects, onChange: (SpeechEffects) -> U
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
     )
+}
+
+/** One shelf button: an icon and a short label, filled in when its setting is on. */
+@Composable
+private fun ShelfChip(button: ShelfButton, label: String, on: Boolean = false, starred: Boolean = false, onClick: () -> Unit) {
+    if (on) {
+        FilledTonalButton(onClick = onClick, contentPadding = PaddingValues(horizontal = 12.dp)) {
+            Icon(button.icon(starred), null, Modifier.size(18.dp))
+            Text(" $label")
+        }
+    } else {
+        OutlinedButton(onClick = onClick, contentPadding = PaddingValues(horizontal = 12.dp)) {
+            Icon(button.icon(starred), null, Modifier.size(18.dp))
+            Text(" $label")
+        }
+    }
 }

@@ -322,3 +322,15 @@ data class StatsEpisodeRow(
     val guid: String,
     val feedUrl: String,
 )
+
+/**
+ * Chapters and a summary the phone made from the transcript (on-device Gemini Nano).
+ * [chaptersJson] is a list of AutoChapter.
+ */
+@Entity(tableName = "episode_insights")
+data class EpisodeInsightEntity(
+    @PrimaryKey val episodeId: Long,
+    val summary: String?,
+    val chaptersJson: String,
+    val createdAt: Long = System.currentTimeMillis(),
+)
