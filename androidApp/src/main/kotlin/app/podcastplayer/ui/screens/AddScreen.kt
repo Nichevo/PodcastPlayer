@@ -50,12 +50,14 @@ import app.podcastplayer.ui.components.Artwork
 fun AddScreen(
     initialText: String,
     results: List<SearchResult>,
-    subscribedUrls: Set<String>,
+    /** Feed URL to podcast id, for shows already subscribed: tapping one opens it. */
+    subscribed: Map<String, Long>,
     busy: String?,
     onSubmit: (String) -> Unit,
     onSubscribe: (String) -> Unit,
     onImportOpml: (Uri) -> Unit,
     onFindGuest: () -> Unit = {},
+    onOpenPodcast: (Long) -> Unit = {},
 ) {
     var text by rememberSaveable(initialText) { mutableStateOf(initialText) }
     val pickOpml = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onImportOpml) }
@@ -96,9 +98,12 @@ fun AddScreen(
         )
         LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
             items(results, key = { it.feedUrl }) { r ->
-                val subscribed = r.feedUrl in subscribedUrls
+                val existingId = subscribed[r.feedUrl]
+                val isSubscribed = existingId != null
                 Row(
-                    Modifier.fillMaxWidth().clickable(enabled = !subscribed) { onSubscribe(r.feedUrl) }.padding(horizontal = 16.dp, vertical = 8.dp),
+                    Modifier.fillMaxWidth()
+                        .clickable { if (existingId != null) onOpenPodcast(existingId) else onSubscribe(r.feedUrl) }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Artwork(r.imageUrl, 56.dp)
@@ -107,7 +112,7 @@ fun AddScreen(
                         Text(r.title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         r.author?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) }
                     }
-                    Icon(if (subscribed) Icons.Filled.Check else Icons.Filled.Add, if (subscribed) "Subscribed" else "Subscribe")
+                    Icon(if (isSubscribed) Icons.Filled.Check else Icons.Filled.Add, if (isSubscribed) "Subscribed: open it" else "Subscribe")
                 }
             }
         }

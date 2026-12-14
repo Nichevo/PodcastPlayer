@@ -50,9 +50,11 @@ class PlayerConnection(private val context: Context) {
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
     private var controller: MediaController? = null
+    @Volatile private var connecting = false
 
     fun connect() {
-        if (controller != null) return
+        if (controller != null || connecting) return
+        connecting = true
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val future = MediaController.Builder(context, token)
             .setListener(object : MediaController.Listener {
@@ -70,6 +72,7 @@ class PlayerConnection(private val context: Context) {
             })
             .buildAsync()
         future.addListener({
+            connecting = false
             val c = runCatching { future.get() }.getOrNull() ?: return@addListener
             controller = c
             c.addListener(object : Player.Listener {
@@ -140,6 +143,22 @@ class PlayerConnection(private val context: Context) {
         publish()
         return true
     }
+
+    fun clipLast(seconds: Int = 30) = send(Commands.clipLast, Bundle().apply { putInt(Commands.ARG_SECONDS, seconds) })
+
+    /** Connects if needed and waits up to [timeoutMs] for the controller; false if it didn't connect. */
+    suspend fun awaitConnected(timeoutMs: Long = 4000): Boolean {
+        connect()
+        var waited = 0L
+        while (controller == null && waited < timeoutMs) {
+            delay(50)
+            waited += 50
+        }
+        return controller != null
+    }
+
+    /** Whether the player has anything loaded. */
+    val hasMedia: Boolean get() = (controller?.mediaItemCount ?: 0) > 0
 
     fun sleep(minutes: Int) = send(Commands.sleep, Bundle().apply { putInt(Commands.ARG_MINUTES, minutes) })
 

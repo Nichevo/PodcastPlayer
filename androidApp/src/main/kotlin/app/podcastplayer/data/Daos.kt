@@ -18,7 +18,8 @@ interface PodcastDao {
            (SELECT COUNT(*) FROM episodes e WHERE e.podcastId = p.id AND e.played = 0) AS unplayedCount,
            (SELECT MAX(publishedAt) FROM episodes e WHERE e.podcastId = p.id) AS latestAt,
            (SELECT COALESCE(SUM(downloadedBytes), 0) FROM episodes e WHERE e.podcastId = p.id) AS downloadedBytes,
-           (SELECT COUNT(*) FROM transcripts t JOIN episodes e ON e.id = t.episodeId WHERE e.podcastId = p.id AND t.status = 3) AS transcriptCount
+           (SELECT COUNT(*) FROM transcripts t JOIN episodes e ON e.id = t.episodeId WHERE e.podcastId = p.id AND t.status = 3) AS transcriptCount,
+           (SELECT COUNT(*) FROM episodes e WHERE e.podcastId = p.id) AS episodeCount
            FROM podcasts p WHERE p.subscribedAt > 0 ORDER BY latestAt DESC"""
     )
     fun observeAllWithCounts(): Flow<List<PodcastWithCounts>>

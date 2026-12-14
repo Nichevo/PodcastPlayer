@@ -10,6 +10,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import app.podcastplayer.widget.PlayerWidgets
 import app.podcastplayer.playback.PlayerConnection
 
 class PodcastApp : Application() {
@@ -28,6 +31,10 @@ class PodcastApp : Application() {
         Downloads.schedulePeriodicSync(this)
         appScope.launch { Exports.schedule(this@PodcastApp, repository.settings.current().export) }
         repairImportedPlayedOnce()
+        // Keep the widgets' Up Next list current while the app is open.
+        appScope.launch {
+            repository.db.queue().observeIds().distinctUntilChanged().drop(1).collect { PlayerWidgets.requestUpdate(this@PodcastApp) }
+        }
     }
 
     /** Earlier versions marked an imported back catalogue played; undo that once. */

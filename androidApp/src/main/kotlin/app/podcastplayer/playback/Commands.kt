@@ -9,6 +9,9 @@ object Commands {
     const val SKIP_AD = "app.podcastplayer.SKIP_AD"
     const val NEXT_EPISODE = "app.podcastplayer.NEXT_EPISODE"
     const val UNDO_AD_SKIP = "app.podcastplayer.UNDO_AD_SKIP"
+    /** Saves the last [ARG_SECONDS] (default 30) as a clip. */
+    const val CLIP_LAST = "app.podcastplayer.CLIP_LAST"
+    const val ARG_SECONDS = "seconds"
 
     const val ARG_MINUTES = "minutes"
 
@@ -30,5 +33,6 @@ object Commands {
     val skipAd = SessionCommand(SKIP_AD, Bundle.EMPTY)
     val nextEpisode = SessionCommand(NEXT_EPISODE, Bundle.EMPTY)
     val undoAdSkip = SessionCommand(UNDO_AD_SKIP, Bundle.EMPTY)
-    val all = listOf(sleep, skipAd, nextEpisode, undoAdSkip)
+    val clipLast = SessionCommand(CLIP_LAST, Bundle.EMPTY)
+    val all = listOf(sleep, skipAd, nextEpisode, undoAdSkip, clipLast)
 }

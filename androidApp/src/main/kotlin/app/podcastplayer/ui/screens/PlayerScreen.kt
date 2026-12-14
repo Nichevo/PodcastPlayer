@@ -61,6 +61,11 @@ import app.podcastplayer.data.AdSegmentEntity
 import app.podcastplayer.playback.Commands
 import app.podcastplayer.playback.PlayerUiState
 import app.podcastplayer.ui.components.Artwork
+import app.podcastplayer.core.audio.SpeechEffects
+import app.podcastplayer.core.audio.VolumeBoost
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 
 /**
  * Full player, laid out for one-handed use on a narrow cover screen:
@@ -93,6 +98,8 @@ fun PlayerScreen(
     onToggleClip: () -> Unit = {},
     onClipLast: (Int) -> Unit = {},
     onCancelClip: () -> Unit = {},
+    effects: SpeechEffects = SpeechEffects(),
+    onEffects: (SpeechEffects) -> Unit = {},
 ) {
     if (state.episodeId == null) {
         EmptyState("Nothing playing", "Pick an episode from Up Next or a podcast page.")
@@ -102,6 +109,7 @@ fun PlayerScreen(
     var scrubPos by remember { mutableFloatStateOf(0f) }
     var speedOpen by remember { mutableStateOf(false) }
     var sleepOpen by remember { mutableStateOf(false) }
+    var effectsOpen by remember { mutableStateOf(false) }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
@@ -110,8 +118,16 @@ fun PlayerScreen(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (onClose != null) IconButton(onClick = onClose) { Icon(Icons.Filled.ExpandMore, "Close player") }
             Spacer(Modifier.weight(1f))
+            IconButton(onClick = { effectsOpen = true }) {
+                Icon(
+                    Icons.Filled.GraphicEq,
+                    "Audio effects",
+                    tint = if (effects.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             IconButton(onClick = { onOpenEpisode(state.episodeId) }) { Icon(Icons.Filled.Info, "Episode details") }
         }
+        if (effectsOpen) EffectsDialog(effects, onEffects) { effectsOpen = false }
         BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Artwork(state.artworkUrl, (maxWidth * 0.75f).coerceAtMost(320.dp), corner = 16.dp)
         }
@@ -252,4 +268,36 @@ fun PlayerScreen(
         }
         Spacer(Modifier.height(24.dp))
     }
+}
+
+/** Volume boost, voice clarity and mono, for every podcast. Changes apply straight away. */
+@Composable
+private fun EffectsDialog(effects: SpeechEffects, onChange: (SpeechEffects) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Audio effects") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Volume boost", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    VolumeBoost.entries.forEach { b ->
+                        FilterChip(selected = effects.boost == b, onClick = { onChange(effects.copy(boost = b)) }, label = { Text(b.label) })
+                    }
+                }
+                SwitchRow("Voice clarity", effects.voiceClarity) { onChange(effects.copy(voiceClarity = it)) }
+                Text(
+                    "Cuts rumble and lifts voices, for traffic, wind and car noise.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SwitchRow("Mono", effects.mono) { onChange(effects.copy(mono = it)) }
+                Text(
+                    "Same sound in both ears, for listening with one earbud.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    )
 }

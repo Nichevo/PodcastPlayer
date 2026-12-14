@@ -14,6 +14,8 @@ import app.podcastplayer.ui.theme.PodcastPlayerTheme
 class MainActivity : ComponentActivity() {
     /** Text shared into the app (a feed or podcast link), shown on the Add screen. */
     private val sharedText = mutableStateOf<String?>(null)
+    /** A screen to open, from a widget or notification: [OPEN_PLAYER] or "episode/<id>". */
+    private val openRoute = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -24,7 +26,12 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
         setContent {
             PodcastPlayerTheme {
-                AppRoot(sharedText = sharedText.value, onSharedTextConsumed = { sharedText.value = null })
+                AppRoot(
+                    sharedText = sharedText.value,
+                    onSharedTextConsumed = { sharedText.value = null },
+                    openRoute = openRoute.value,
+                    onOpenRouteConsumed = { openRoute.value = null },
+                )
             }
         }
     }
@@ -35,9 +42,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
+        intent?.getStringExtra(EXTRA_OPEN)?.let { openRoute.value = it; intent.removeExtra(EXTRA_OPEN) }
         when (intent?.action) {
             Intent.ACTION_SEND -> sharedText.value = intent.getStringExtra(Intent.EXTRA_TEXT)
             Intent.ACTION_VIEW -> sharedText.value = intent.dataString
         }
+    }
+
+    companion object {
+        const val EXTRA_OPEN = "app.podcastplayer.OPEN"
+        const val OPEN_PLAYER = "player"
+        fun episodeRoute(id: Long) = "episode/$id"
     }
 }
