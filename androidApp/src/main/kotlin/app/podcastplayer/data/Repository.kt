@@ -55,6 +55,9 @@ class Repository(
     /** Media volumes remembered per output device (car, earbuds, phone speaker). */
     val deviceVolumes = DeviceVolumeStore(context)
 
+    /** Which version of each feed is stored, so unchanged feeds aren't downloaded again. */
+    private val feedVersions = FeedValidators(context)
+
     /** Transcripts, transcript search and detected ads. */
     val transcripts: TranscriptStore by lazy { TranscriptStore(db, this) }
 
@@ -75,7 +78,8 @@ class Repository(
         db.podcasts().byFeedUrl(feedUrl)?.let { existing ->
             if (existing.isSubscribed) return@withContext existing.id
             // Kept for an episode picked from guest search: subscribe properly now.
-            val parsed = RssParser.parse(feedUrl, Http.getText(feedUrl))
+            val feed = Http.getFeed(feedUrl)!!
+            val parsed = RssParser.parse(feedUrl, feed.text)
             db.podcasts().update(
                 existing.copy(
                     title = parsed.title,
@@ -89,9 +93,11 @@ class Repository(
                 )
             )
             insertEpisodes(existing.id, parsed.episodes)
+            feedVersions.set(existing.id, feed.validator)
             return@withContext existing.id
         }
-        val parsed = RssParser.parse(feedUrl, Http.getText(feedUrl))
+        val feed = Http.getFeed(feedUrl)!!
+        val parsed = RssParser.parse(feedUrl, feed.text)
         val id = db.podcasts().insert(
             PodcastEntity(
                 feedUrl = feedUrl,
@@ -107,33 +113,51 @@ class Repository(
             insertEpisodes(id, parsed.episodes)
         } catch (e: Exception) {
             // Don't leave a subscribed show with no episodes behind: it would look missing.
-            if (db.episodes().forPodcast(id).isEmpty()) db.podcasts().delete(id)
+            if (db.episodes().countForPodcast(id) == 0) db.podcasts().delete(id)
             throw e
         }
+        feedVersions.set(id, feed.validator)
         id
     }
 
-    /** Refreshes one podcast; returns ids of newly inserted episodes. */
+    /**
+     * Refreshes one podcast; returns ids of newly inserted episodes. A feed the server says
+     * hasn't changed since the last successful refresh is not downloaded or parsed again.
+     */
     suspend fun refresh(podcast: PodcastEntity): List<Long> = withContext(Dispatchers.IO) {
         try {
-            val parsed = RssParser.parse(podcast.feedUrl, Http.getText(podcast.feedUrl))
-            db.podcasts().update(
-                podcast.copy(
-                    title = parsed.title,
-                    author = parsed.author ?: podcast.author,
-                    description = parsed.description ?: podcast.description,
-                    imageUrl = parsed.imageUrl ?: podcast.imageUrl,
-                    link = parsed.link ?: podcast.link,
-                    feedUrl = parsed.newFeedUrl?.takeIf { it.startsWith("http") } ?: podcast.feedUrl,
-                    lastRefreshedAt = System.currentTimeMillis(),
-                    lastRefreshError = null,
-                )
+            // Only trust "unchanged" when the last refresh went through cleanly.
+            val known = feedVersions.get(podcast.id).takeIf { podcast.lastRefreshedAt > 0 && podcast.lastRefreshError == null }
+            val feed = Http.getFeed(podcast.feedUrl, known)
+            if (feed == null) {
+                db.podcasts().setRefreshed(podcast.id, System.currentTimeMillis())
+                return@withContext emptyList()
+            }
+            val parsed = RssParser.parse(podcast.feedUrl, feed.text)
+            // Follow a feed that says it has moved, unless that address is already another podcast here.
+            val moved = parsed.newFeedUrl?.trim()?.takeIf { it.startsWith("http") && it != podcast.feedUrl }
+                ?.takeIf { db.podcasts().byFeedUrl(it) == null }
+            // Only the feed's own details are written: settings changed in the meantime are kept.
+            db.podcasts().setFeedInfo(
+                id = podcast.id,
+                title = parsed.title,
+                author = parsed.author ?: podcast.author,
+                description = parsed.description ?: podcast.description,
+                imageUrl = parsed.imageUrl ?: podcast.imageUrl,
+                link = parsed.link ?: podcast.link,
+                feedUrl = moved ?: podcast.feedUrl,
+                at = System.currentTimeMillis(),
             )
             val newIds = insertEpisodes(podcast.id, parsed.episodes)
-            applyRules(podcast, newIds)
+            // A moved feed starts over at its new address; otherwise remember this version.
+            feedVersions.set(podcast.id, feed.validator.takeIf { moved == null })
+            // Rules read the podcast's settings as they are now, not as they were before the download.
+            applyRules(db.podcasts().get(podcast.id) ?: podcast, newIds)
             newIds
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            db.podcasts().update(podcast.copy(lastRefreshError = e.message ?: e.toString()))
+            db.podcasts().setRefreshError(podcast.id, e.message ?: e.toString())
             emptyList()
         }
     }
@@ -193,6 +217,7 @@ class Repository(
         db.transcripts().all().filter { it.episodeId in ids }.forEach { transcripts.delete(it.episodeId) }
         db.episodes().deleteForPodcast(podcastId)
         db.podcasts().delete(podcastId)
+        feedVersions.set(podcastId, null)
     }
 
     suspend fun updatePodcast(p: PodcastEntity) = db.podcasts().update(p)
@@ -525,8 +550,15 @@ class Repository(
     // ---------- Episode state ----------
 
     suspend fun setPlayed(ids: List<Long>, played: Boolean) {
-        db.episodes().setPlayed(ids, played, if (played) System.currentTimeMillis() else null)
-        ids.forEach { log(it, if (played) PlaybackEventType.MARKED_PLAYED else PlaybackEventType.MARKED_UNPLAYED) }
+        val now = System.currentTimeMillis()
+        val type = (if (played) PlaybackEventType.MARKED_PLAYED else PlaybackEventType.MARKED_UNPLAYED).name
+        // In batches: "mark all played" on a long back catalogue is thousands of episodes.
+        ids.chunked(500).forEach { chunk ->
+            db.episodes().setPlayed(chunk, played, if (played) now else null)
+            db.events().insertAll(
+                chunk.map { PlaybackEventEntity(episodeId = it, type = type, atMillis = now, positionMs = 0, speed = 1f, output = AudioOutput.UNKNOWN.name) }
+            )
+        }
         if (played) finished(ids)
     }
 
@@ -570,11 +602,13 @@ class Repository(
         speed: Float = 1f,
         output: AudioOutput = AudioOutput.UNKNOWN,
         device: String? = null,
+        /** When it happened; events are saved in the background, so the caller's clock is the true order. */
+        atMillis: Long = System.currentTimeMillis(),
     ) = db.events().insert(
         PlaybackEventEntity(
             episodeId = episodeId,
             type = type.name,
-            atMillis = System.currentTimeMillis(),
+            atMillis = atMillis,
             positionMs = positionMs,
             toPositionMs = toPositionMs,
             speed = speed,

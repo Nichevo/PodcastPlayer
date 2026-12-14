@@ -75,7 +75,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 val body = resp.body
                 val total = body.contentLength().takeIf { it > 0 } ?: episode.sizeBytes ?: -1
                 var read = 0L
-                var lastReport = 0L
+                var lastPct = 0
+                var lastReportAt = 0L
                 body.byteStream().use { input ->
                     part.outputStream().use { out ->
                         val buf = ByteArray(64 * 1024)
@@ -85,11 +86,17 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                             if (n < 0) break
                             out.write(buf, 0, n)
                             read += n
-                            if (total > 0 && read - lastReport > 512 * 1024) {
-                                lastReport = read
-                                val pct = read.toFloat() / total
-                                dao.setProgress(id, pct)
-                                runCatching { setForeground(foregroundInfo(episode.title, (pct * 100).toInt(), getNow)) }
+                            // Each report rewrites the episode's row, which makes every open list reload:
+                            // report whole steps of 5%, and at most once a second.
+                            if (total > 0) {
+                                val pct = (read * 100 / total).toInt().coerceIn(0, 100)
+                                val now = System.currentTimeMillis()
+                                if (pct >= lastPct + 5 && now - lastReportAt >= 1000) {
+                                    lastPct = pct
+                                    lastReportAt = now
+                                    dao.setProgress(id, pct / 100f)
+                                    runCatching { setForeground(foregroundInfo(episode.title, pct, getNow)) }
+                                }
                             }
                         }
                     }

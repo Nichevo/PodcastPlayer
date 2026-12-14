@@ -11,6 +11,17 @@ import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
+/**
+ * Every episode column except the show notes, which are large (often several KB of HTML each)
+ * and only needed on the episode page. Lists load thousands of rows and are re-read whenever
+ * any episode changes, so they leave the notes out.
+ */
+private const val EP =
+    "e.id, e.podcastId, e.guid, e.title, e.audioUrl, e.mimeType, e.sizeBytes, e.publishedAt, e.durationSec, " +
+        "NULL AS showNotes, e.link, e.imageUrl, e.season, e.episodeNumber, e.episodeType, e.chaptersUrl, " +
+        "e.chaptersJson, e.transcriptsJson, e.personsJson, e.positionMs, e.played, e.playedAt, e.lastPlayedAt, " +
+        "e.favourite, e.downloadState, e.downloadPath, e.downloadedBytes, e.downloadProgress, e.downloadError, e.addedAt"
+
 @Dao
 interface PodcastDao {
     @Query(
@@ -47,13 +58,29 @@ interface PodcastDao {
     @Update
     suspend fun update(p: PodcastEntity)
 
+    /**
+     * What a feed refresh learned. Only these columns are written, so settings changed while
+     * the feed was downloading (speed, folder, auto-download…) are not overwritten.
+     */
+    @Query(
+        """UPDATE podcasts SET title = :title, author = :author, description = :description, imageUrl = :imageUrl,
+           link = :link, feedUrl = :feedUrl, lastRefreshedAt = :at, lastRefreshError = NULL WHERE id = :id"""
+    )
+    suspend fun setFeedInfo(id: Long, title: String, author: String?, description: String?, imageUrl: String?, link: String?, feedUrl: String, at: Long)
+
+    @Query("UPDATE podcasts SET lastRefreshedAt = :at, lastRefreshError = NULL WHERE id = :id")
+    suspend fun setRefreshed(id: Long, at: Long)
+
+    @Query("UPDATE podcasts SET lastRefreshError = :error WHERE id = :id")
+    suspend fun setRefreshError(id: Long, error: String?)
+
     @Query("DELETE FROM podcasts WHERE id = :id")
     suspend fun delete(id: Long)
 }
 
 @Dao
 interface EpisodeDao {
-    @Query("SELECT * FROM episodes WHERE podcastId = :podcastId ORDER BY publishedAt DESC")
+    @Query("SELECT $EP FROM episodes e WHERE e.podcastId = :podcastId ORDER BY e.publishedAt DESC")
     fun observeForPodcast(podcastId: Long): Flow<List<EpisodeEntity>>
 
     @Query(
@@ -63,13 +90,13 @@ interface EpisodeDao {
     fun observeWithPodcast(id: Long): Flow<EpisodeWithPodcast?>
 
     @Query(
-        """SELECT e.*, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
+        """SELECT $EP, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
            FROM episodes e JOIN podcasts p ON p.id = e.podcastId WHERE e.id = :id"""
     )
     suspend fun getWithPodcast(id: Long): EpisodeWithPodcast?
 
     @Query(
-        """SELECT e.*, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
+        """SELECT $EP, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
            FROM episodes e JOIN podcasts p ON p.id = e.podcastId
            ORDER BY e.publishedAt DESC LIMIT :limit"""
     )
@@ -77,21 +104,21 @@ interface EpisodeDao {
 
     /** Episodes from every podcast published since a moment, newest first (the "New" feed). */
     @Query(
-        """SELECT e.*, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
+        """SELECT $EP, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
            FROM episodes e JOIN podcasts p ON p.id = e.podcastId
            WHERE e.publishedAt >= :since AND p.subscribedAt > 0 ORDER BY e.publishedAt DESC LIMIT :limit"""
     )
     fun observeSince(since: Long, limit: Int): Flow<List<EpisodeWithPodcast>>
 
     @Query(
-        """SELECT e.*, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
+        """SELECT $EP, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
            FROM episodes e JOIN podcasts p ON p.id = e.podcastId
            WHERE e.downloadState = 3 ORDER BY e.publishedAt DESC"""
     )
     suspend fun downloaded(): List<EpisodeWithPodcast>
 
     @Query(
-        """SELECT e.*, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
+        """SELECT $EP, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
            FROM episodes e JOIN podcasts p ON p.id = e.podcastId
            ORDER BY e.publishedAt DESC LIMIT :limit"""
     )
@@ -115,10 +142,22 @@ interface EpisodeDao {
     @Query("SELECT * FROM episodes WHERE id IN (:ids)")
     suspend fun getAll(ids: List<Long>): List<EpisodeEntity>
 
-    @Query("SELECT * FROM episodes")
-    suspend fun everything(): List<EpisodeEntity>
+    /** The few columns the storage rules need, for every episode. */
+    @Query("SELECT id, podcastId, publishedAt, downloadState, downloadedBytes, downloadPath, played, favourite, lastPlayedAt FROM episodes")
+    suspend fun storageRows(): List<EpisodeStorageRow>
 
-    @Query("SELECT * FROM episodes WHERE podcastId = :podcastId")
+    /** With show notes (the list queries leave them out). */
+    @Query(
+        """SELECT e.*, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
+           FROM episodes e JOIN podcasts p ON p.id = e.podcastId WHERE e.id IN (:ids)"""
+    )
+    suspend fun withPodcastAndNotesByIds(ids: List<Long>): List<EpisodeWithPodcast>
+
+    @Query("SELECT COUNT(*) FROM episodes WHERE podcastId = :podcastId")
+    suspend fun countForPodcast(podcastId: Long): Int
+
+    /** Without show notes. */
+    @Query("SELECT $EP FROM episodes e WHERE e.podcastId = :podcastId")
     suspend fun forPodcast(podcastId: Long): List<EpisodeEntity>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -148,6 +187,13 @@ interface EpisodeDao {
     )
     suspend fun setDownload(id: Long, state: Int, progress: Float, path: String?, bytes: Long, error: String?)
 
+    /**
+     * Marks an episode as waiting to download, unless it is downloading or already downloaded:
+     * a plan made a moment ago must not undo what a download has done since.
+     */
+    @Query("UPDATE episodes SET downloadState = 1, downloadProgress = 0, downloadError = NULL WHERE id = :id AND downloadState NOT IN (2, 3)")
+    suspend fun markQueued(id: Long): Int
+
     @Query("UPDATE episodes SET downloadProgress = :progress WHERE id = :id")
     suspend fun setProgress(id: Long, progress: Float)
 
@@ -155,7 +201,7 @@ interface EpisodeDao {
     fun observeDownloadedBytes(): Flow<Long>
 
     @Query(
-        """SELECT e.*, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
+        """SELECT $EP, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
            FROM episodes e JOIN podcasts p ON p.id = e.podcastId WHERE e.id IN (:ids)"""
     )
     suspend fun withPodcastByIds(ids: List<Long>): List<EpisodeWithPodcast>
@@ -186,7 +232,7 @@ interface EpisodeDao {
 @Dao
 interface QueueDao {
     @Query(
-        """SELECT e.*, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl, q.position AS position, q.source AS source, q.expiresAt AS expiresAt
+        """SELECT $EP, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl, q.position AS position, q.source AS source, q.expiresAt AS expiresAt
            FROM up_next q JOIN episodes e ON e.id = q.episodeId JOIN podcasts p ON p.id = e.podcastId
            ORDER BY q.position"""
     )
@@ -219,6 +265,9 @@ interface QueueDao {
 interface PlaybackEventDao {
     @Insert
     suspend fun insert(e: PlaybackEventEntity)
+
+    @Insert
+    suspend fun insertAll(list: List<PlaybackEventEntity>)
 
     @Query("SELECT * FROM playback_events ORDER BY atMillis")
     suspend fun all(): List<PlaybackEventEntity>
@@ -254,7 +303,7 @@ interface PlaylistDao {
     suspend fun deletePlaylist(id: Long)
 
     @Query(
-        """SELECT e.*, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl, x.position AS position, x.source AS source, x.expiresAt AS expiresAt
+        """SELECT $EP, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl, x.position AS position, x.source AS source, x.expiresAt AS expiresAt
            FROM playlist_entries x JOIN episodes e ON e.id = x.episodeId JOIN podcasts p ON p.id = e.podcastId
            WHERE x.playlistId = :playlistId ORDER BY x.position"""
     )
