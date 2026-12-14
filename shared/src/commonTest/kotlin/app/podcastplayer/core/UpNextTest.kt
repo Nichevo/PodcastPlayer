@@ -27,4 +27,15 @@ class UpNextTest {
         assertEquals(3L, UpNext.nextAfter(listOf(1, 2, 3), 2))
         assertNull(UpNext.nextAfter(listOf(1, 2, 3), 3))
     }
+
+    @Test fun pinToTopMovesPlayingEpisodeFirst() =
+        assertEquals(listOf(3L, 1L, 2L, 4L), UpNext.pinToTop(listOf(1, 2, 3, 4), 3))
+
+    @Test fun pinToTopLeavesQueueAloneWhenAlreadyFirstOrMissing() {
+        assertEquals(listOf(1L, 2L), UpNext.pinToTop(listOf(1, 2), 1))
+        assertEquals(listOf(1L, 2L), UpNext.pinToTop(listOf(1, 2), 9))
+    }
+
+    @Test fun playNextAfterPinnedEpisode() =
+        assertEquals(listOf(3L, 4L, 1L, 2L), UpNext.playNext(UpNext.pinToTop(listOf(1, 2, 3, 4), 3), listOf(4), currentId = 3))
 }

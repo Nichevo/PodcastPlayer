@@ -336,6 +336,14 @@ class Repository(
         db.queue().replace(UpNext.move(q, from, to), entries.associateBy { it.episodeId })
     }
 
+    /** Moves the episode that just started playing to the top of Up Next (only if it's in Up Next). */
+    suspend fun pinToTopOfUpNext(id: Long) = queueLock.withLock {
+        val entries = db.queue().entries()
+        val q = entries.sortedBy { it.position }.map { it.episodeId }
+        val pinned = UpNext.pinToTop(q, id)
+        if (pinned != q) db.queue().replace(pinned, entries.associateBy { it.episodeId })
+    }
+
     suspend fun setUpNextOrder(ids: List<Long>) = queueLock.withLock {
         val entries = db.queue().entries()
         db.queue().replace(ids, entries.associateBy { it.episodeId })
