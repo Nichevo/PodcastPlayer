@@ -57,6 +57,9 @@ class Repository(
     /** Listening statistics. */
     val stats: StatsStore by lazy { StatsStore(db) }
 
+    /** Finding episodes with a given guest, here and in podcast directories. */
+    val guests: GuestFinder by lazy { GuestFinder(this) }
+
     /** Saved clips and their audio. */
     val clips: ClipStore by lazy { ClipStore(context, db, this, transcripts) }
     private val playlistLock = Mutex()
@@ -65,7 +68,25 @@ class Repository(
 
     /** Fetches and stores a feed. Returns the podcast id. */
     suspend fun subscribe(feedUrl: String): Long = withContext(Dispatchers.IO) {
-        db.podcasts().byFeedUrl(feedUrl)?.let { return@withContext it.id }
+        db.podcasts().byFeedUrl(feedUrl)?.let { existing ->
+            if (existing.isSubscribed) return@withContext existing.id
+            // Kept for an episode picked from guest search: subscribe properly now.
+            val parsed = RssParser.parse(feedUrl, Http.getText(feedUrl))
+            db.podcasts().update(
+                existing.copy(
+                    title = parsed.title,
+                    author = parsed.author ?: existing.author,
+                    description = parsed.description ?: existing.description,
+                    imageUrl = parsed.imageUrl ?: existing.imageUrl,
+                    link = parsed.link ?: existing.link,
+                    subscribedAt = System.currentTimeMillis(),
+                    lastRefreshedAt = System.currentTimeMillis(),
+                    autoDownload = true,
+                )
+            )
+            insertEpisodes(existing.id, parsed.episodes)
+            return@withContext existing.id
+        }
         val parsed = RssParser.parse(feedUrl, Http.getText(feedUrl))
         val id = db.podcasts().insert(
             PodcastEntity(
@@ -109,15 +130,15 @@ class Repository(
 
     suspend fun refreshAll(): Int = coroutineScope {
         val gate = Semaphore(6)
-        db.podcasts().all().map { p -> async { gate.withPermit { refresh(p).size } } }.awaitAll().sum()
+        db.podcasts().subscribed().map { p -> async { gate.withPermit { refresh(p).size } } }.awaitAll().sum()
     }
 
-    private suspend fun insertEpisodes(podcastId: Long, episodes: List<ParsedEpisode>): List<Long> {
+    internal suspend fun insertEpisodes(podcastId: Long, episodes: List<ParsedEpisode>): List<Long> {
         val rows = episodes.map { it.toEntity(podcastId) }
         return db.episodes().insertAll(rows).filter { it > 0 }
     }
 
-    private fun ParsedEpisode.toEntity(podcastId: Long) = EpisodeEntity(
+    internal fun ParsedEpisode.toEntity(podcastId: Long) = EpisodeEntity(
         podcastId = podcastId,
         guid = guid,
         title = title,
@@ -199,7 +220,7 @@ class Repository(
     suspend fun repairImportedPlayed(): Int = withContext(Dispatchers.IO) { db.episodes().unmarkPlayedWithoutHistory() }
 
     suspend fun exportOpml(): String =
-        Opml.write(db.podcasts().all().map { OpmlFeed(it.title, it.feedUrl) })
+        Opml.write(db.podcasts().subscribed().map { OpmlFeed(it.title, it.feedUrl) })
 
     // ---------- Search ----------
 

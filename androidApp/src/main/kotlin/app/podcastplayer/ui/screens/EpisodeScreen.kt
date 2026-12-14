@@ -19,11 +19,14 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RemoveDone
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.VerticalAlignTop
@@ -45,13 +48,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.fromHtml
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import app.podcastplayer.core.discovery.GuestSearch
 import app.podcastplayer.core.feed.Chapter
+import app.podcastplayer.core.feed.ShowNoteTimes
 import app.podcastplayer.core.feed.Person
 import app.podcastplayer.core.transcript.TranscriptSource
 import app.podcastplayer.core.util.Durations
@@ -71,6 +79,8 @@ fun EpisodeScreen(
     isCurrent: Boolean,
     loadChapters: suspend () -> List<Chapter>,
     persons: List<Person>,
+    /** The podcast's website, shown with the episode's own page. */
+    podcastLink: String? = null,
     onBack: () -> Unit,
     onOpenPodcast: (Long) -> Unit,
     onPlay: () -> Unit,
@@ -90,6 +100,10 @@ fun EpisodeScreen(
     onPlayClip: (ClipEntity) -> Unit = {},
     onShareClip: (ClipEntity) -> Unit = {},
     onDeleteClip: (ClipEntity) -> Unit = {},
+    /** Opens guest search for a name ("" to type one). */
+    onFindGuest: (String) -> Unit = {},
+    /** Plays this episode from a moment (a chapter or a timestamp in the show notes). */
+    onPlayAt: (Long) -> Unit = onSeek,
 ) {
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
@@ -141,13 +155,32 @@ fun EpisodeScreen(
             )
             Text(facts.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-            if (persons.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    persons.forEach { p ->
-                        AssistChip(onClick = {}, label = { Text(listOfNotNull(p.name, p.role).joinToString(" · ")) })
-                    }
+            // People on the episode: tap one to find more episodes with them, in any podcast.
+            val guessed = remember(e.title, persons) { if (persons.isEmpty()) GuestSearch.guessNames(e.title) else emptyList() }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                if (persons.isEmpty() && guessed.isEmpty()) "Hear more from someone on this episode" else "More with…",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                persons.forEach { p ->
+                    AssistChip(
+                        onClick = { onFindGuest(p.name) },
+                        label = { Text(listOfNotNull(p.name, p.role?.replaceFirstChar { it.uppercase() }).joinToString(" · ")) },
+                        leadingIcon = {
+                            if (p.imageUrl != null) Artwork(p.imageUrl, 20.dp, corner = 10.dp) else Icon(Icons.Filled.PersonSearch, null)
+                        },
+                    )
                 }
+                guessed.forEach { name ->
+                    AssistChip(onClick = { onFindGuest(name) }, label = { Text(name) }, leadingIcon = { Icon(Icons.Filled.PersonSearch, null) })
+                }
+                AssistChip(
+                    onClick = { onFindGuest("") },
+                    label = { Text(if (persons.isEmpty() && guessed.isEmpty()) "Find a guest" else "Someone else") },
+                    leadingIcon = { Icon(Icons.Filled.Search, null) },
+                )
             }
 
             Spacer(Modifier.height(12.dp))
@@ -207,7 +240,7 @@ fun EpisodeScreen(
                 Text("Chapters", style = MaterialTheme.typography.titleSmall)
                 chapters.filter { it.toc }.forEach { c ->
                     Row(
-                        Modifier.fillMaxWidth().clickable(enabled = isCurrent) { onSeek((c.startSeconds * 1000).toLong()) }.padding(vertical = 6.dp),
+                        Modifier.fillMaxWidth().clickable { onPlayAt((c.startSeconds * 1000).toLong()) }.padding(vertical = 6.dp),
                     ) {
                         Text(
                             Durations.clock(c.startSeconds.toLong()),
@@ -218,20 +251,51 @@ fun EpisodeScreen(
                         Text(c.title, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
-                if (!isCurrent) Text("Start playing to jump to a chapter.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
             Spacer(Modifier.height(16.dp))
             HorizontalDivider()
             Spacer(Modifier.height(12.dp))
             val linkColor = MaterialTheme.colorScheme.primary
-            val notes = remember(e.showNotes) {
-                AnnotatedString.fromHtml(
+            val linkStyles = TextLinkStyles(style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))
+            val notes = remember(e.showNotes, e.durationSec) {
+                val base = AnnotatedString.fromHtml(
                     (e.showNotes ?: "No show notes.").let { if ('<' in it) it else it.replace("\n", "<br>") },
-                    linkStyles = TextLinkStyles(style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)),
+                    linkStyles = linkStyles,
                 )
+                // Timestamps in the notes ("12:34 Topic") play from that moment.
+                buildAnnotatedString {
+                    append(base)
+                    ShowNoteTimes.find(base.text, e.durationSec).forEach { t ->
+                        if (base.getLinkAnnotations(t.start, t.end).isEmpty()) {
+                            addLink(
+                                LinkAnnotation.Clickable("t${t.start}", linkStyles) { onPlayAt(t.seconds * 1000) },
+                                t.start, t.end,
+                            )
+                        }
+                    }
+                }
             }
             Text(notes, style = MaterialTheme.typography.bodyMedium)
+
+            // The episode's and the show's web pages, where publishers put more links and details.
+            val uri = LocalUriHandler.current
+            val pages = listOfNotNull(
+                e.link?.takeIf { it.startsWith("http") }?.let { "Episode web page" to it },
+                podcastLink?.takeIf { it.startsWith("http") && it != e.link }?.let { "Podcast website" to it },
+            )
+            if (pages.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    pages.forEach { (label, url) ->
+                        AssistChip(
+                            onClick = { runCatching { uri.openUri(url) } },
+                            label = { Text(label) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null) },
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(80.dp))
         }
     }

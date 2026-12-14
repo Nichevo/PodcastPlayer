@@ -46,6 +46,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import app.podcastplayer.ui.components.LocalTranscriptStatus
 import app.podcastplayer.ui.components.MiniPlayer
+import app.podcastplayer.core.playback.PlaybackEventType
 import app.podcastplayer.core.transcript.Transcripts
 import app.podcastplayer.data.toModel
 import app.podcastplayer.ui.screens.ClipsScreen
@@ -65,6 +66,8 @@ import app.podcastplayer.ui.screens.SmartPlaylistEditorScreen
 import app.podcastplayer.ui.screens.SmartPlaylistScreen
 import app.podcastplayer.ui.screens.newRule
 import app.podcastplayer.ui.screens.EpisodeScreen
+import app.podcastplayer.ui.screens.GuestActions
+import app.podcastplayer.ui.screens.GuestScreen
 import app.podcastplayer.ui.screens.PlayerScreen
 import app.podcastplayer.ui.screens.PodcastScreen
 import app.podcastplayer.ui.screens.PodcastSettingsDialog
@@ -390,6 +393,7 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                         onSubmit = { text -> vm.submitAddInput(text) { id -> nav.navigate("podcast/$id") } },
                         onSubscribe = { url -> vm.subscribe(url) { id -> nav.navigate("podcast/$id") } },
                         onImportOpml = vm::importOpml,
+                        onFindGuest = { nav.navigate("guest") },
                     )
                 }
                 composable("settings") {
@@ -442,6 +446,7 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                         onOpenSettings = { showSettings = true },
                         onAddToPlaylist = { addToPlaylist = it },
                         swipe = swipe,
+                        onSubscribe = { podcast?.let { p -> vm.subscribe(p.feedUrl) {} } },
                     )
                     val p = podcast
                     if (showSettings && p != null) {
@@ -484,6 +489,31 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                         onSaveClip = { start, end, text -> vm.saveClip(id, start, end, text) },
                     )
                 }
+                composable(
+                    "guest?name={name}",
+                    arguments = listOf(navArgument("name") { type = NavType.StringType; defaultValue = "" }),
+                ) { entry ->
+                    val guest by vm.guest.collectAsStateWithLifecycle()
+                    val guestBusy by vm.guestBusy.collectAsStateWithLifecycle()
+                    val openEpisode: (Long) -> Unit = { nav.navigate("episode/$it") }
+                    GuestScreen(
+                        initialName = entry.arguments?.getString("name").orEmpty(),
+                        results = guest,
+                        busy = guestBusy,
+                        subscribedFeeds = podcasts.map { it.podcast.feedUrl }.toSet(),
+                        onSearch = { vm.searchGuest(it) },
+                        onBack = { nav.popBackStack() },
+                        onOpenSettings = { nav.navigate("settings") { launchSingleTop = true } },
+                        actions = GuestActions(
+                            open = { g -> vm.withGuestEpisode(g) { openEpisode(it) } },
+                            play = vm::guestPlay,
+                            playNext = vm::guestPlayNext,
+                            playLast = vm::guestPlayLast,
+                            download = vm::guestDownload,
+                            subscribe = { g -> vm.subscribe(g.feedUrl) { id -> nav.navigate("podcast/$id") } },
+                        ),
+                    )
+                }
                 composable("search") {
                     TranscriptSearchScreen(
                         hits = hits,
@@ -511,11 +541,15 @@ fun AppRoot(sharedText: String?, onSharedTextConsumed: () -> Unit, vm: MainViewM
                     val transcript by remember(id) { vm.transcript(id) }.collectAsStateWithLifecycle(null)
                     val episodeClips by remember(id) { vm.clipsFor(id) }.collectAsStateWithLifecycle(emptyList())
                     val e = item?.episode
+                    val podcastOfEpisode by remember(e?.podcastId) { vm.podcast(e?.podcastId ?: 0) }.collectAsStateWithLifecycle(null)
                     EpisodeScreen(
                         item = item,
                         isCurrent = player.episodeId == id,
                         loadChapters = { e?.let { vm.chapters(it) } ?: emptyList() },
                         persons = e?.let { vm.persons(it) } ?: emptyList(),
+                        onFindGuest = { name -> nav.navigate("guest?name=" + android.net.Uri.encode(name)) },
+                        onPlayAt = { vm.playFrom(id, it, PlaybackEventType.SEEK) },
+                        podcastLink = podcastOfEpisode?.link,
                         onBack = { nav.popBackStack() },
                         onOpenPodcast = { nav.navigate("podcast/$it") },
                         onPlay = { vm.play(id) },
