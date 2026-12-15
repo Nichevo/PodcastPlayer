@@ -542,6 +542,7 @@ fun AppRoot(
                         onTranscriptionChanged = { vm.scheduleTranscription() },
                         onOpenClips = { nav.navigate("clips") },
                         onOpenStats = { nav.navigate("stats") },
+                        onOpenHistory = { nav.navigate("history") },
                         onExportSettings = vm::updateExportSettings,
                         onPickExportFolder = vm::setExportFolder,
                         onConnectDropbox = vm::connectDropbox,
