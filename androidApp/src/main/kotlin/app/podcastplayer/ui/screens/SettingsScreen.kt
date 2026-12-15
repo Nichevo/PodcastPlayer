@@ -56,8 +56,91 @@ import app.podcastplayer.core.transcript.WhisperModels
 import app.podcastplayer.data.AppSettings
 import app.podcastplayer.data.PodcastWithCounts
 import app.podcastplayer.ui.components.Format
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import app.podcastplayer.data.ExportTargetKind
+import kotlin.math.max
 
 private const val GB = 1024L * 1024 * 1024
+
+/** The sub-pages of Settings, in the order and groups the main list shows them. */
+private enum class SettingsPage(val title: String, val group: String, val icon: ImageVector) {
+    PLAYBACK("Playback", "Listening", Icons.Filled.PlayArrow),
+    PLAYER("Player & gestures", "Listening", Icons.Filled.TouchApp),
+    DEVICES("Devices", "Listening", Icons.Filled.Headphones),
+    DOWNLOADS("Downloads & storage", "Episodes", Icons.Filled.Download),
+    TRANSCRIPTS("Transcripts & ads", "Episodes", Icons.Filled.Subtitles),
+    SEARCH("Search & discovery", "Episodes", Icons.Filled.Search),
+    DATA("Stats, history & clips", "Your data", Icons.Filled.BarChart),
+    BACKUP("Backup & export", "Your data", Icons.Filled.CloudUpload),
+    HELP("Help & problems", "Your data", Icons.AutoMirrored.Filled.HelpOutline),
+}
+
+/** Every setting by name, so search can jump straight to the page that has it. */
+private val SETTINGS_INDEX: List<Pair<String, SettingsPage>> = listOf(
+    "Default speed" to SettingsPage.PLAYBACK,
+    "Skip silence" to SettingsPage.PLAYBACK,
+    "Rewind after a long pause" to SettingsPage.PLAYBACK,
+    "Skip back / forward seconds" to SettingsPage.PLAYBACK,
+    "Skip ad seconds" to SettingsPage.PLAYBACK,
+    "Headset and car buttons" to SettingsPage.PLAYBACK,
+    "Player buttons" to SettingsPage.PLAYER,
+    "Swipe actions" to SettingsPage.PLAYER,
+    "Volume per device" to SettingsPage.DEVICES,
+    "Bluetooth, car, headphones" to SettingsPage.DEVICES,
+    "Pause automatic downloads" to SettingsPage.DOWNLOADS,
+    "Wi-Fi / cellular downloads" to SettingsPage.DOWNLOADS,
+    "Only download while charging" to SettingsPage.DOWNLOADS,
+    "Delete after playing" to SettingsPage.DOWNLOADS,
+    "Keep favourites" to SettingsPage.DOWNLOADS,
+    "Episodes to keep per podcast" to SettingsPage.DOWNLOADS,
+    "Storage cap" to SettingsPage.DOWNLOADS,
+    "Free space" to SettingsPage.DOWNLOADS,
+    "Clean up now" to SettingsPage.DOWNLOADS,
+    "Publisher transcripts" to SettingsPage.TRANSCRIPTS,
+    "Transcribe on the phone (Whisper)" to SettingsPage.TRANSCRIPTS,
+    "Transcription model" to SettingsPage.TRANSCRIPTS,
+    "Mark ads" to SettingsPage.TRANSCRIPTS,
+    "Podcast Index key" to SettingsPage.SEARCH,
+    "Listening stats" to SettingsPage.DATA,
+    "Listening history" to SettingsPage.DATA,
+    "Clips" to SettingsPage.DATA,
+    "Nightly export (folder or Dropbox)" to SettingsPage.BACKUP,
+    "Export OPML (subscriptions)" to SettingsPage.BACKUP,
+    "Crash report" to SettingsPage.HELP,
+    "Version" to SettingsPage.HELP,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,6 +163,7 @@ fun SettingsScreen(
     onTranscriptionChanged: () -> Unit = {},
     onOpenClips: () -> Unit = {},
     onOpenStats: () -> Unit = {},
+    onOpenHistory: () -> Unit = {},
     onExportSettings: ((app.podcastplayer.data.ExportSettings) -> app.podcastplayer.data.ExportSettings) -> Unit = {},
     onPickExportFolder: (Uri) -> Unit = {},
     onConnectDropbox: (String) -> Unit = {},
@@ -93,77 +177,247 @@ fun SettingsScreen(
     onForgetAllVolumes: () -> Unit = {},
     onShowCrashReport: () -> Unit = {},
 ) {
-    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-opml")) { uri -> uri?.let(onExportOpml) }
-    val d = settings.download
+    var pageName by rememberSaveable { mutableStateOf<String?>(null) }
+    val page = pageName?.let { n -> SettingsPage.entries.firstOrNull { it.name == n } }
+    BackHandler(enabled = page != null) { pageName = null }
+
+    if (page == null) {
+        SettingsHome(
+            settings = settings,
+            downloadedBytes = downloadedBytes,
+            eventCount = eventCount,
+            transcribedCount = transcribedCount,
+            volumes = rememberedVolumes.size,
+            onOpen = { pageName = it.name },
+        )
+        return
+    }
 
     Column(Modifier.fillMaxSize()) {
+        TopAppBar(title = { Text(page.title) }, navigationIcon = { BackButton { pageName = null } })
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+            when (page) {
+                SettingsPage.PLAYBACK -> PlaybackPage(settings, onUpdate)
+                SettingsPage.PLAYER -> PlayerPage(settings, onUpdate, onEditSwipes)
+                SettingsPage.DEVICES -> SettingsCard(null) {
+                    Column(Inset) { DeviceVolumesSection(
+                        enabled = settings.rememberDeviceVolume,
+                        volumes = rememberedVolumes,
+                        onToggle = { v -> onUpdate { it.copy(rememberDeviceVolume = v) } },
+                        onForget = onForgetVolume,
+                        onForgetAll = onForgetAllVolumes,
+                    ) }
+                }
+                SettingsPage.DOWNLOADS -> DownloadsPage(settings, downloadedBytes, podcasts, onUpdate, onCleanUp, onPauseAutoDownloads)
+                SettingsPage.TRANSCRIPTS -> TranscriptsPage(
+                    settings, onUpdate, transcribedCount, transcribingNow, installedModels, modelDownload,
+                    onDownloadModel, onCancelModelDownload, onDeleteModel, onStopTranscription, onTranscriptionChanged,
+                )
+                SettingsPage.SEARCH -> SearchPage(settings, onUpdate)
+                SettingsPage.DATA -> SettingsCard(null) {
+                    NavRow("Listening stats", "Time of day, months, favourite shows over time", onOpenStats)
+                    NavRow("Listening history", "Every episode you've played, day by day", onOpenHistory)
+                    NavRow("Your clips", "Clips saved from the player", onOpenClips)
+                    Hint("${"%,d".format(eventCount)} listening events recorded. Everything you play is kept on the phone.")
+                }
+                SettingsPage.BACKUP -> {
+                    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-opml")) { uri -> uri?.let(onExportOpml) }
+                    SettingsCard("Nightly export") {
+                        Column(Inset) { ExportSection(
+                            s = settings.export,
+                            onChange = onExportSettings,
+                            onPickFolder = onPickExportFolder,
+                            onConnectDropbox = onConnectDropbox,
+                            onFinishDropbox = onFinishDropbox,
+                            onExportNow = onExportNow,
+                        ) }
+                    }
+                    SettingsCard("Subscriptions") {
+                        NavRow("Export OPML", "A file other podcast apps can import") { export.launch("podcastplayer-subscriptions.opml") }
+                    }
+                }
+                SettingsPage.HELP -> SettingsCard(null) {
+                    NavRow("Crash report", "If the app closes by itself, the reason is saved here so it can be shared and fixed", onShowCrashReport)
+                    Hint("PodcastPlayer ${BuildConfig.VERSION_NAME}")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsHome(
+    settings: AppSettings,
+    downloadedBytes: Long,
+    eventCount: Int,
+    transcribedCount: Int,
+    volumes: Int,
+    onOpen: (SettingsPage) -> Unit,
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val d = settings.download
+    val summaries = mapOf(
+        SettingsPage.PLAYBACK to listOfNotNull(
+            "${Speed.label(settings.defaultSpeed)} default",
+            "skip ${settings.skipBackSeconds}s / ${settings.skipForwardSeconds}s",
+            if (settings.skipSilence) "skip silence on" else null,
+        ).joinToString(" · "),
+        SettingsPage.PLAYER to "Player buttons, swipe actions",
+        SettingsPage.DEVICES to when {
+            !settings.rememberDeviceVolume -> "Volume per device off"
+            volumes == 0 -> "Volume per device, no devices yet"
+            else -> "Volume remembered for $volumes device" + if (volumes == 1) "" else "s"
+        },
+        SettingsPage.DOWNLOADS to listOf(
+            when (d.network) {
+                NetworkPolicy.WIFI_ONLY -> "Wi-Fi only"
+                NetworkPolicy.WIFI_AND_CELLULAR -> "Wi-Fi + cellular"
+                NetworkPolicy.NEVER -> "No auto-downloads"
+            },
+            "${Format.bytes(downloadedBytes)} of ${Format.bytes(d.storageCapBytes)} used",
+        ).joinToString(" · "),
+        SettingsPage.TRANSCRIPTS to listOfNotNull(
+            if (settings.onDeviceTranscription) WhisperModels.byId(settings.whisperModel).label.substringBefore(" (") else "On-phone transcripts off",
+            "$transcribedCount transcribed",
+            if (settings.detectAds) "ads marked" else null,
+        ).joinToString(" · "),
+        SettingsPage.SEARCH to if (settings.podcastIndexKey.isNotBlank()) "Podcast Index" else "Apple directory (add a Podcast Index key)",
+        SettingsPage.DATA to "${"%,d".format(eventCount)} events recorded",
+        SettingsPage.BACKUP to when (settings.export.target) {
+            ExportTargetKind.DROPBOX -> "Nightly to Dropbox"
+            ExportTargetKind.FOLDER -> "Nightly to ${settings.export.folderName.ifBlank { "a folder" }}"
+            else -> "Nightly export off"
+        } + " · OPML",
+        SettingsPage.HELP to "Crash report · version ${BuildConfig.VERSION_NAME}",
+    )
+    Column(Modifier.fillMaxSize()) {
         TopAppBar(title = { Text("Settings") })
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-            Section("Downloads")
-            PauseAutoDownloads(d.autoPausedUntil, onPauseAutoDownloads)
-            Spacer(Modifier.height(8.dp))
-            Text("Download new episodes over", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(
-                    NetworkPolicy.WIFI_ONLY to "Wi-Fi only",
-                    NetworkPolicy.WIFI_AND_CELLULAR to "Wi-Fi + cellular",
-                    NetworkPolicy.NEVER to "Never",
-                ).forEach { (policy, label) ->
-                    FilterChip(
-                        selected = d.network == policy,
-                        onClick = { onUpdate { it.copy(download = it.download.copy(network = policy)) } },
-                        label = { Text(label) },
-                    )
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+            TextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search settings") },
+                leadingIcon = { Icon(Icons.Filled.Search, null) },
+                trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Clear") } },
+                singleLine = true,
+                shape = RoundedCornerShape(28.dp),
+                colors = TextFieldDefaults.colors(
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+            val q = query.trim()
+            if (q.isNotEmpty()) {
+                val hits = SettingsPage.entries.filter { it.title.contains(q, ignoreCase = true) }.map { it.title to it } +
+                    SETTINGS_INDEX.filter { (label, p) -> label.contains(q, ignoreCase = true) || p.title.contains(q, ignoreCase = true) }
+                if (hits.isEmpty()) {
+                    Hint("No setting matches \"$q\".", Modifier.padding(16.dp))
+                } else {
+                    SettingsCard(null) {
+                        hits.distinct().forEach { (label, p) -> NavRow(label, p.title) { onOpen(p) } }
+                    }
+                }
+                return@Column
+            }
+            SettingsPage.entries.groupBy { it.group }.forEach { (group, pages) ->
+                SettingsCard(group) {
+                    pages.forEach { p ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { onOpen(p) }.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier.size(38.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center,
+                            ) { Icon(p.icon, null, tint = MaterialTheme.colorScheme.primary) }
+                            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                                Text(p.title, style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    summaries[p].orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.outline)
+                        }
+                    }
                 }
             }
-            Text(
-                "\"Get now\" on any episode downloads it once on cellular, whatever this says.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            SwitchRow("Only while charging", d.requireCharging) { v -> onUpdate { it.copy(download = it.download.copy(requireCharging = v)) } }
-            SwitchRow("Delete episodes after playing", d.deleteAfterPlayed) { v -> onUpdate { it.copy(download = it.download.copy(deleteAfterPlayed = v)) } }
-            SwitchRow("Never auto-delete favourites", d.keepFavourites) { v -> onUpdate { it.copy(download = it.download.copy(keepFavourites = v)) } }
+        }
+    }
+}
 
-            Text("Keep the latest ${d.keepLatestPerPodcast} episodes of each podcast, plus everything in Up Next", style = MaterialTheme.typography.labelLarge)
-            Slider(
-                value = d.keepLatestPerPodcast.toFloat(),
-                onValueChange = { v -> onUpdate { it.copy(download = it.download.copy(keepLatestPerPodcast = v.toInt())) } },
-                valueRange = 0f..10f,
-                steps = 9,
-            )
+/** A labelled, rounded group of settings. Rows inside bring their own padding. */
+@Composable
+private fun SettingsCard(title: String?, content: @Composable ColumnScope.() -> Unit) {
+    if (title != null) {
+        Text(
+            title.uppercase(),
+            Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 6.dp),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    } else {
+        Spacer(Modifier.height(8.dp))
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer).padding(vertical = 6.dp),
+        content = content,
+    )
+}
 
-            Section("Storage")
-            Text(
-                "Using ${Format.bytes(downloadedBytes)} of ${Format.bytes(d.storageCapBytes)}",
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text("Storage cap: ${d.storageCapBytes / GB} GB", style = MaterialTheme.typography.labelLarge)
-            Slider(
-                value = (d.storageCapBytes / GB).toFloat(),
-                onValueChange = { v -> onUpdate { it.copy(download = it.download.copy(storageCapBytes = v.toLong().coerceAtLeast(1) * GB)) } },
-                valueRange = 1f..256f,
-            )
-            Text("Always leave ${d.minFreeBytes / GB} GB free on the phone", style = MaterialTheme.typography.labelLarge)
-            Slider(
-                value = (d.minFreeBytes / GB).toFloat(),
-                onValueChange = { v -> onUpdate { it.copy(download = it.download.copy(minFreeBytes = v.toLong() * GB)) } },
-                valueRange = 0f..32f,
-            )
-            OutlinedButton(onClick = onCleanUp) { Text("Clean up now") }
-            Spacer(Modifier.height(8.dp))
-            podcasts.filter { it.downloadedBytes > 0 }.sortedByDescending { it.downloadedBytes }.take(15).forEach {
-                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                    Text(it.podcast.title, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                    Text(Format.bytes(it.downloadedBytes), style = MaterialTheme.typography.bodySmall)
-                }
-            }
+/** Padding for controls placed straight inside a [SettingsCard]. */
+private val Inset = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
 
-            Section("Playback")
-            // Dragging moves a local value; the setting is saved once, on release, so the thumb
-            // doesn't fight the stored value while saves are in flight.
-            var speedDraft by remember(settings.defaultSpeed) { mutableStateOf(settings.defaultSpeed) }
-            Text("Default speed ${Speed.label(speedDraft)}", style = MaterialTheme.typography.labelLarge)
+@Composable
+private fun Hint(text: String, modifier: Modifier = Inset) {
+    Text(text, modifier, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun NavRow(title: String, detail: String?, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.outline)
+    }
+}
+
+@Composable
+private fun CardSwitch(label: String, checked: Boolean, detail: String? = null, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun PlaybackPage(settings: AppSettings, onUpdate: ((AppSettings) -> AppSettings) -> Unit) {
+    SettingsCard("Speed") {
+        // Dragging moves a local value; the setting is saved once, on release, so the thumb
+        // doesn't fight the stored value while saves are in flight.
+        var speedDraft by remember(settings.defaultSpeed) { mutableStateOf(settings.defaultSpeed) }
+        Column(Inset) {
+            Text("Default speed ${Speed.label(speedDraft)}", style = MaterialTheme.typography.bodyLarge)
             Slider(
                 value = speedDraft,
                 onValueChange = { v -> speedDraft = Speed.normalize(v) },
@@ -179,175 +433,262 @@ fun SettingsScreen(
                     )
                 }
             }
-            SwitchRow("Skip silence", settings.skipSilence) { v -> onUpdate { it.copy(skipSilence = v) } }
-            SwitchRow("Rewind a little after a long pause", settings.rewindOnResume) { v -> onUpdate { it.copy(rewindOnResume = v) } }
+        }
+        CardSwitch("Skip silence", settings.skipSilence) { v -> onUpdate { it.copy(skipSilence = v) } }
+        CardSwitch("Rewind a little after a long pause", settings.rewindOnResume) { v -> onUpdate { it.copy(rewindOnResume = v) } }
+    }
+    SettingsCard("Skipping") {
+        Column(Inset) {
             SecondsChooser("Skip back", settings.skipBackSeconds, listOf(5, 10, 15, 30)) { v -> onUpdate { it.copy(skipBackSeconds = v) } }
             SecondsChooser("Skip forward", settings.skipForwardSeconds, listOf(10, 15, 30, 45, 60)) { v -> onUpdate { it.copy(skipForwardSeconds = v) } }
             SecondsChooser("Skip ad", settings.adSkipSeconds, listOf(30, 60, 90)) { v -> onUpdate { it.copy(adSkipSeconds = v) } }
-            Text(
-                "Headset and car next / previous buttons skip forward and back within the episode.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        }
+        Hint("Headset and car next / previous buttons skip forward and back within the episode.")
+    }
+}
 
-            Section("Volume per device")
-            DeviceVolumesSection(
-                enabled = settings.rememberDeviceVolume,
-                volumes = rememberedVolumes,
-                onToggle = { v -> onUpdate { it.copy(rememberDeviceVolume = v) } },
-                onForget = onForgetVolume,
-                onForgetAll = onForgetAllVolumes,
-            )
+@Composable
+private fun PlayerPage(settings: AppSettings, onUpdate: ((AppSettings) -> AppSettings) -> Unit, onEditSwipes: () -> Unit) {
+    var editShelf by remember { mutableStateOf(false) }
+    SettingsCard("Player buttons") {
+        NavRow(
+            "Change player buttons",
+            settings.playerShelf.joinToString(", ") { it.label }.ifEmpty { "None" },
+        ) { editShelf = true }
+        Hint("Swipe the player sideways for the transcript, chapters and show notes.")
+    }
+    SettingsCard("Swipe actions") {
+        NavRow("Change swipe actions", "Right: ${settings.swipeRight.label} · Left: ${settings.swipeLeft.label}", onEditSwipes)
+        Hint("Used on the New tab, podcast pages and smart playlists.")
+    }
+    if (editShelf) {
+        ShelfDialog(
+            current = settings.playerShelf,
+            onSave = { b -> onUpdate { it.copy(playerShelf = b) }; editShelf = false },
+            onDismiss = { editShelf = false },
+        )
+    }
+}
 
-            Section("Transcripts and ads")
-            SwitchRow("Get the publisher's transcript when an episode downloads", settings.fetchFeedTranscripts) { v ->
-                onUpdate { it.copy(fetchFeedTranscripts = v) }
-            }
-            SwitchRow("Transcribe on the phone", settings.onDeviceTranscription) { v ->
-                onUpdate { it.copy(onDeviceTranscription = v) }
-                onTranscriptionChanged()
-            }
-            Text(
-                "Free and private: Whisper runs on the phone, Up Next first, for downloaded episodes without a publisher transcript. " +
-                    "Podcasts set to skip ads automatically are always transcribed on the phone, because inserted ads move the timings.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DownloadsPage(
+    settings: AppSettings,
+    downloadedBytes: Long,
+    podcasts: List<PodcastWithCounts>,
+    onUpdate: ((AppSettings) -> AppSettings) -> Unit,
+    onCleanUp: () -> Unit,
+    onPauseAutoDownloads: (Long) -> Unit,
+) {
+    val d = settings.download
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { PauseAutoDownloads(d.autoPausedUntil, onPauseAutoDownloads) }
+    SettingsCard("When to download") {
+        Column(Inset) {
+            Text("New episodes over", style = MaterialTheme.typography.bodyLarge)
+            val options = listOf(
+                NetworkPolicy.WIFI_ONLY to "Wi-Fi only",
+                NetworkPolicy.WIFI_AND_CELLULAR to "Wi-Fi + cellular",
+                NetworkPolicy.NEVER to "Never",
             )
-            SwitchRow("Only while charging", settings.transcribeOnlyWhileCharging) { v ->
-                onUpdate { it.copy(transcribeOnlyWhileCharging = v) }
-                onTranscriptionChanged()
-            }
-            Text("Transcription model", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
-            WhisperModels.all.forEach { m ->
-                val installed = m.id in installedModels
-                val downloading = modelDownload?.takeIf { it.first == m.id }
-                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    RadioButton(
-                        selected = settings.whisperModel == m.id,
-                        onClick = { onUpdate { it.copy(whisperModel = m.id) }; onTranscriptionChanged() },
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                options.forEachIndexed { i, (policy, label) ->
+                    SegmentedButton(
+                        selected = d.network == policy,
+                        onClick = { onUpdate { it.copy(download = it.download.copy(network = policy)) } },
+                        shape = SegmentedButtonDefaults.itemShape(i, options.size),
+                        label = { Text(label, maxLines = 1) },
                     )
-                    Column(Modifier.weight(1f)) {
-                        Text(m.label, style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "${Format.bytes(m.approxBytes)} · ${m.note}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    when {
-                        downloading != null -> TextButton(onClick = onCancelModelDownload) { Text("${(downloading.second * 100).toInt()}% · Cancel") }
-                        installed -> TextButton(onClick = { onDeleteModel(m) }) { Text("Delete") }
-                        else -> TextButton(onClick = { onDownloadModel(m) }) { Text("Download") }
-                    }
                 }
             }
-            if (settings.onDeviceTranscription && settings.whisperModel !in installedModels) {
-                Text(
-                    "Download the chosen model (over Wi-Fi is best) to start transcribing.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-                Text(
-                    "$transcribedCount episodes have transcripts" + if (transcribingNow) " · transcribing now" else "",
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.weight(1f),
-                )
-                if (transcribingNow) TextButton(onClick = onStopTranscription) { Text("Stop") }
-            }
-            SwitchRow("Mark ads", settings.detectAds) { v -> onUpdate { it.copy(detectAds = v) } }
-            Text(
-                "Ads are found in transcripts made on the phone and in chapters titled as ads. They show on the progress bar, " +
-                    "and \"Skip ad\" jumps past them. To skip them without tapping, turn it on in a podcast's settings.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        }
+        Hint("\"Get now\" on any episode downloads it once on cellular, whatever this says.")
+        CardSwitch("Only while charging", d.requireCharging) { v -> onUpdate { it.copy(download = it.download.copy(requireCharging = v)) } }
+    }
+    SettingsCard("What to keep") {
+        CardSwitch("Delete episodes after playing", d.deleteAfterPlayed) { v -> onUpdate { it.copy(download = it.download.copy(deleteAfterPlayed = v)) } }
+        CardSwitch("Never auto-delete favourites", d.keepFavourites) { v -> onUpdate { it.copy(download = it.download.copy(keepFavourites = v)) } }
+        Column(Inset) {
+            Text("Keep the latest ${d.keepLatestPerPodcast} of each podcast", style = MaterialTheme.typography.bodyLarge)
+            Text("plus everything in Up Next", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Slider(
+                value = d.keepLatestPerPodcast.toFloat(),
+                onValueChange = { v -> onUpdate { it.copy(download = it.download.copy(keepLatestPerPodcast = v.toInt())) } },
+                valueRange = 0f..10f,
+                steps = 9,
             )
-            OutlinedButton(onClick = onOpenClips, modifier = Modifier.padding(top = 8.dp)) { Text("Your clips") }
+        }
+    }
+    SettingsCard("Storage") {
+        StorageBar(downloadedBytes, d.storageCapBytes, d.minFreeBytes, podcasts)
+        Column(Inset) {
+            Text("Storage cap: ${d.storageCapBytes / GB} GB", style = MaterialTheme.typography.bodyLarge)
+            Slider(
+                value = (d.storageCapBytes / GB).toFloat(),
+                onValueChange = { v -> onUpdate { it.copy(download = it.download.copy(storageCapBytes = v.toLong().coerceAtLeast(1) * GB)) } },
+                valueRange = 1f..256f,
+            )
+            Text("Always leave ${d.minFreeBytes / GB} GB free on the phone", style = MaterialTheme.typography.bodyLarge)
+            Slider(
+                value = (d.minFreeBytes / GB).toFloat(),
+                onValueChange = { v -> onUpdate { it.copy(download = it.download.copy(minFreeBytes = v.toLong() * GB)) } },
+                valueRange = 0f..32f,
+            )
+        }
+        Text(
+            "Clean up now",
+            Modifier.fillMaxWidth().clickable(onClick = onCleanUp).padding(horizontal = 16.dp, vertical = 12.dp),
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
+}
 
-            Section("Swipe actions")
-            Text(
-                "Swipe right: ${settings.swipeRight.label}. Swipe left: ${settings.swipeLeft.label}. " +
-                    "Used on the New tab, podcast pages and smart playlists.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            OutlinedButton(onClick = onEditSwipes, modifier = Modifier.padding(top = 8.dp)) { Text("Change swipe actions") }
-
-            Section("Player buttons")
-            Text(
-                settings.playerShelf.joinToString(", ") { it.label }.ifEmpty { "None" } +
-                    ". Swipe the player sideways for the transcript, chapters and show notes.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            var editShelf by remember { mutableStateOf(false) }
-            OutlinedButton(onClick = { editShelf = true }, modifier = Modifier.padding(top = 8.dp)) { Text("Change player buttons") }
-            if (editShelf) {
-                ShelfDialog(
-                    current = settings.playerShelf,
-                    onSave = { b -> onUpdate { it.copy(playerShelf = b) }; editShelf = false },
-                    onDismiss = { editShelf = false },
-                )
+/** Used space as one bar split by podcast (the biggest few, then everything else). */
+@Composable
+private fun StorageBar(used: Long, cap: Long, minFree: Long, podcasts: List<PodcastWithCounts>) {
+    val colors = seriesColors()
+    val rest = MaterialTheme.colorScheme.outline
+    val byPodcast = podcasts.filter { it.downloadedBytes > 0 }.sortedByDescending { it.downloadedBytes }
+    val top = byPodcast.take(4)
+    val others = byPodcast.drop(4).sumOf { it.downloadedBytes }
+    val total = max(cap, used).coerceAtLeast(1)
+    Column(Inset) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text("${Format.bytes(used)} of ${Format.bytes(cap)}", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+            Text("leave ${minFree / GB} GB free", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 8.dp).height(10.dp).clip(RoundedCornerShape(5.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            val parts = top.mapIndexed { i, p -> p.downloadedBytes to colors[i % colors.size] } + listOfNotNull(others.takeIf { it > 0 }?.let { it to rest })
+            parts.forEach { (bytes, color) ->
+                val f = bytes.toFloat() / total
+                if (f > 0.002f) Box(Modifier.weight(f).fillMaxSize().background(color))
             }
+            val free = 1f - parts.sumOf { it.first }.toFloat() / total
+            if (free > 0.002f) Spacer(Modifier.weight(free))
+        }
+        if (top.isNotEmpty()) {
+            top.forEachIndexed { i, p ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(colors[i % colors.size]))
+                    Text(p.podcast.title, Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(Format.bytes(p.downloadedBytes), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            if (others > 0) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(rest))
+                    Text("${byPodcast.size - top.size} others", Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.bodySmall)
+                    Text(Format.bytes(others), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
 
-            Section("Search")
+@Composable
+private fun TranscriptsPage(
+    settings: AppSettings,
+    onUpdate: ((AppSettings) -> AppSettings) -> Unit,
+    transcribedCount: Int,
+    transcribingNow: Boolean,
+    installedModels: Set<String>,
+    modelDownload: Pair<String, Float>?,
+    onDownloadModel: (WhisperModel) -> Unit,
+    onCancelModelDownload: () -> Unit,
+    onDeleteModel: (WhisperModel) -> Unit,
+    onStopTranscription: () -> Unit,
+    onTranscriptionChanged: () -> Unit,
+) {
+    SettingsCard("Transcripts") {
+        CardSwitch("Get the publisher's transcript", settings.fetchFeedTranscripts, "When an episode downloads") { v ->
+            onUpdate { it.copy(fetchFeedTranscripts = v) }
+        }
+        CardSwitch("Transcribe on the phone", settings.onDeviceTranscription) { v ->
+            onUpdate { it.copy(onDeviceTranscription = v) }
+            onTranscriptionChanged()
+        }
+        Hint(
+            "Free and private: Whisper runs on the phone, Up Next first, for downloaded episodes without a publisher transcript. " +
+                "Podcasts set to skip ads automatically are always transcribed on the phone, because inserted ads move the timings."
+        )
+        CardSwitch("Only while charging", settings.transcribeOnlyWhileCharging) { v ->
+            onUpdate { it.copy(transcribeOnlyWhileCharging = v) }
+            onTranscriptionChanged()
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 4.dp)) {
             Text(
-                "Search uses Apple's free podcast directory. Add a free Podcast Index key (podcastindex.org) to search that " +
-                    "instead; Find a guest then also finds episodes where the publisher lists someone as a guest.",
+                "$transcribedCount episodes have transcripts" + if (transcribingNow) " · transcribing now" else "",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
             )
-            var key by remember(settings.podcastIndexKey) { mutableStateOf(settings.podcastIndexKey) }
-            var secret by remember(settings.podcastIndexSecret) { mutableStateOf(settings.podcastIndexSecret) }
+            if (transcribingNow) TextButton(onClick = onStopTranscription) { Text("Stop") }
+        }
+    }
+    SettingsCard("Transcription model") {
+        WhisperModels.all.forEach { m ->
+            val installed = m.id in installedModels
+            val downloading = modelDownload?.takeIf { it.first == m.id }
+            Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(
+                    selected = settings.whisperModel == m.id,
+                    onClick = { onUpdate { it.copy(whisperModel = m.id) }; onTranscriptionChanged() },
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(m.label, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "${Format.bytes(m.approxBytes)} · ${m.note}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                when {
+                    downloading != null -> TextButton(onClick = onCancelModelDownload) { Text("${(downloading.second * 100).toInt()}% · Cancel") }
+                    installed -> TextButton(onClick = { onDeleteModel(m) }) { Text("Delete") }
+                    else -> TextButton(onClick = { onDownloadModel(m) }) { Text("Download") }
+                }
+            }
+        }
+        if (settings.onDeviceTranscription && settings.whisperModel !in installedModels) {
+            Text(
+                "Download the chosen model (over Wi-Fi is best) to start transcribing.",
+                Inset,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+    SettingsCard("Ads") {
+        CardSwitch("Mark ads", settings.detectAds) { v -> onUpdate { it.copy(detectAds = v) } }
+        Hint(
+            "Ads are found in transcripts made on the phone and in chapters titled as ads. They show on the progress bar, " +
+                "and \"Skip ad\" jumps past them. To skip them without tapping, turn it on in a podcast's settings."
+        )
+    }
+}
+
+@Composable
+private fun SearchPage(settings: AppSettings, onUpdate: ((AppSettings) -> AppSettings) -> Unit) {
+    SettingsCard("Podcast directory") {
+        Hint(
+            "Search uses Apple's free podcast directory. Add a free Podcast Index key (podcastindex.org) to search that " +
+                "instead; Find a guest then also finds episodes where the publisher lists someone as a guest."
+        )
+        var key by remember(settings.podcastIndexKey) { mutableStateOf(settings.podcastIndexKey) }
+        var secret by remember(settings.podcastIndexSecret) { mutableStateOf(settings.podcastIndexSecret) }
+        Column(Inset, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(key, { key = it; onUpdate { s -> s.copy(podcastIndexKey = it) } }, label = { Text("Podcast Index API key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(
                 secret, { secret = it; onUpdate { s -> s.copy(podcastIndexSecret = it) } },
                 label = { Text("Podcast Index API secret") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
             )
-
-            Section("Your data")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onOpenStats) { Text("Listening stats") }
-                OutlinedButton(onClick = { export.launch("podcastplayer-subscriptions.opml") }) { Text("Export OPML") }
-            }
-            Text(
-                "$eventCount listening events recorded.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 8.dp),
-            )
-
-            Section("Nightly export")
-            ExportSection(
-                s = settings.export,
-                onChange = onExportSettings,
-                onPickFolder = onPickExportFolder,
-                onConnectDropbox = onConnectDropbox,
-                onFinishDropbox = onFinishDropbox,
-                onExportNow = onExportNow,
-            )
-            Section("Problems")
-            OutlinedButton(onClick = onShowCrashReport) { Text("Crash report") }
-            Text(
-                "If the app closes by itself, the reason is saved here so it can be shared and fixed.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 8.dp),
-            )
-            Spacer(Modifier.height(16.dp))
-            Text("PodcastPlayer ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(32.dp))
         }
     }
-}
-
-@Composable
-private fun Section(title: String) {
-    Spacer(Modifier.height(20.dp))
-    Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-    HorizontalDivider(Modifier.padding(vertical = 6.dp))
 }
 
 /** Quick "stop downloading on this network" switch, e.g. for plane Wi-Fi. "Get now" still works. */

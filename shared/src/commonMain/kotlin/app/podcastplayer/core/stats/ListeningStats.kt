@@ -190,7 +190,7 @@ class ListeningStats(
     val zone: ZoneOffsets,
     val nowMillis: Long,
 ) {
-    private val events = events.sortedBy { it.atMillis }
+    internal val events = events.sortedBy { it.atMillis }
 
     val listens: List<Listen> = SessionBuilder.build(this.events).mapNotNull { toListen(it) }
 
