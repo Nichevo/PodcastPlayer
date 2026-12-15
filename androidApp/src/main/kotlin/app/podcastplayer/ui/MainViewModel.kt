@@ -8,6 +8,15 @@ import app.podcastplayer.PodcastApp
 import app.podcastplayer.core.discovery.GuestEpisode
 import app.podcastplayer.core.discovery.SearchResult
 import app.podcastplayer.data.GuestFinder
+import app.podcastplayer.data.Discovery
+import app.podcastplayer.core.discovery.Recommendations
+import app.podcastplayer.core.discovery.Release
+import app.podcastplayer.core.discovery.ShowFacts
+import app.podcastplayer.core.discovery.ShowInterest
+import app.podcastplayer.core.discovery.ShowInterests
+import app.podcastplayer.core.feed.ParsedPodcast
+import app.podcastplayer.core.stats.EpisodeOutcome
+import app.podcastplayer.core.util.LocalDates
 import app.podcastplayer.core.feed.Chapter
 import app.podcastplayer.data.AppSettings
 import app.podcastplayer.data.DownloadState
@@ -617,6 +626,121 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     fun retryStats() { statsRetry.value++ }
+
+    // ----- Show interest: tidy-up suggestions, "My usual shows", Discover -----
+
+    /**
+     * How much each subscribed show gets listened to. Recomputed when the stats, the subscriptions
+     * or the Keep choices change.
+     */
+    val interests: StateFlow<Map<Long, ShowInterest>?> =
+        combine(stats, podcasts, repo.discover.choices) { s, p, c -> Triple(s, p, c) }
+            .conflate()
+            .map { (s, list, choices) ->
+                if (s == null) return@map null
+                val now = System.currentTimeMillis()
+                val releases = repo.db.episodes().releasesSince(now - 365 * LocalDates.DAY_MS).map { Release(it.podcastId, it.publishedAt) }
+                ShowInterests.compute(
+                    shows = list.map { ShowFacts(it.podcast.id, it.podcast.title, it.podcast.subscribedAt) },
+                    releases = releases,
+                    histories = s.histories.values,
+                    logStartedAt = repo.db.events().firstAt(),
+                    kept = choices.kept,
+                    now = now,
+                )
+            }
+            .flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val discoverChoices = repo.discover.choices
+
+    fun keepShow(id: Long) = repo.discover.updateChoices {
+        it.copy(kept = it.kept + (id to System.currentTimeMillis() + ShowInterests.KEEP_DAYS * LocalDates.DAY_MS))
+    }
+    fun unkeepShow(id: Long) = repo.discover.updateChoices { it.copy(kept = it.kept - id) }
+    fun hideTidyCard() = repo.discover.updateChoices { it.copy(cardHiddenUntil = System.currentTimeMillis() + 30 * LocalDates.DAY_MS) }
+
+    fun unsubscribeAll(ids: List<Long>) = scope.launch {
+        _busy.value = "Unsubscribing"
+        try {
+            ids.forEach { repo.unsubscribe(it) }
+        } finally {
+            _busy.value = null
+        }
+        say(if (ids.size == 1) "Unsubscribed" else "Unsubscribed from ${ids.size} shows")
+    }
+
+    /** Turns off auto-download for the shows and deletes their downloads, except episodes in Up Next. */
+    fun stopDownloads(ids: List<Long>) = scope.launch(Dispatchers.IO) {
+        val queued = repo.db.queue().ids().toSet()
+        var freed = 0L
+        ids.forEach { id ->
+            repo.db.podcasts().get(id)?.let { p -> if (p.autoDownload) repo.updatePodcast(p.copy(autoDownload = false)) }
+            repo.db.episodes().forPodcast(id).filter { it.id !in queued && it.downloadState != DownloadState.NONE }.forEach { e ->
+                Downloads.cancel(getApplication(), e.id)
+                e.downloadPath?.let { File(it).delete() }
+                freed += e.downloadedBytes
+                repo.db.episodes().setDownload(e.id, DownloadState.NONE, 0f, null, 0, null)
+            }
+        }
+        say("Auto-download off · ${android.text.format.Formatter.formatShortFileSize(getApplication(), freed)} freed")
+    }
+
+    private val _discover = MutableStateFlow<Discovery.Page?>(null)
+    /** The Discover page; null until loaded. */
+    val discover: StateFlow<Discovery.Page?> = _discover.asStateFlow()
+    private val _discoverBusy = MutableStateFlow(false)
+    val discoverBusy: StateFlow<Boolean> = _discoverBusy.asStateFlow()
+    private var discoverLoadedAt = 0L
+
+    /** Loads Discover, reusing what was found in the last hour unless [force]. */
+    fun loadDiscover(force: Boolean = false) = scope.launch {
+        if (_discoverBusy.value) return@launch
+        if (!force && _discover.value != null && System.currentTimeMillis() - discoverLoadedAt < 3_600_000) return@launch
+        _discoverBusy.value = true
+        try {
+            val s = stats.value ?: repo.stats.stats()
+            val shows = repo.db.podcasts().subscribed()
+            val interest = interests.value ?: withContext(Dispatchers.Default) {
+                ShowInterests.compute(shows.map { ShowFacts(it.id, it.title, it.subscribedAt) }, emptyList(), s.histories.values, null, emptyMap(), System.currentTimeMillis())
+            }
+            // Starred, clipped and finished episodes say most about taste.
+            val heard = s.histories.values.filter(ShowInterests::isHeard)
+                .sortedByDescending { it.interest * 10 + if (it.outcome == EpisodeOutcome.FINISHED) 5 else 0 }
+                .map { it.episodeId }
+            _discover.value = repo.discovery.load(interest, shows, heard)
+            discoverLoadedAt = System.currentTimeMillis()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            say("Couldn't load Discover: ${e.message ?: e.javaClass.simpleName}")
+        } finally {
+            _discoverBusy.value = false
+        }
+    }
+
+    /** "Not interested": never suggested again. With [forever] false it only leaves this page (just subscribed). */
+    fun dismissSuggestion(feedUrl: String, forever: Boolean = true) {
+        if (forever) repo.discover.updateChoices { it.copy(dismissed = it.dismissed + feedUrl) }
+        val key = Recommendations.feedKey(feedUrl)
+        _discover.value = _discover.value?.let { p ->
+            p.copy(rows = p.rows.map { r -> r.copy(items = r.items.filter { Recommendations.feedKey(it.show.feedUrl) != key }) }.filter { it.items.isNotEmpty() })
+        }
+    }
+
+    private val _preview = MutableStateFlow<Pair<String, ParsedPodcast?>?>(null)
+    /** The show being previewed from Discover: its feed URL, and the parsed feed once loaded. */
+    val preview: StateFlow<Pair<String, ParsedPodcast?>?> = _preview.asStateFlow()
+
+    fun openPreview(feedUrl: String) = scope.launch {
+        _preview.value = feedUrl to null
+        val parsed = runCatching { repo.discovery.preview(feedUrl) }.getOrNull()
+        if (_preview.value?.first == feedUrl) {
+            if (parsed == null) { _preview.value = null; say("Couldn't load that show") } else _preview.value = feedUrl to parsed
+        }
+    }
+
+    fun closePreview() { _preview.value = null }
 
     fun exportStatsZip(uri: Uri) = scope.launch {
         runCatching { Exporter(getApplication(), repo).writeStatsZip(uri) }

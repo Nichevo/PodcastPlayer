@@ -94,6 +94,8 @@ fun RecentScreen(
     onDownload: (List<Long>) -> Unit,
     onRefresh: () -> Unit,
     onAddPodcast: () -> Unit,
+    /** Podcasts you usually play; null while unknown (everything counts as usual). */
+    usualShows: Set<Long>? = null,
 ) {
     val episodes = loaded ?: emptyList()
     var selected by remember { mutableStateOf(setOf<Long>()) }
@@ -103,9 +105,17 @@ fun RecentScreen(
 
     val facts: (EpisodeWithPodcast) -> RecentFacts = { w ->
         val e = w.episode
-        RecentFacts(e.id, w.podcastTitle, e.publishedAt, e.durationSec, e.played, e.positionMs, e.id in swipe.upNextIds || e.id in swipe.inPlaylistIds)
+        RecentFacts(
+            e.id, w.podcastTitle, e.publishedAt, e.durationSec, e.played, e.positionMs, e.id in swipe.upNextIds || e.id in swipe.inPlaylistIds,
+            usual = usualShows?.contains(e.podcastId) ?: true,
+        )
     }
-    val shown = remember(episodes, options, swipe.upNextIds, swipe.inPlaylistIds, now) { RecentFeed.arrange(episodes, options, now, facts) }
+    val shown = remember(episodes, options, swipe.upNextIds, swipe.inPlaylistIds, now, usualShows) { RecentFeed.arrange(episodes, options, now, facts) }
+    // What "My usual shows" is hiding, for the note at the end of the list.
+    val hidden = remember(episodes, options, swipe.upNextIds, swipe.inPlaylistIds, now, usualShows) {
+        if (!options.usualOnly) emptyList()
+        else RecentFeed.arrange(episodes, options.copy(usualOnly = false), now, facts).filter { usualShows?.contains(it.episode.podcastId) == false }
+    }
     val sections = remember(shown, options.sort, now) { RecentFeed.sections(shown, options.sort, now, zone, facts) }
     val listState = rememberLazyListState()
     LaunchedEffect(options.sort, options.window) { listState.scrollToItem(0) }
@@ -182,6 +192,11 @@ fun RecentScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             FilterChip(
+                selected = options.usualOnly,
+                onClick = { onOptions { it.copy(usualOnly = !it.usualOnly) } },
+                label = { Text("My usual shows") },
+            )
+            FilterChip(
                 selected = options.unplayedOnly,
                 onClick = { onOptions { it.copy(unplayedOnly = !it.unplayedOnly) } },
                 label = { Text("Unplayed") },
@@ -203,6 +218,10 @@ fun RecentScreen(
         HorizontalDivider()
 
         if (loaded == null) return
+        if (shown.isEmpty() && hidden.isNotEmpty()) {
+            HiddenNote(hidden.size, hidden.map { it.episode.podcastId }.distinct().size) { onOptions { it.copy(usualOnly = false) } }
+            return
+        }
         if (shown.isEmpty()) {
             EmptyState(
                 "Nothing new",
@@ -254,6 +273,31 @@ fun RecentScreen(
                     }
                 }
             }
+            if (hidden.isNotEmpty()) {
+                item(key = "hidden") {
+                    HiddenNote(hidden.size, hidden.map { it.episode.podcastId }.distinct().size) { onOptions { it.copy(usualOnly = false) } }
+                }
+            }
+        }
+    }
+}
+
+/** "18 more from 7 shows you rarely play · Show", under the list when "My usual shows" hides some. */
+@Composable
+private fun HiddenNote(episodes: Int, shows: Int, onShow: () -> Unit) {
+    Surface(
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth().padding(16.dp),
+    ) {
+        Row(Modifier.padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "$episodes more from $shows ${if (shows == 1) "show" else "shows"} you rarely play",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            androidx.compose.material3.TextButton(onClick = onShow) { Text("Show") }
         }
     }
 }

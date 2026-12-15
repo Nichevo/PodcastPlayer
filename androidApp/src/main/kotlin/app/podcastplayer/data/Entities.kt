@@ -206,6 +206,9 @@ data class EpisodeFactsRow(
     val episodeType: String?,
 )
 
+/** When an episode of a show came out. */
+data class ReleaseRow(val podcastId: Long, val publishedAt: Long)
+
 /** What the storage rules need to know about an episode. */
 data class EpisodeStorageRow(
     val id: Long,
