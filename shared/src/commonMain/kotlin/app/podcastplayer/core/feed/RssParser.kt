@@ -39,6 +39,14 @@ object RssParser {
             listOfNotNull(cat.attr("text")) + cat.childrenNamed("${ns.itunes}:category").mapNotNull { it.attr("text") }
         }.distinct()
 
+        val podroll = channel.childrenNamed("${ns.podcast}:podroll").flatMap { it.childrenNamed("${ns.podcast}:remoteItem") }
+            .filter { (it.attr("medium") ?: "podcast") == "podcast" }
+            .mapNotNull { r ->
+                val guid = r.attr("feedGuid")?.trim()?.ifEmpty { null }
+                val url = r.attr("feedUrl")?.trim()?.takeIf { it.startsWith("http") }
+                if (guid == null && url == null) null else RemoteItem(guid, url, r.attr("title")?.trim()?.ifEmpty { null } ?: r.text.trim().ifEmpty { null })
+            }.distinct()
+
         return ParsedPodcast(
             feedUrl = feedUrl,
             title = channel.childText("title") ?: feedUrl,
@@ -51,6 +59,7 @@ object RssParser {
             categories = categories,
             podcastGuid = channel.childText("${ns.podcast}:guid"),
             newFeedUrl = channel.childText("${ns.itunes}:new-feed-url"),
+            podroll = podroll,
             episodes = episodes,
         )
     }

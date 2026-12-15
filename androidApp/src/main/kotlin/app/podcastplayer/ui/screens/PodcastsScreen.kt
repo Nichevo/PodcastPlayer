@@ -12,6 +12,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BarChart
@@ -68,10 +76,17 @@ fun PodcastsScreen(
     onAdd: () -> Unit = {},
     sort: PodcastSort = PodcastSort.LATEST,
     onSort: (PodcastSort) -> Unit = {},
+    onDiscover: () -> Unit = {},
+    /** Shows suggested for removal; the card shows when there are any. */
+    tidyCount: Int = 0,
+    tidyBytes: Long = 0,
+    onTidy: () -> Unit = {},
+    onHideTidy: () -> Unit = {},
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var folder by rememberSaveable { mutableStateOf<String?>(null) }
     var sortOpen by remember { mutableStateOf(false) }
+    var moreOpen by remember { mutableStateOf(false) }
     val byId = remember(podcasts) { podcasts.associateBy { it.podcast.id } }
     val summaries = remember(podcasts) {
         podcasts.map {
@@ -96,6 +111,7 @@ fun PodcastsScreen(
         TopAppBar(
             title = { Text("Podcasts") },
             actions = {
+                IconButton(onClick = onDiscover) { Icon(Icons.Filled.Explore, "Discover podcasts") }
                 IconButton(onClick = onAdd) { Icon(Icons.Filled.Add, "Add a podcast") }
                 Box {
                     IconButton(onClick = { sortOpen = true }) { Icon(Icons.Filled.Sort, "Sort podcasts") }
@@ -110,8 +126,26 @@ fun PodcastsScreen(
                 }
                 IconButton(onClick = onOpenStats) { Icon(Icons.Filled.BarChart, "Listening stats") }
                 IconButton(onClick = onSearchTranscripts) { Icon(Icons.Filled.Search, "Search transcripts") }
-                IconButton(onClick = onOpenClips) { Icon(Icons.Filled.ContentCut, "Clips") }
-                IconButton(onClick = onRefresh) { Icon(Icons.Filled.Refresh, "Refresh feeds") }
+                Box {
+                    IconButton(onClick = { moreOpen = true }) { Icon(Icons.Filled.MoreVert, "More") }
+                    DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Clips") },
+                            leadingIcon = { Icon(Icons.Filled.ContentCut, null) },
+                            onClick = { moreOpen = false; onOpenClips() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Refresh feeds") },
+                            leadingIcon = { Icon(Icons.Filled.Refresh, null) },
+                            onClick = { moreOpen = false; onRefresh() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Shows you never play") },
+                            leadingIcon = { Icon(Icons.Filled.CleaningServices, null) },
+                            onClick = { moreOpen = false; onTidy() },
+                        )
+                    }
+                }
             },
         )
         if (podcasts.isEmpty()) {
@@ -150,6 +184,11 @@ fun PodcastsScreen(
             contentPadding = PaddingValues(12.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
+            if (tidyCount > 0 && query.isEmpty()) {
+                item(key = "tidy", span = { GridItemSpan(maxLineSpan) }) {
+                    TidyCard(tidyCount, tidyBytes, onTidy, onHideTidy)
+                }
+            }
             items(shown, key = { it.first.podcast.id }) { (p, summary) ->
                 Column(Modifier.padding(6.dp).clickable { onOpen(p.podcast.id) }) {
                     Box {
@@ -188,6 +227,34 @@ fun PodcastsScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+/** "N shows you never play" with a way into the tidy-up list; Later hides it for a month. */
+@Composable
+private fun TidyCard(count: Int, bytes: Long, onReview: () -> Unit, onLater: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().padding(6.dp).clickable(onClick = onReview),
+    ) {
+        Row(Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "$count ${if (count == 1) "show" else "shows"} you never play",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                )
+                Text(
+                    "Nothing played lately" + if (bytes > 0) " · ${android.text.format.Formatter.formatShortFileSize(ctx, bytes)} downloaded" else "",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                )
+            }
+            TextButton(onClick = onLater) { Text("Later") }
+            OutlinedButton(onClick = onReview) { Text("Review") }
         }
     }
 }

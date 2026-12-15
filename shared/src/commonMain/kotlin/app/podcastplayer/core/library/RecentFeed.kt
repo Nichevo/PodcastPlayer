@@ -32,6 +32,8 @@ data class RecentOptions(
     val unplayedOnly: Boolean = true,
     /** Hide episodes already in Up Next or a playlist. */
     val hideQueued: Boolean = false,
+    /** Only shows you usually play (see ShowInterests). */
+    val usualOnly: Boolean = false,
 )
 
 /** What the feed needs to know about one episode. */
@@ -43,6 +45,8 @@ data class RecentFacts(
     val played: Boolean,
     val positionMs: Long,
     val queued: Boolean,
+    /** From a show you usually play. */
+    val usual: Boolean = true,
 )
 
 /** A run of episodes under one heading ("Today", "Yesterday", …). Heading is null when not grouped by day. */
@@ -59,7 +63,8 @@ object RecentFeed {
             val f = facts(it)
             f.publishedAt >= since &&
                 (!options.unplayedOnly || (!f.played && f.positionMs == 0L)) &&
-                (!options.hideQueued || !f.queued)
+                (!options.hideQueued || !f.queued) &&
+                (!options.usualOnly || f.usual)
         }
         val newest = compareByDescending<T> { facts(it).publishedAt }.thenBy { facts(it).id }
         val comparator: Comparator<T> = when (options.sort) {

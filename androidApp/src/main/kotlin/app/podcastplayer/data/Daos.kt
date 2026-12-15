@@ -142,6 +142,10 @@ interface EpisodeDao {
     @Query("SELECT * FROM episodes WHERE id IN (:ids)")
     suspend fun getAll(ids: List<Long>): List<EpisodeEntity>
 
+    /** Release times for working out how much of each show gets played. */
+    @Query("SELECT podcastId, publishedAt FROM episodes WHERE publishedAt >= :since")
+    suspend fun releasesSince(since: Long): List<ReleaseRow>
+
     /** The few columns the storage rules need, for every episode. */
     @Query("SELECT id, podcastId, publishedAt, downloadState, downloadedBytes, downloadPath, played, favourite, lastPlayedAt FROM episodes")
     suspend fun storageRows(): List<EpisodeStorageRow>
@@ -274,6 +278,10 @@ interface PlaybackEventDao {
 
     @Query("SELECT COUNT(*) FROM playback_events")
     fun observeCount(): Flow<Int>
+
+    /** When the listening log starts; null if it is empty. */
+    @Query("SELECT MIN(atMillis) FROM playback_events")
+    suspend fun firstAt(): Long?
 }
 
 @Dao

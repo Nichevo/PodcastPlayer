@@ -17,6 +17,8 @@ data class ParsedPodcast(
     val podcastGuid: String? = null,
     /** itunes:new-feed-url, when the publisher has moved the feed. */
     val newFeedUrl: String? = null,
+    /** Shows the publisher recommends (podcast:podroll). */
+    val podroll: List<RemoteItem> = emptyList(),
     val episodes: List<ParsedEpisode> = emptyList(),
 )
 
@@ -62,3 +64,7 @@ data class Chapter(
 
 @Serializable
 data class Person(val name: String, val role: String? = null, val href: String? = null, val imageUrl: String? = null)
+
+/** A podcast:remoteItem: another feed, named by its podcast:guid and/or its address. */
+@Serializable
+data class RemoteItem(val feedGuid: String? = null, val feedUrl: String? = null, val title: String? = null)

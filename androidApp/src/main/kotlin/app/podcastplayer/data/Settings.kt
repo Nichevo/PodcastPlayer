@@ -137,6 +137,7 @@ class SettingsStore(private val context: Context) {
         val recentWindow = stringPreferencesKey("recent_window")
         val recentUnplayed = booleanPreferencesKey("recent_unplayed_only")
         val recentHideQueued = booleanPreferencesKey("recent_hide_queued")
+        val recentUsualOnly = booleanPreferencesKey("recent_usual_only")
         val swipePlaylist = longPreferencesKey("swipe_playlist_id")
         val swipeRight = stringPreferencesKey("swipe_right")
         val swipeLeft = stringPreferencesKey("swipe_left")
@@ -195,6 +196,7 @@ class SettingsStore(private val context: Context) {
                 window = this[K.recentWindow]?.let { runCatching { RecentWindow.valueOf(it) }.getOrNull() } ?: RecentWindow.WEEK,
                 unplayedOnly = this[K.recentUnplayed] ?: true,
                 hideQueued = this[K.recentHideQueued] ?: false,
+                usualOnly = this[K.recentUsualOnly] ?: false,
             ),
             swipeRight = this[K.swipeRight]?.let { runCatching { SwipeAction.valueOf(it) }.getOrNull() } ?: SwipeAction.PLAY_NEXT,
             swipeLeft = this[K.swipeLeft]?.let { runCatching { SwipeAction.valueOf(it) }.getOrNull() } ?: SwipeAction.PLAY_LAST,
@@ -248,6 +250,7 @@ class SettingsStore(private val context: Context) {
             p[K.recentWindow] = s.recent.window.name
             p[K.recentUnplayed] = s.recent.unplayedOnly
             p[K.recentHideQueued] = s.recent.hideQueued
+            p[K.recentUsualOnly] = s.recent.usualOnly
             p[K.swipePlaylist] = s.swipePlaylistId
             p[K.swipeRight] = s.swipeRight.name
             p[K.swipeLeft] = s.swipeLeft.name

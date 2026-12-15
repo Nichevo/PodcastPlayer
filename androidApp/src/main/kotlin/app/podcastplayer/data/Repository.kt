@@ -68,6 +68,12 @@ class Repository(
     /** Finding episodes with a given guest, here and in podcast directories. */
     val guests: GuestFinder by lazy { GuestFinder(this) }
 
+    /** Per-show genres and podroll, plus Discover and tidy-up choices. */
+    val discover: DiscoverStore by lazy { DiscoverStore(context) }
+
+    /** Recommendations for the Discover page. */
+    val discovery: Discovery by lazy { Discovery(this) }
+
     /** Saved clips and their audio. */
     val clips: ClipStore by lazy { ClipStore(context, db, this, transcripts) }
     private val playlistLock = Mutex()
@@ -94,6 +100,7 @@ class Repository(
                 )
             )
             insertEpisodes(existing.id, parsed.episodes)
+            discover.setMeta(existing.id, parsed)
             feedVersions.set(existing.id, feed.validator)
             return@withContext existing.id
         }
@@ -117,6 +124,7 @@ class Repository(
             if (db.episodes().countForPodcast(id) == 0) db.podcasts().delete(id)
             throw e
         }
+        discover.setMeta(id, parsed)
         feedVersions.set(id, feed.validator)
         id
     }
@@ -129,7 +137,9 @@ class Repository(
         CrashLog.started("feed")
         try {
             // Only trust "unchanged" when the last refresh went through cleanly.
-            val known = feedVersions.get(podcast.id).takeIf { podcast.lastRefreshedAt > 0 && podcast.lastRefreshError == null }
+            // Shows with no stored genres yet are read in full once, so Discover learns about them.
+            val known = feedVersions.get(podcast.id)
+                .takeIf { podcast.lastRefreshedAt > 0 && podcast.lastRefreshError == null && discover.hasMeta(podcast.id) }
             val feed = Http.getFeed(podcast.feedUrl, known)
             if (feed == null) {
                 db.podcasts().setRefreshed(podcast.id, System.currentTimeMillis())
@@ -151,6 +161,7 @@ class Repository(
                 at = System.currentTimeMillis(),
             )
             val newIds = insertEpisodes(podcast.id, parsed.episodes)
+            discover.setMeta(podcast.id, parsed)
             // A moved feed starts over at its new address; otherwise remember this version.
             feedVersions.set(podcast.id, feed.validator.takeIf { moved == null })
             // Rules read the podcast's settings as they are now, not as they were before the download.
@@ -222,6 +233,7 @@ class Repository(
         db.episodes().deleteForPodcast(podcastId)
         db.podcasts().delete(podcastId)
         feedVersions.set(podcastId, null)
+        discover.forget(podcastId)
     }
 
     suspend fun updatePodcast(p: PodcastEntity) = db.podcasts().update(p)

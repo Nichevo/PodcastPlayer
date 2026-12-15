@@ -84,6 +84,10 @@ import app.podcastplayer.ui.screens.PlayerScreen
 import app.podcastplayer.ui.screens.PodcastScreen
 import app.podcastplayer.ui.screens.PodcastSettingsDialog
 import app.podcastplayer.ui.screens.PodcastsScreen
+import app.podcastplayer.ui.screens.DiscoverScreen
+import app.podcastplayer.ui.screens.ShowPreviewDialog
+import app.podcastplayer.ui.screens.TidyUpScreen
+import app.podcastplayer.core.discovery.Suggestion
 import app.podcastplayer.ui.screens.SettingsScreen
 import app.podcastplayer.ui.screens.StatsScreen
 import app.podcastplayer.ui.screens.HistoryScreen
@@ -243,6 +247,13 @@ fun AppRoot(
                     }
                 }
                 composable("podcasts") {
+                    val interests by vm.interests.collectAsStateWithLifecycle()
+                    val choices by vm.discoverChoices.collectAsStateWithLifecycle()
+                    val tidy = remember(interests, podcasts) {
+                        val ids = interests?.values?.filter { it.tidy != null }?.map { it.podcastId }?.toSet().orEmpty()
+                        podcasts.filter { it.podcast.id in ids }
+                    }
+                    val cardHidden = choices.cardHiddenUntil > System.currentTimeMillis()
                     PodcastsScreen(
                         podcasts,
                         sort = settings.podcastSort,
@@ -253,12 +264,59 @@ fun AppRoot(
                         onOpenClips = { nav.navigate("clips") },
                         onOpenStats = { nav.navigate("stats") },
                         onAdd = { nav.navigate("add") { launchSingleTop = true } },
+                        onDiscover = { nav.navigate("discover") { launchSingleTop = true } },
+                        tidyCount = if (cardHidden) 0 else tidy.size,
+                        tidyBytes = tidy.sumOf { it.downloadedBytes },
+                        onTidy = { nav.navigate("tidy") { launchSingleTop = true } },
+                        onHideTidy = vm::hideTidyCard,
+                    )
+                }
+                composable("discover") {
+                    val page by vm.discover.collectAsStateWithLifecycle()
+                    val discoverBusy by vm.discoverBusy.collectAsStateWithLifecycle()
+                    val preview by vm.preview.collectAsStateWithLifecycle()
+                    var previewing by remember { mutableStateOf<Suggestion?>(null) }
+                    DiscoverScreen(
+                        page = page,
+                        busy = discoverBusy,
+                        onLoad = { vm.loadDiscover(it) },
+                        onBack = { nav.popBackStack() },
+                        onOpen = { previewing = it; vm.openPreview(it.show.feedUrl) },
+                        onSubscribe = { url -> vm.subscribe(url) { vm.dismissSuggestion(url, forever = false) } },
+                        onDismiss = { vm.dismissSuggestion(it) },
+                        hasPodcastIndexKey = settings.podcastIndexKey.isNotBlank() && settings.podcastIndexSecret.isNotBlank(),
+                    )
+                    val p = preview
+                    if (p != null) {
+                        val close = { previewing = null; vm.closePreview() }
+                        ShowPreviewDialog(
+                            suggestion = previewing?.takeIf { it.show.feedUrl == p.first },
+                            parsed = p.second,
+                            onSubscribe = { val url = p.first; close(); vm.subscribe(url) { id -> vm.dismissSuggestion(url, forever = false); nav.navigate("podcast/$id") } },
+                            onDismissShow = { vm.dismissSuggestion(p.first); close() },
+                            onClose = close,
+                        )
+                    }
+                }
+                composable("tidy") {
+                    val interests by vm.interests.collectAsStateWithLifecycle()
+                    TidyUpScreen(
+                        podcasts = podcasts,
+                        interests = interests,
+                        onBack = { nav.popBackStack() },
+                        onOpen = { nav.navigate("podcast/$it") },
+                        onUnsubscribe = vm::unsubscribeAll,
+                        onStopDownloads = { vm.stopDownloads(it) },
+                        onKeep = vm::keepShow,
+                        onUnkeep = vm::unkeepShow,
                     )
                 }
                 composable("recent") {
                     // The New tab always looks back one week; the old range chips are gone.
                     val opts = settings.recent.copy(window = RecentWindow.WEEK)
                     val recent by remember(opts.window) { vm.recent(opts.window) }.collectAsStateWithLifecycle(null)
+                    val interests by vm.interests.collectAsStateWithLifecycle()
+                    val usualShows = remember(interests) { interests?.values?.filter { it.usual }?.map { it.podcastId }?.toSet() }
                     RecentScreen(
                         loaded = recent,
                         options = opts,
@@ -274,6 +332,7 @@ fun AppRoot(
                         onDownload = { vm.download(it, getNow = false) },
                         onRefresh = vm::refreshAll,
                         onAddPodcast = { nav.navigate("add") { launchSingleTop = true } },
+                        usualShows = usualShows,
                     )
                 }
                 composable("stats") {
