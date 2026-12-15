@@ -11,10 +11,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -83,10 +85,12 @@ import app.podcastplayer.ui.screens.PodcastSettingsDialog
 import app.podcastplayer.ui.screens.PodcastsScreen
 import app.podcastplayer.ui.screens.SettingsScreen
 import app.podcastplayer.ui.screens.StatsScreen
+import app.podcastplayer.ui.screens.HistoryScreen
 import app.podcastplayer.ui.screens.RecapScreen
 import app.podcastplayer.ui.screens.UpNextScreen
 import app.podcastplayer.ui.screens.RecentScreen
 import app.podcastplayer.data.SwipeAction
+import app.podcastplayer.core.stats.EpisodeOutcome
 import app.podcastplayer.ui.components.SwipeSettingsDialog
 import app.podcastplayer.ui.components.SwipeSetup
 
@@ -222,6 +226,9 @@ fun AppRoot(
                             onGetNow = { vm.download(listOf(it), getNow = true) },
                             pinnedId = player.episodeId,
                             topLabel = "Play next",
+                            actions = {
+                                IconButton(onClick = { nav.navigate("history") }) { Icon(Icons.Filled.History, "Listening history") }
+                            },
                         )
                     }
                     if (wide) {
@@ -278,6 +285,35 @@ fun AppRoot(
                         onOpenEpisode = { nav.navigate("episode/$it") },
                         onOpenRecap = { nav.navigate("recap/$it") },
                         onExportCsv = vm::exportStatsZip,
+                        onOpenHistory = { nav.navigate("history") },
+                    )
+                }
+                composable("history") {
+                    val stats by vm.stats.collectAsStateWithLifecycle()
+                    val statsError by vm.statsError.collectAsStateWithLifecycle()
+                    val artwork = remember(podcasts) { podcasts.associate { it.podcast.id to it.podcast.imageUrl } }
+                    val finished = remember(stats) {
+                        stats?.histories?.values?.filter { it.outcome == EpisodeOutcome.FINISHED }?.map { it.episodeId }?.toSet().orEmpty()
+                    }
+                    // Queuing a finished episode from here means hearing it again from the start.
+                    val historySwipe = swipe.copy(onSwipe = { id, action, remove ->
+                        when {
+                            !remove && id in finished && action == SwipeAction.PLAY_NEXT -> vm.listenAgain(id, ListenAgain.NEXT)
+                            !remove && id in finished && action == SwipeAction.PLAY_LAST -> vm.listenAgain(id, ListenAgain.LAST)
+                            else -> swipe.onSwipe(id, action, remove)
+                        }
+                    })
+                    HistoryScreen(
+                        stats = stats,
+                        error = statsError,
+                        onRetry = vm::retryStats,
+                        artwork = artwork,
+                        swipe = historySwipe,
+                        onBack = { nav.popBackStack() },
+                        onOpenEpisode = { nav.navigate("episode/$it") },
+                        onResume = vm::play,
+                        onListenAgain = vm::listenAgain,
+                        onAddToPlaylist = { addToPlaylist = listOf(it) },
                     )
                 }
                 composable("recap/{year}", arguments = listOf(navArgument("year") { type = NavType.IntType })) { entry ->
