@@ -57,7 +57,6 @@ import app.podcastplayer.core.library.RecentFacts
 import app.podcastplayer.core.library.RecentFeed
 import app.podcastplayer.core.library.RecentOptions
 import app.podcastplayer.core.library.RecentSort
-import app.podcastplayer.core.library.RecentWindow
 import app.podcastplayer.core.util.Durations
 import app.podcastplayer.core.util.ZoneOffsets
 import app.podcastplayer.data.EpisodeWithPodcast
@@ -182,10 +181,6 @@ fun RecentScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RecentWindow.entries.forEach { w ->
-                FilterChip(selected = options.window == w, onClick = { onOptions { it.copy(window = w) } }, label = { Text(w.label) })
-            }
-            VerticalDivider(Modifier.height(24.dp))
             FilterChip(
                 selected = options.unplayedOnly,
                 onClick = { onOptions { it.copy(unplayedOnly = !it.unplayedOnly) } },
@@ -211,7 +206,7 @@ fun RecentScreen(
         if (shown.isEmpty()) {
             EmptyState(
                 "Nothing new",
-                if (episodes.isEmpty()) "No episodes were published in this time. Try a longer range or refresh your feeds."
+                if (episodes.isEmpty()) "Nothing was published in the last week. Pull in new episodes with refresh."
                 else "Everything here is played or already added. Turn off a filter to see it.",
             )
             return

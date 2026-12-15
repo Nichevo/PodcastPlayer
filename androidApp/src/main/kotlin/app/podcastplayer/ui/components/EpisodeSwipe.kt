@@ -89,11 +89,7 @@ fun AddedBadges(id: Long, setup: SwipeSetup?) {
 
 @Composable
 private fun AddedBadge(icon: ImageVector, label: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
-        Spacer(Modifier.width(2.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
-    }
+    Icon(icon, "In $label", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
 }
 
 /** An episode row that runs the swipe actions in [setup] and springs back. With no setup it's just the row. */

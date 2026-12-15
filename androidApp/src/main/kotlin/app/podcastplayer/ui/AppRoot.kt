@@ -50,6 +50,7 @@ import app.podcastplayer.ui.components.CrashPrompt
 import app.podcastplayer.ui.components.CrashReportDialog
 import app.podcastplayer.ui.components.LocalTranscriptStatus
 import app.podcastplayer.ui.components.MiniPlayer
+import app.podcastplayer.core.library.RecentWindow
 import app.podcastplayer.core.playback.PlaybackEventType
 import app.podcastplayer.core.transcript.Transcripts
 import app.podcastplayer.data.toModel
@@ -255,7 +256,8 @@ fun AppRoot(
                     )
                 }
                 composable("recent") {
-                    val opts = settings.recent
+                    // The New tab always looks back one week; the old range chips are gone.
+                    val opts = settings.recent.copy(window = RecentWindow.WEEK)
                     val recent by remember(opts.window) { vm.recent(opts.window) }.collectAsStateWithLifecycle(null)
                     RecentScreen(
                         loaded = recent,

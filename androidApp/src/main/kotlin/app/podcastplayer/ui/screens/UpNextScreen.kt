@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -17,20 +18,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.VerticalAlignBottom
 import androidx.compose.material.icons.filled.VerticalAlignTop
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
@@ -59,8 +59,8 @@ import app.podcastplayer.data.DownloadState
 import app.podcastplayer.data.QueuedEpisode
 import app.podcastplayer.playback.PlayerUiState
 import app.podcastplayer.ui.components.Artwork
-import app.podcastplayer.ui.components.DownloadBadge
-import app.podcastplayer.ui.components.TranscriptBadge
+import app.podcastplayer.ui.components.ArtworkWithProgress
+import app.podcastplayer.ui.components.EpisodeMetaLine
 import app.podcastplayer.ui.components.Format
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -247,41 +247,44 @@ private fun QueueRow(
             .fillMaxWidth()
             .background(if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
             .clickable(onClick = onClick)
-            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.clickable(onClick = onPlay)) {
-            Artwork(q.artworkUrl, 56.dp)
+            ArtworkWithProgress(q.artworkUrl, 56.dp, e)
             if (isPlaying) Icon(Icons.Filled.GraphicEq, "Playing", Modifier.align(Alignment.Center), tint = MaterialTheme.colorScheme.primary)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            if (isPinned) {
-                Text("NOW PLAYING", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            val why = when {
+                q.source == "auto" -> "Auto-added"
+                q.source.startsWith("rule:") -> "Added by ${q.source.removePrefix("rule:")}"
+                else -> null
             }
-            Text(q.podcastTitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            EpisodeMetaLine(
+                e,
+                if (isPinned) "NOW PLAYING · ${q.podcastTitle}" else q.podcastTitle,
+                leadingColor = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            ) {
+                if (why != null) Icon(Icons.Filled.AutoAwesome, why, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             Text(e.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(Format.timeInfo(e.durationSec, e.positionMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                DownloadBadge(e)
-                TranscriptBadge(e.id)
-                val why = when {
-                    q.source == "auto" -> "Auto-added"
-                    q.source.startsWith("rule:") -> q.source.removePrefix("rule:")
-                    else -> null
-                }
-                if (why != null) {
-                    SuggestionChip(
-                        onClick = {},
-                        label = { Text(why, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                }
-                q.expiresAt?.let { at ->
-                    Text(Format.expiry(at), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                }
-                if (e.downloadState == DownloadState.QUEUED && !isCurrent) {
-                    AssistChip(onClick = onGetNow, label = { Text("Get now", style = MaterialTheme.typography.labelSmall) })
+            // Only rows with something to say here get a third line.
+            val expiry = q.expiresAt
+            val getNow = e.downloadState == DownloadState.QUEUED && !isCurrent
+            if (expiry != null || getNow) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (expiry != null) {
+                        Text(Format.expiry(expiry), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    }
+                    if (getNow) {
+                        Text(
+                            "Get now",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable(onClick = onGetNow).padding(vertical = 2.dp),
+                        )
+                    }
                 }
             }
         }
