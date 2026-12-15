@@ -387,6 +387,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         player.play(episodeId)
     }
 
+    /**
+     * Hear an episode again from the start: now, next, or at the end of Up Next. Clears "played" and the
+     * saved position without logging MARKED_UNPLAYED, so the earlier finish stays in the history and stats.
+     */
+    fun listenAgain(episodeId: Long, how: ListenAgain) = scope.launch {
+        if (how == ListenAgain.NOW && player.seekIfCurrent(episodeId, 0)) return@launch
+        repo.db.episodes().setPlayed(listOf(episodeId), false, null)
+        repo.db.episodes().savePosition(episodeId, 0, System.currentTimeMillis())
+        when (how) {
+            ListenAgain.NOW -> player.play(episodeId)
+            ListenAgain.NEXT -> playNext(listOf(episodeId))
+            ListenAgain.LAST -> playLast(listOf(episodeId))
+        }
+    }
+
     // ----- Search -----
     private val _hits = MutableStateFlow<List<TranscriptHit>>(emptyList())
     val hits: StateFlow<List<TranscriptHit>> = _hits.asStateFlow()
@@ -661,3 +676,5 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
 /** Progress of on-device chapter making: [done] of [total] chapters. */
 data class InsightWork(val episodeId: Long, val done: Int, val total: Int, val downloading: Boolean = false)
+
+enum class ListenAgain { NOW, NEXT, LAST }

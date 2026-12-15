@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -69,6 +70,7 @@ fun StatsScreen(
     onOpenEpisode: (Long) -> Unit,
     onOpenRecap: (Int) -> Unit,
     onExportCsv: (Uri) -> Unit,
+    onOpenHistory: () -> Unit = {},
 ) {
     var range by rememberSaveable { mutableStateOf(StatsRange.WEEK) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri -> uri?.let(onExportCsv) }
@@ -77,6 +79,7 @@ fun StatsScreen(
             title = { Text("Listening stats") },
             navigationIcon = { BackButton(onBack) },
             actions = {
+                IconButton(onClick = onOpenHistory) { Icon(Icons.Filled.History, "Listening history") }
                 IconButton(onClick = { export.launch("podcastplayer-stats.zip") }) { Icon(Icons.Filled.FileDownload, "Export as CSV") }
             },
         )
