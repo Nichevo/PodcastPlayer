@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -31,7 +32,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.podcastplayer.data.DownloadState
 import app.podcastplayer.data.EpisodeEntity
@@ -52,8 +55,8 @@ fun DownloadBadge(e: EpisodeEntity) {
 val LocalTranscriptStatus = compositionLocalOf<Map<Long, Int>> { emptyMap() }
 
 /**
- * Shows whether an episode has a transcript: a filled "Transcript" tag when it's done,
- * a muted one while it's waiting or being made. Nothing when there's none.
+ * Shows whether an episode has a transcript as a small icon: filled colour when it's done,
+ * muted while it's waiting or being made. Nothing when there's none.
  */
 @Composable
 fun TranscriptBadge(episodeId: Long) {
@@ -64,13 +67,64 @@ fun TranscriptBadge(episodeId: Long) {
         TranscriptStatus.QUEUED -> "Transcript queued" to MaterialTheme.colorScheme.onSurfaceVariant
         else -> return
     }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        Icon(Icons.AutoMirrored.Filled.Subject, null, Modifier.size(14.dp), tint = color)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = color, maxLines = 1)
+    Icon(Icons.AutoMirrored.Filled.Subject, label, Modifier.size(14.dp), tint = color)
+}
+
+/** Artwork with a thin progress bar along its bottom edge when the episode is part-played. */
+@Composable
+fun ArtworkWithProgress(url: String?, size: Dp, e: EpisodeEntity) {
+    Box(Modifier.size(size)) {
+        Artwork(url, size)
+        val d = e.durationSec
+        if (!e.played && e.positionMs > 0 && d != null && d > 0) {
+            LinearProgressIndicator(
+                progress = { (e.positionMs / 1000f / d).coerceIn(0f, 1f) },
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp),
+                drawStopIndicator = {},
+                gapSize = 0.dp,
+            )
+        }
     }
 }
 
-/** An episode in a podcast's list: status at a glance, tap for details, long-press to select. */
+/**
+ * The one-line header of a compact episode row: podcast and date on the left (cut short if
+ * needed), then length or time left, status icons and any extra [badges] on the right.
+ */
+@Composable
+fun EpisodeMetaLine(
+    e: EpisodeEntity,
+    leading: String,
+    leadingColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    badges: @Composable RowScope.() -> Unit = {},
+) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            leading,
+            style = MaterialTheme.typography.labelSmall,
+            color = leadingColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (e.favourite) Icon(Icons.Filled.Star, "Favourite", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.tertiary)
+        if (e.played) {
+            Icon(Icons.Filled.CheckCircle, "Played", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+        } else {
+            val time = Format.timeInfo(e.durationSec, e.positionMs)
+            if (time.isNotEmpty()) Text(time, style = MaterialTheme.typography.labelSmall, color = muted, maxLines = 1, softWrap = false)
+        }
+        DownloadBadge(e)
+        TranscriptBadge(e.id)
+        badges()
+    }
+}
+
+/**
+ * An episode in a list, about as tall as its artwork: one meta line (podcast · date, length,
+ * status icons) over a title of up to two lines. Tap for details, long-press to select.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun EpisodeRow(
@@ -87,55 +141,34 @@ fun EpisodeRow(
     badges: @Composable RowScope.() -> Unit = {},
 ) {
     val bg = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
+    val withArt = showArtworkUrl != null || subtitle != null
     Row(
         Modifier
             .fillMaxWidth()
             .background(bg)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(start = 16.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (showArtworkUrl != null || subtitle != null) {
-            Artwork(showArtworkUrl, 48.dp)
+        if (withArt) {
+            ArtworkWithProgress(showArtworkUrl, 56.dp, e)
             Spacer(Modifier.width(12.dp))
         }
         Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    listOfNotNull(subtitle, (dateText ?: Format.relativeDate(e.publishedAt)).ifEmpty { null }).joinToString(" · "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (e.favourite) Icon(Icons.Filled.Star, "Favourite", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.tertiary)
-            }
+            EpisodeMetaLine(
+                e,
+                listOfNotNull(subtitle, (dateText ?: Format.relativeDate(e.publishedAt)).ifEmpty { null }).joinToString(" · "),
+                badges = badges,
+            )
             Text(
                 e.title,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyMedium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 color = if (e.played) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
             )
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (e.played) {
-                    Icon(Icons.Filled.CheckCircle, "Played", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
-                    Text("Played", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                } else {
-                    Text(
-                        Format.timeInfo(e.durationSec, e.positionMs),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                DownloadBadge(e)
-                TranscriptBadge(e.id)
-                badges()
-            }
             val d = e.durationSec
-            if (!e.played && e.positionMs > 0 && d != null && d > 0) {
+            if (!withArt && !e.played && e.positionMs > 0 && d != null && d > 0) {
                 Spacer(Modifier.height(4.dp))
                 LinearProgressIndicator(
                     progress = { (e.positionMs / 1000f / d).coerceIn(0f, 1f) },
