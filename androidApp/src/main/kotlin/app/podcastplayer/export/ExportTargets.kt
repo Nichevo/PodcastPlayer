@@ -213,11 +213,12 @@ class DropboxTarget(private val appKey: String, private val refreshToken: String
     ): String = withContext(Dispatchers.IO) {
         var refreshed = false
         var waited = false
-        while (true) {
+        var result: String? = null
+        while (result == null) {
             val resp = client.newCall(build(token())).execute()
             resp.use {
                 when {
-                    it.isSuccessful || it.code in okCodes -> return@withContext it.body.string()
+                    it.isSuccessful || it.code in okCodes -> result = it.body.string()
                     it.code == 401 && !refreshed -> { refreshed = true; token(force = true) }
                     it.code == 429 && !waited -> {
                         waited = true
@@ -227,6 +228,7 @@ class DropboxTarget(private val appKey: String, private val refreshToken: String
                 }
             }
         }
+        result!!
     }
 
     companion object {
