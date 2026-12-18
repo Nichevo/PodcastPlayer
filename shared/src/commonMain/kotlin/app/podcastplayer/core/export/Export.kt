@@ -59,6 +59,8 @@ class ExportInput(
     val zone: ZoneOffsets,
     val nowMillis: Long,
     val appVersion: String,
+    /** How many transcripts are backed up under transcripts/; 0 leaves the line out of the README. */
+    val transcriptCount: Int = 0,
 )
 
 /**
@@ -147,6 +149,7 @@ object ExportBuilder {
         appendLine("Updated $stamp by PodcastPlayer ${input.appVersion}. The app rewrites these files; edits here are overwritten.")
         appendLine()
         appendLine("- [Episodes](episodes/index.md): $pageCount pages with show notes, your clips and the transcript")
+        if (input.transcriptCount > 0) appendLine("- [Transcripts](transcripts/index.md): every transcript the app has made or fetched, as plain text, kept even after an episode is removed")
         if (input.clips.isNotEmpty()) appendLine("- [Clips](clips/clips.md): ${input.clips.size} saved clips (also as `clips.json`)")
         appendLine("- [Listening summary](stats/summary.md) and yearly recaps")
         appendLine("- `stats/*.csv`: sessions, episodes, days and podcasts, for spreadsheets")
