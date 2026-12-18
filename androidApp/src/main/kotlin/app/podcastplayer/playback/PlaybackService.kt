@@ -159,7 +159,14 @@ class PlaybackService : MediaLibraryService() {
 
         scope.launch {
             repo.settings.flow.collect { s ->
+                val skipChanged = s.skipAdsEverywhere != settings.skipAdsEverywhere
                 settings = s
+                if (skipChanged) currentEpisodeId?.let { id ->
+                    // The player's Auto-skip toggle: applies to the ad that's coming up, not just the next episode.
+                    val podcast = repo.db.episodes().get(id)?.let { repo.db.podcasts().get(it.podcastId) }
+                    autoSkipAds = podcast?.autoSkipAds == true || s.skipAdsEverywhere
+                    adState.autoSkip = autoSkipAds
+                }
                 exo.skipSilenceEnabled = s.skipSilence
                 speechProcessor.effects = s.effects
             }

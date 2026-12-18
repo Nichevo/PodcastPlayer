@@ -63,6 +63,7 @@ import app.podcastplayer.core.audio.VolumeBoost
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -114,6 +115,9 @@ fun PlayerScreen(
     onMarkPlayed: () -> Unit = {},
     onAddToPlaylist: () -> Unit = {},
     onShare: () -> Unit = {},
+    /** Found ads are skipped without a tap (every podcast, or this one). */
+    autoSkipAds: Boolean = false,
+    onAutoSkipAds: (Boolean) -> Unit = {},
 ) {
     if (state.episodeId == null) {
         EmptyState("Nothing playing", "Pick an episode from Up Next or a podcast page.")
@@ -206,21 +210,33 @@ fun PlayerScreen(
 
         Spacer(Modifier.height(12.dp))
         val justSkipped = state.skippedAdAt > 0 && System.currentTimeMillis() - state.skippedAdAt < 10_000
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) {
         when {
             justSkipped -> OutlinedButton(onClick = onUndoAdSkip, modifier = Modifier.fillMaxWidth().height(52.dp)) {
                 Icon(Icons.AutoMirrored.Filled.Undo, null)
-                Text("  Skipped an ad (${Durations.short((state.skippedAdEndMs - state.skippedAdStartMs) / 1000)}) · Undo")
+                Text("  Skipped ${Durations.short((state.skippedAdEndMs - state.skippedAdStartMs) / 1000)} · Undo", maxLines = 1)
             }
             // A detected ad is playing: the button jumps to its end.
             state.inAd -> Button(onClick = onSkipAd, modifier = Modifier.fillMaxWidth().height(52.dp)) {
                 Icon(Icons.Filled.FastForward, null)
-                Text("  Skip ad · ${Durations.clock(((state.adEndMs - state.positionMs) / 1000).coerceAtLeast(0))} left")
+                Text("  Skip ad · ${Durations.clock(((state.adEndMs - state.positionMs) / 1000).coerceAtLeast(0))}", maxLines = 1)
             }
             // Manual ad skip: one tap jumps past a typical sponsor read.
             else -> FilledTonalButton(onClick = onSkipAd, modifier = Modifier.fillMaxWidth().height(52.dp)) {
                 Icon(Icons.Filled.FastForward, null)
-                Text("  Skip ad (${adSkipSeconds}s)")
+                Text("  Skip ad (${adSkipSeconds}s)", maxLines = 1)
             }
+        }
+        }
+        // One tap to have found ads skipped by themselves, right where the Skip ad button is.
+        FilterChip(
+            selected = autoSkipAds,
+            onClick = { onAutoSkipAds(!autoSkipAds) },
+            label = { Text("Auto-skip") },
+            leadingIcon = { Icon(if (autoSkipAds) Icons.Filled.Check else Icons.Filled.FastForward, null, Modifier.size(18.dp)) },
+            modifier = Modifier.height(52.dp),
+        )
         }
 
         Spacer(Modifier.height(8.dp))
