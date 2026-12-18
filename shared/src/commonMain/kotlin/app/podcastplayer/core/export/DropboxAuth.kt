@@ -10,6 +10,9 @@ object DropboxAuth {
     const val TOKEN = "https://api.dropboxapi.com/oauth2/token"
     const val UPLOAD = "https://content.dropboxapi.com/2/files/upload"
     const val DELETE = "https://api.dropboxapi.com/2/files/delete_v2"
+    const val SESSION_START = "https://content.dropboxapi.com/2/files/upload_session/start"
+    const val SESSION_APPEND = "https://content.dropboxapi.com/2/files/upload_session/append_v2"
+    const val SESSION_FINISH = "https://content.dropboxapi.com/2/files/upload_session/finish"
 
     private const val VERIFIER_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
 
@@ -38,6 +41,17 @@ object DropboxAuth {
 
     /** The Dropbox-API-Arg header for an upload that replaces the file. Non-ASCII is escaped as the API requires. */
     fun uploadArg(path: String): String = asciiJson("""{"path":${jsonString(path)},"mode":"overwrite","mute":true,"strict_conflict":false}""")
+
+    /** Upload sessions send big files in pieces (each request must be under 150 MB). */
+    fun sessionStartArg(): String = """{"close":false}"""
+
+    fun sessionAppendArg(sessionId: String, offset: Long): String =
+        asciiJson("""{"cursor":{"session_id":${jsonString(sessionId)},"offset":$offset},"close":false}""")
+
+    fun sessionFinishArg(sessionId: String, offset: Long, path: String): String = asciiJson(
+        """{"cursor":{"session_id":${jsonString(sessionId)},"offset":$offset},""" +
+            """"commit":{"path":${jsonString(path)},"mode":"overwrite","mute":true,"strict_conflict":false}}"""
+    )
 
     fun deleteBody(path: String): String = """{"path":${jsonString(path)}}"""
 

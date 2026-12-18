@@ -143,6 +143,8 @@ private val SETTINGS_INDEX: List<Pair<String, SettingsPage>> = listOf(
     "Listening history" to SettingsPage.DATA,
     "Clips" to SettingsPage.DATA,
     "Nightly export (folder or Dropbox)" to SettingsPage.BACKUP,
+    "Back up episode audio (starred, clipped, Up Next)" to SettingsPage.BACKUP,
+    "Back up all transcripts" to SettingsPage.BACKUP,
     "Export OPML (subscriptions)" to SettingsPage.BACKUP,
     "Crash report" to SettingsPage.HELP,
     "Version" to SettingsPage.HELP,

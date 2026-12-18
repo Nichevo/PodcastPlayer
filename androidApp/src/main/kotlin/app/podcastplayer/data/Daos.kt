@@ -142,6 +142,9 @@ interface EpisodeDao {
     @Query("SELECT * FROM episodes WHERE id IN (:ids)")
     suspend fun getAll(ids: List<Long>): List<EpisodeEntity>
 
+    @Query("SELECT id FROM episodes WHERE favourite = 1 ORDER BY id")
+    suspend fun favouriteIds(): List<Long>
+
     /** Release times for working out how much of each show gets played. */
     @Query("SELECT podcastId, publishedAt FROM episodes WHERE publishedAt >= :since")
     suspend fun releasesSince(since: Long): List<ReleaseRow>
@@ -443,6 +446,9 @@ interface ClipDao {
 
     @Query("SELECT * FROM clips ORDER BY createdAt DESC")
     suspend fun all(): List<ClipEntity>
+
+    @Query("SELECT DISTINCT episodeId FROM clips ORDER BY episodeId")
+    suspend fun episodeIds(): List<Long>
 
     @Query("SELECT * FROM clips WHERE episodeId = :episodeId ORDER BY startMs")
     fun observeForEpisode(episodeId: Long): Flow<List<ClipEntity>>

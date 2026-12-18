@@ -93,6 +93,10 @@ data class ExportSettings(
     val includeTranscripts: Boolean = true,
     val lastExportAt: Long = 0,
     val lastExportMessage: String = "",
+    /** AudioBackupMode name: which episodes' audio is copied too. */
+    val audio: String = "OFF",
+    val lastAudioAt: Long = 0,
+    val lastAudioMessage: String = "",
 ) {
     val dropboxConnected: Boolean get() = dropboxAppKey.isNotBlank() && dropboxRefreshToken.isNotBlank()
     val ready: Boolean get() = when (target) {
@@ -134,6 +138,9 @@ class SettingsStore(private val context: Context) {
         val dropboxVerifier = stringPreferencesKey("dropbox_verifier")
         val exportWifiOnly = booleanPreferencesKey("export_wifi_only")
         val exportTranscripts = booleanPreferencesKey("export_transcripts")
+        val exportAudio = stringPreferencesKey("export_audio")
+        val lastAudioAt = longPreferencesKey("export_audio_last_at")
+        val lastAudioMessage = stringPreferencesKey("export_audio_last_message")
         val lastExportAt = longPreferencesKey("last_export_at")
         val lastExportMessage = stringPreferencesKey("last_export_message")
         val recentSort = stringPreferencesKey("recent_sort")
@@ -194,6 +201,9 @@ class SettingsStore(private val context: Context) {
                 includeTranscripts = this[K.exportTranscripts] ?: true,
                 lastExportAt = this[K.lastExportAt] ?: 0,
                 lastExportMessage = this[K.lastExportMessage] ?: "",
+                audio = this[K.exportAudio] ?: "OFF",
+                lastAudioAt = this[K.lastAudioAt] ?: 0,
+                lastAudioMessage = this[K.lastAudioMessage] ?: "",
             ),
             recent = RecentOptions(
                 sort = this[K.recentSort]?.let { runCatching { RecentSort.valueOf(it) }.getOrNull() } ?: RecentSort.NEWEST,
@@ -251,6 +261,9 @@ class SettingsStore(private val context: Context) {
             p[K.exportTranscripts] = s.export.includeTranscripts
             p[K.lastExportAt] = s.export.lastExportAt
             p[K.lastExportMessage] = s.export.lastExportMessage
+            p[K.exportAudio] = s.export.audio
+            p[K.lastAudioAt] = s.export.lastAudioAt
+            p[K.lastAudioMessage] = s.export.lastAudioMessage
             p[K.recentSort] = s.recent.sort.name
             p[K.recentWindow] = s.recent.window.name
             p[K.recentUnplayed] = s.recent.unplayedOnly
