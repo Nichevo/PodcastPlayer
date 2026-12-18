@@ -41,7 +41,7 @@ fun ExportSection(
 
     Text(
         "Every night, the app writes a page for each episode you've listened to (show notes, your clips and the transcript), " +
-            "your stats as spreadsheets, a yearly recap and your library as open data. Only changed files are sent.",
+            "every transcript as plain text, your stats as spreadsheets, a yearly recap and your library as open data. Only changed files are sent.",
         style = MaterialTheme.typography.bodySmall,
         color = muted,
     )
@@ -70,7 +70,17 @@ fun ExportSection(
     }
 
     if (s.target != ExportTargetKind.OFF) {
-        SwitchRow("Include transcripts", s.includeTranscripts) { v -> onChange { it.copy(includeTranscripts = v) } }
+        SwitchRow("Back up all transcripts", s.includeTranscripts) { v -> onChange { it.copy(includeTranscripts = v) } }
+        Text(
+            if (s.includeTranscripts) {
+                "Every transcript the app makes or fetches goes to the transcripts folder as a plain-text file, " +
+                    "ready for other apps. They stay there even after an episode or podcast is removed."
+            } else {
+                "Transcripts aren't sent. Ones already backed up stay where they are."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = muted,
+        )
         if (s.target == ExportTargetKind.DROPBOX) {
             SwitchRow("Nightly upload on Wi-Fi only", s.wifiOnly) { v -> onChange { it.copy(wifiOnly = v) } }
         }

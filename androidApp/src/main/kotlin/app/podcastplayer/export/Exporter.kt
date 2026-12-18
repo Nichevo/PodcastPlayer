@@ -20,12 +20,15 @@ import app.podcastplayer.core.export.ExportInput
 import app.podcastplayer.core.export.ExportManifest
 import app.podcastplayer.core.export.LibraryExport
 import app.podcastplayer.core.export.PodcastRecord
+import app.podcastplayer.core.export.TranscriptFiles
+import app.podcastplayer.core.stats.EpisodeInfo
 import app.podcastplayer.core.stats.ListeningStats
 import app.podcastplayer.core.stats.StatsCsv
 import app.podcastplayer.data.AppSettings
 import app.podcastplayer.data.ExportSettings
 import app.podcastplayer.data.ExportTargetKind
 import app.podcastplayer.data.Repository
+import app.podcastplayer.data.StatsStore
 import app.podcastplayer.data.TranscriptStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -45,9 +48,13 @@ class Exporter(private val context: Context, private val repo: Repository) {
     data class Outcome(val written: Int, val deleted: Int, val total: Int)
 
     /** Every file of the export, by path. */
-    suspend fun files(includeTranscripts: Boolean, now: Long = System.currentTimeMillis()): Map<String, String> = withContext(Dispatchers.IO) {
+    private suspend fun files(
+        loaded: StatsStore.Loaded,
+        includeTranscripts: Boolean,
+        transcriptCount: Int,
+        now: Long,
+    ): Map<String, String> = withContext(Dispatchers.IO) {
         val db = repo.db
-        val loaded = repo.stats.load(now)
         val stats = loaded.stats
         val clips = db.clips().all()
         val clipRecords = clips.map { repo.clips.record(it) }
@@ -99,6 +106,7 @@ class Exporter(private val context: Context, private val repo: Repository) {
                     zone = repo.stats.zone,
                     nowMillis = now,
                     appVersion = BuildConfig.VERSION_NAME,
+                    transcriptCount = transcriptCount,
                 )
             )
         }
@@ -119,28 +127,81 @@ class Exporter(private val context: Context, private val repo: Repository) {
     /** Sends changed files to the target. [everything] rewrites all files, e.g. after files were deleted there. */
     suspend fun run(settings: AppSettings, everything: Boolean = false): Outcome = lock.withLock {
         val target = target(settings.export) ?: throw IOException("Choose where to export first")
-        val files = files(settings.export.includeTranscripts)
+        val now = System.currentTimeMillis()
+        val includeTranscripts = settings.export.includeTranscripts
         val mf = manifestFile(target)
-        var manifest = if (everything) ExportManifest() else ExportManifest.parse(mf.takeIf { it.exists() }?.readText())
+        val previous = ExportManifest.parse(mf.takeIf { it.exists() }?.readText())
+        // Rewriting everything still remembers which transcripts were backed up before (an empty
+        // hash forces a rewrite), so ones the phone no longer has stay listed in the index.
+        var manifest = if (everything) ExportManifest(previous.files.filterKeys { TranscriptFiles.isKept(it) }.mapValues { "" }) else previous
+
+        val loaded = repo.stats.load(now)
+        val transcripts = if (includeTranscripts) transcriptList(loaded) else emptyList()
+        val files = files(loaded, includeTranscripts, transcripts.size, now).toMutableMap()
+        if (includeTranscripts) {
+            files[TranscriptFiles.INDEX] = TranscriptFiles.index(transcripts.map { it.path } + manifest.files.keys)
+        }
+
         val plan = manifest.plan(files)
+        // The transcript backup is never pruned: a transcript stays after its episode is gone.
+        val toDelete = plan.delete.filterNot { TranscriptFiles.isKept(it) }
         val written = mutableListOf<String>()
         val deleted = mutableListOf<String>()
+        val transcriptHashes = mutableMapOf<String, String>()
+        fun current() = ExportManifest(manifest.after(files, written, deleted).files + transcriptHashes)
         try {
             for (path in plan.write) {
                 target.write(path, files.getValue(path).toByteArray())
                 written += path
                 // Save progress now and then, so an interrupted export resumes where it stopped.
-                if (written.size % 50 == 0) mf.writeText(manifest.after(files, written, deleted).toJson())
+                if (written.size % 50 == 0) mf.writeText(current().toJson())
             }
-            for (path in plan.delete) {
+            for (path in toDelete) {
                 target.delete(path)
                 deleted += path
             }
+            // One transcript at a time, so a big library never sits in memory all at once.
+            var sent = 0
+            for (t in transcripts) {
+                val text = transcriptText(t)
+                val hash = ExportManifest.hash(text)
+                if (manifest.files[t.path] == hash) continue
+                target.write(t.path, text.toByteArray())
+                transcriptHashes[t.path] = hash
+                if (++sent % 50 == 0) mf.writeText(current().toJson())
+            }
         } finally {
-            manifest = manifest.after(files, written, deleted)
+            manifest = current()
             mf.writeText(manifest.toJson())
         }
-        Outcome(written.size, deleted.size, files.size)
+        Outcome(written.size + transcriptHashes.size, deleted.size, files.size + transcripts.size)
+    }
+
+    private class TranscriptItem(val path: String, val info: EpisodeInfo, val source: String?, val detail: String?)
+
+    /** Every finished transcript with its file path; paths stay the same from one export to the next. */
+    private suspend fun transcriptList(loaded: StatsStore.Loaded): List<TranscriptItem> = withContext(Dispatchers.IO) {
+        val taken = mutableSetOf<String>()
+        repo.db.transcripts().all()
+            .filter { it.status == TranscriptStatus.DONE }
+            .sortedBy { it.episodeId }
+            .mapNotNull { t ->
+                val info = loaded.infos[t.episodeId] ?: return@mapNotNull null
+                TranscriptItem(TranscriptFiles.path(info, repo.stats.zone, taken), info, t.source, t.detail)
+            }
+    }
+
+    private suspend fun transcriptText(t: TranscriptItem): String = withContext(Dispatchers.IO) {
+        val e = repo.db.episodes().get(t.info.id)
+        TranscriptFiles.text(
+            info = t.info,
+            segments = repo.transcripts.segments(t.info.id),
+            source = t.source,
+            detail = t.detail,
+            zone = repo.stats.zone,
+            link = e?.link,
+            audioUrl = e?.audioUrl,
+        )
     }
 
     /** A zip of the stats CSVs and summary, for sharing or a spreadsheet. */
