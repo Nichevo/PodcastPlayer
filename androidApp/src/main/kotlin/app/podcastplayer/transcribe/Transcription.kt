@@ -20,6 +20,7 @@ import app.podcastplayer.PodcastApp
 import app.podcastplayer.R
 import app.podcastplayer.core.transcript.TranscriptSegment
 import app.podcastplayer.core.transcript.TranscribePlan.Need
+import app.podcastplayer.core.transcript.PartialTranscript
 import app.podcastplayer.core.transcript.TranscriptSource
 import app.podcastplayer.core.transcript.Transcripts
 import app.podcastplayer.core.transcript.WhisperModel
@@ -238,7 +239,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                         segments += if (firstChunk && resumeMs > 0) result.filter { it.startMs >= resumeMs - 1_000 } else result
                         firstChunk = false
                         val doneMs = offsetMs + samples.size * 1000L / AudioDecoder.RATE
-                        PartialTranscripts.save(applicationContext, id, PartialTranscripts.Partial(model.id, doneMs, segments, computeMs))
+                        PartialTranscripts.save(applicationContext, id, PartialTranscript(model.id, doneMs, segments, computeMs))
                         TranscribeSpeed.record(applicationContext, samples.size * 1000L / AudioDecoder.RATE, System.currentTimeMillis() - started)
                         if (!manual && runBlocking { morePressing(id, usual, tried) }) {
                             preempted = true

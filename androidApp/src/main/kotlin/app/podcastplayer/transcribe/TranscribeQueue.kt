@@ -9,7 +9,7 @@ import app.podcastplayer.core.transcript.TranscribePlan
 import app.podcastplayer.core.transcript.TranscribePlan.Have
 import app.podcastplayer.core.transcript.TranscribePlan.Need
 import app.podcastplayer.core.transcript.TranscribePlan.Tier
-import app.podcastplayer.core.transcript.TranscriptSegment
+import app.podcastplayer.core.transcript.PartialTranscript
 import app.podcastplayer.core.transcript.TranscriptSource
 import app.podcastplayer.core.util.LocalDates
 import app.podcastplayer.data.AppSettings
@@ -17,7 +17,6 @@ import app.podcastplayer.data.DownloadState
 import app.podcastplayer.data.EpisodeEntity
 import app.podcastplayer.data.TranscriptEntity
 import app.podcastplayer.data.TranscriptStatus
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
 
@@ -99,29 +98,26 @@ object TranscribeQueue {
  * system stopping the job) doesn't throw away an hour of transcription.
  */
 object PartialTranscripts {
-    @Serializable
-    data class Partial(val model: String, val doneMs: Long, val segments: List<TranscriptSegment>, val computeMs: Long = 0)
-
     private val json = Json { ignoreUnknownKeys = true }
 
     private fun dir(context: Context) = File(context.filesDir, "transcribe-partial").apply { mkdirs() }
     private fun file(context: Context, id: Long) = File(dir(context), "$id.json")
 
-    fun load(context: Context, id: Long, model: String): Partial? = runCatching {
-        json.decodeFromString(Partial.serializer(), file(context, id).readText())
+    fun load(context: Context, id: Long, model: String): PartialTranscript? = runCatching {
+        json.decodeFromString(PartialTranscript.serializer(), file(context, id).readText())
     }.getOrNull()?.takeIf { it.model == model }
 
     /** How far each episode got, in ms, for the status list. */
     fun progressMs(context: Context): Map<Long, Long> =
         dir(context).listFiles().orEmpty().mapNotNull { f ->
             val id = f.nameWithoutExtension.toLongOrNull() ?: return@mapNotNull null
-            val done = runCatching { json.decodeFromString(Partial.serializer(), f.readText()).doneMs }.getOrNull() ?: return@mapNotNull null
+            val done = runCatching { json.decodeFromString(PartialTranscript.serializer(), f.readText()).doneMs }.getOrNull() ?: return@mapNotNull null
             id to done
         }.toMap()
 
-    fun save(context: Context, id: Long, partial: Partial) {
+    fun save(context: Context, id: Long, partial: PartialTranscript) {
         val tmp = File(dir(context), "$id.json.tmp")
-        tmp.writeText(json.encodeToString(Partial.serializer(), partial))
+        tmp.writeText(json.encodeToString(PartialTranscript.serializer(), partial))
         tmp.renameTo(file(context, id))
     }
 

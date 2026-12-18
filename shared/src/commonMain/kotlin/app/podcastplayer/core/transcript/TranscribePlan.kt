@@ -1,5 +1,11 @@
 package app.podcastplayer.core.transcript
 
+import kotlinx.serialization.Serializable
+
+/** Transcription done so far on one episode, kept so an interruption can resume from [doneMs]. */
+@Serializable
+data class PartialTranscript(val model: String, val doneMs: Long, val segments: List<TranscriptSegment>, val computeMs: Long = 0)
+
 /**
  * Decides which episodes get transcribed on the phone, and in what order, so the shows
  * you actually listen to have transcripts (and found ads) before you reach them.
