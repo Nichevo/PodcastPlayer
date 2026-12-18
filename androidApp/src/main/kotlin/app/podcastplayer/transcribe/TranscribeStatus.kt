@@ -31,7 +31,15 @@ object TranscribeStatus {
         val blocker: String?,
         /** True when the blocker is that on-phone transcription is switched off. */
         val off: Boolean,
-        val timesRealTime: Float?,
+        val speed: TranscribeSpeed.Info?,
+        /**
+         * Android stopped the last run from showing its notification, which happens when the app is
+         * in the background and battery use is optimised: the work is then cut off after ~10 minutes
+         * and squeezed onto fewer cores. Setting battery use to Unrestricted fixes it.
+         */
+        val limitedInBackground: Boolean,
+        /** Name of a faster model worth suggesting, when this one can't keep up. */
+        val fasterModel: String?,
         val rows: List<Row>,
     )
 
@@ -107,7 +115,14 @@ object TranscribeStatus {
             settings.transcribeOnlyWhileCharging && !Transcription.isCharging(context) -> "Waiting for the charger."
             else -> "Waiting for Android to start the job (battery not low, storage free)."
         }
-        return Ahead(summary, blocker, !settings.onDeviceTranscription, TranscribeSpeed.timesRealTime(context), rows)
+        val speed = TranscribeSpeed.info(context)
+        val pm = context.getSystemService(android.os.PowerManager::class.java)
+        val unrestricted = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        val limited = settings.onDeviceTranscription && !unrestricted && TranscribeSpeed.lastRunForeground(context) == false
+        val faster = WhisperModels.all.firstOrNull { it.id == "tiny.en" }
+            ?.takeIf { speed != null && speed.timesRealTime < 4f && settings.whisperModel != it.id && model.englishOnly }
+            ?.label
+        return Ahead(summary, blocker, !settings.onDeviceTranscription, speed, limited, faster, rows)
     }
 
     private fun plural(n: Int, word: String) = if (n == 1) "1 $word" else "$n ${word}s"

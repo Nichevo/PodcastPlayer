@@ -26,10 +26,17 @@ class TranscribePlanTest {
         assertEquals(Tier.OTHER, all.last().tier)
     }
 
-    @Test fun unknownUsualShowsCountsEverythingAsUsual() {
-        val plan = TranscribePlan.order(emptyList(), listOf(Candidate(1, 10, 1, false), Candidate(2, 20, 2, false)), null)
-        assertEquals(listOf(2L, 1L), plan.map { it.episodeId })
-        assertEquals(setOf(Tier.USUAL), plan.map { it.tier }.toSet())
+    @Test fun unknownUsualShowsMeansUpNextOnly() {
+        val plan = TranscribePlan.order(listOf(7), listOf(Candidate(1, 10, 1, false), Candidate(2, 20, 2, false)), null)
+        assertEquals(listOf(7L), plan.map { it.episodeId })
+    }
+
+    @Test fun onlyTheNewestRecentEpisodesOfEachUsualShow() {
+        val downloaded = (1L..5L).map { Candidate(it, podcastId = 10, publishedAt = it * 100, played = false) } +
+            Candidate(6, podcastId = 20, publishedAt = 250, played = false) +
+            Candidate(7, podcastId = 20, publishedAt = 50, played = false)
+        val plan = TranscribePlan.order(emptyList(), downloaded, setOf(10, 20), perShow = 2, sinceMs = 100)
+        assertEquals(listOf(5L, 4L, 6L), plan.map { it.episodeId })
     }
 
     @Test fun publisherTranscriptIsRedoneForAdsOnlyWhereItMatters() {

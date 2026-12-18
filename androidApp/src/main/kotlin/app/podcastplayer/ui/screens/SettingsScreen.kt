@@ -840,9 +840,41 @@ private fun AheadCard(
                 if (ahead.off) TextButton(onClick = onTurnOn) { Text("Turn on") }
             }
         }
-        ahead.timesRealTime?.let { x ->
+        if (ahead.limitedInBackground) {
+            val context = LocalContext.current
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.errorContainer).padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Android is limiting transcription while the app is closed (battery optimisation). Allow unrestricted battery use so it can run at full speed.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = {
+                    runCatching {
+                        context.startActivity(
+                            android.content.Intent(
+                                android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:" + context.packageName),
+                            )
+                        )
+                    }
+                }) { Text("Allow") }
+            }
+        }
+        ahead.speed?.let { sp ->
+            val x = sp.timesRealTime
             val minutes = (60f / x).coerceAtLeast(1f).roundToInt()
-            Hint("This phone transcribes about ${x.roundToInt().coerceAtLeast(1)}× real time: an hour-long episode takes about $minutes min.")
+            val pace = if (x >= 1.5f) "about ${x.roundToInt()}× faster than real time" else if (x >= 0.95f) "about real time" else "slower than real time"
+            Hint(
+                "Lately this phone transcribes $pace: an hour-long episode takes about " +
+                    (if (minutes >= 120) "${minutes / 60} hours" else "$minutes min") +
+                    " (${WhisperModels.byId(sp.model).label.substringBefore(" (")} model, ${sp.threads} threads on ${sp.cores} cores)." +
+                    (ahead.fasterModel?.let { " The $it model below is about twice as fast." } ?: "")
+            )
         }
         var lastTier: TranscribePlan.Tier? = null
         ahead.rows.forEach { r ->
