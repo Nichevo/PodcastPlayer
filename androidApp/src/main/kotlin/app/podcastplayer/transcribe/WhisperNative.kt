@@ -44,6 +44,30 @@ object WhisperNative {
         }
     }
 
-    /** Leaves headroom for the player and the UI. */
-    fun threads(): Int = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 6)
+    /**
+     * Threads to use: one fewer than the cores Android lets this process run on right now, at most 6.
+     * Android moves background work onto fewer cores, and whisper's threads spin-wait for each other,
+     * so asking for more threads than cores makes it many times slower, not a bit slower.
+     */
+    fun threads(): Int {
+        val n = usableCores()
+        return (if (n > 3) n - 1 else n).coerceIn(1, 6)
+    }
+
+    /** Cores in this thread's CPU set (from /proc), or all of them if that can't be read. */
+    fun usableCores(): Int {
+        val all = Runtime.getRuntime().availableProcessors()
+        val line = runCatching {
+            File("/proc/thread-self/status").useLines { lines -> lines.firstOrNull { it.startsWith("Cpus_allowed_list:") } }
+        }.getOrNull() ?: return all
+        return parseCpuList(line.substringAfter(':').trim())?.coerceIn(1, all) ?: all
+    }
+
+    /** "0-3,6" -> 5. */
+    internal fun parseCpuList(list: String): Int? = runCatching {
+        list.split(',').filter { it.isNotBlank() }.sumOf { part ->
+            val bounds = part.trim().split('-').map { it.trim().toInt() }
+            if (bounds.size == 2) bounds[1] - bounds[0] + 1 else 1
+        }
+    }.getOrNull()?.takeIf { it > 0 }
 }

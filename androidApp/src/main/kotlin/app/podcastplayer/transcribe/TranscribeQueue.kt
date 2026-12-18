@@ -43,9 +43,13 @@ object TranscribeQueue {
         else -> Have.ON_DEVICE_FAILED
     }
 
+    /** Episodes of a usual show older than this aren't transcribed ahead. */
+    const val USUAL_MAX_AGE_DAYS = 14
+
     /**
-     * Shows you usually play (see ShowInterests), or null while that can't be worked out
-     * (then every show counts as usual).
+     * Shows you actually play: something heard from it in the last 30 days, or a good share of its
+     * recent episodes. Unlike the New tab filter, a show doesn't count just because there isn't much
+     * history yet. Null if it can't be worked out (then only Up Next is transcribed ahead).
      */
     suspend fun usualShows(context: Context): Set<Long>? = runCatching {
         val repo = (context.applicationContext as PodcastApp).repository
@@ -59,7 +63,10 @@ object TranscribeQueue {
             logStartedAt = repo.db.events().firstAt(),
             kept = emptyMap(),
             now = now,
-        ).values.filter { it.usual }.map { it.podcastId }.toSet()
+        ).values.filter { i ->
+            (i.lastHeardAt ?: 0) >= now - ShowInterests.USUAL_RECENT_DAYS * LocalDates.DAY_MS ||
+                (i.recentReleased >= 2 && (i.playRate ?: 0f) >= ShowInterests.USUAL_RATE)
+        }.map { it.podcastId }.toSet()
     }.getOrNull()
 
     suspend fun build(context: Context, settings: AppSettings, usual: Set<Long>?): List<Entry> {
@@ -74,6 +81,7 @@ object TranscribeQueue {
             upNext = queue,
             downloaded = downloaded.map { TranscribePlan.Candidate(it.id, it.podcastId, it.publishedAt, it.played) },
             usualShows = usual,
+            sinceMs = System.currentTimeMillis() - USUAL_MAX_AGE_DAYS * LocalDates.DAY_MS,
         )
         return plan.mapNotNull { item ->
             val e = byId[item.episodeId] ?: return@mapNotNull null
@@ -124,31 +132,49 @@ object PartialTranscripts {
     fun delete(context: Context, id: Long) { file(context, id).delete() }
 }
 
-/** How fast this phone transcribes, measured on real episodes. */
+/** How fast this phone transcribes, measured on real episodes, and how the last run went. */
 object TranscribeSpeed {
-    private const val PREFS = "transcribe_speed"
+    // v2: measurements before the thread and decoding fixes were far too slow to be useful.
+    private const val PREFS = "transcribe_speed_v2"
 
-    fun record(context: Context, audioMs: Long, computeMs: Long) {
-        if (audioMs <= 0 || computeMs <= 0) return
+    data class Info(
+        /** Audio minutes per minute of work. */
+        val timesRealTime: Float,
+        val threads: Int,
+        val cores: Int,
+        val model: String,
+    )
+
+    fun record(context: Context, audioMs: Long, computeMs: Long, threads: Int, cores: Int, model: String) {
+        if (audioMs < 30_000 || computeMs <= 0) return
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        // Keep roughly the last few hours of audio so a model change shows up soon.
-        val keep = 0.7
+        val sameModel = p.getString("model", null) == model
+        // Recent chunks count most, so a change (model, charger, screen off) shows up soon.
+        val keep = if (sameModel) 0.6 else 0.0
         p.edit()
             .putLong("audio", (p.getLong("audio", 0) * keep).toLong() + audioMs)
             .putLong("compute", (p.getLong("compute", 0) * keep).toLong() + computeMs)
-            .putLong("total_audio", p.getLong("total_audio", 0) + audioMs)
+            .putInt("threads", threads)
+            .putInt("cores", cores)
+            .putString("model", model)
             .apply()
     }
 
-    /** Audio minutes per minute of work, or null before anything has been measured. */
-    fun timesRealTime(context: Context): Float? {
+    fun info(context: Context): Info? {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val a = p.getLong("audio", 0)
         val c = p.getLong("compute", 0)
-        return if (a > 0 && c > 0) a.toFloat() / c else null
+        if (a <= 0 || c <= 0) return null
+        return Info(a.toFloat() / c, p.getInt("threads", 0), p.getInt("cores", 0), p.getString("model", null).orEmpty())
     }
 
-    fun reset(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+    /** Whether the last run got its notification (foreground service); without it Android cuts background work short. */
+    fun noteRun(context: Context, foreground: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("foreground", foreground).apply()
+    }
+
+    fun lastRunForeground(context: Context): Boolean? {
+        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return if (p.contains("foreground")) p.getBoolean("foreground", true) else null
     }
 }

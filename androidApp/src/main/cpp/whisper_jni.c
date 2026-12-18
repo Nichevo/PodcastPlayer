@@ -77,6 +77,10 @@ Java_app_podcastplayer_transcribe_WhisperNative_nativeTranscribe(
     params.no_context = true;
     params.single_segment = false;
     params.suppress_nst = true;
+    // No temperature fallback: a hard 30 s window is decoded once instead of up to six times
+    // (five candidates each), which kept music and ad beds from taking many times real time.
+    params.temperature_inc = 0.0f;
+    params.greedy.best_of = 1;
     params.abort_callback = should_abort;
     params.abort_callback_user_data = NULL;
 

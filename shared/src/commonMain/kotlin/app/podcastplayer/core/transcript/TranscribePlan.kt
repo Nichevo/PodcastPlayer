@@ -36,14 +36,28 @@ object TranscribePlan {
     data class Candidate(val episodeId: Long, val podcastId: Long, val publishedAt: Long, val played: Boolean)
     data class Item(val episodeId: Long, val tier: Tier)
 
-    /** [usualShows] null means not known yet: every show counts as usual. */
-    fun order(upNext: List<Long>, downloaded: List<Candidate>, usualShows: Set<Long>?, includeOthers: Boolean = false): List<Item> {
+    /**
+     * [usualShows] null means not known yet: only Up Next is planned. From each usual show only its
+     * [perShow] newest unplayed episodes released since [sinceMs] are taken: that's what you're
+     * likely to play next, not the whole back catalogue.
+     */
+    fun order(
+        upNext: List<Long>,
+        downloaded: List<Candidate>,
+        usualShows: Set<Long>?,
+        includeOthers: Boolean = false,
+        perShow: Int = 2,
+        sinceMs: Long = Long.MIN_VALUE,
+    ): List<Item> {
         val seen = HashSet<Long>()
         val out = ArrayList<Item>()
         upNext.forEach { if (seen.add(it)) out += Item(it, Tier.UP_NEXT) }
         val rest = downloaded.filter { !it.played && it.episodeId !in seen }.sortedByDescending { it.publishedAt }
-        val (usual, other) = rest.partition { usualShows == null || it.podcastId in usualShows }
-        usual.forEach { if (seen.add(it.episodeId)) out += Item(it.episodeId, Tier.USUAL) }
+        val (usual, other) = rest.partition { usualShows != null && it.podcastId in usualShows }
+        val likely = usual.filter { it.publishedAt >= sinceMs }.groupBy { it.podcastId }
+            .flatMap { (_, eps) -> eps.take(perShow) }
+            .sortedByDescending { it.publishedAt }
+        likely.forEach { if (seen.add(it.episodeId)) out += Item(it.episodeId, Tier.USUAL) }
         if (includeOthers) other.forEach { if (seen.add(it.episodeId)) out += Item(it.episodeId, Tier.OTHER) }
         return out
     }

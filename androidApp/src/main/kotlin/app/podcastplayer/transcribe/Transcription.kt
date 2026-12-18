@@ -105,7 +105,11 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
     companion object {
         const val KEY_EPISODE = "episodeId"
         private const val NOTIFICATION_ID = 0x7a5c
-        private const val CHUNK_MS = 10 * 60_000L
+        /**
+         * Two minutes: progress is saved, the thread count re-checked and Up Next re-checked this often.
+         * (Ten-minute chunks could outlast Android's 10-minute limit on background jobs and never finish.)
+         */
+        private const val CHUNK_MS = 2 * 60_000L
     }
 
     private val app get() = applicationContext as PodcastApp
@@ -141,7 +145,8 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         PartialTranscripts.progressMs(applicationContext).keys.forEach { pid ->
             if (repo.db.episodes().get(pid)?.downloadState != DownloadState.DONE) PartialTranscripts.delete(applicationContext, pid)
         }
-        runCatching { setForeground(foreground()) }
+        val foregroundOk = runCatching { setForeground(foreground()) }.isSuccess
+        TranscribeSpeed.noteRun(applicationContext, foregroundOk)
         val tried = HashSet<Long>()
         var next: Long? = manualId
         var conditionsLost = false
@@ -229,7 +234,8 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 onProgress = { pos -> if (durationMs > 0) progress = (pos.toFloat() / durationMs * 0.95f).coerceIn(0f, 0.99f) },
                 onChunk = { samples, offsetMs ->
                     val started = System.currentTimeMillis()
-                    val result = session.transcribe(samples, offsetMs, WhisperNative.threads(), language)
+                    val threads = WhisperNative.threads()
+                    val result = session.transcribe(samples, offsetMs, threads, language)
                     if (result == null) {
                         aborted = true
                         false
@@ -240,7 +246,10 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                         firstChunk = false
                         val doneMs = offsetMs + samples.size * 1000L / AudioDecoder.RATE
                         PartialTranscripts.save(applicationContext, id, PartialTranscript(model.id, doneMs, segments, computeMs))
-                        TranscribeSpeed.record(applicationContext, samples.size * 1000L / AudioDecoder.RATE, System.currentTimeMillis() - started)
+                        TranscribeSpeed.record(
+                            applicationContext, samples.size * 1000L / AudioDecoder.RATE, System.currentTimeMillis() - started,
+                            threads, WhisperNative.usableCores(), model.id,
+                        )
                         if (!manual && runBlocking { morePressing(id, usual, tried) }) {
                             preempted = true
                             false
