@@ -141,8 +141,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
     private suspend fun afterDownload(id: Long) {
         runCatching {
             val settings = repo.settings.current()
-            val podcastAutoSkip = repo.db.episodes().get(id)?.let { repo.db.podcasts().get(it.podcastId) }?.autoSkipAds == true
-            if (settings.fetchFeedTranscripts && !podcastAutoSkip && repo.db.transcripts().get(id) == null) {
+            // The publisher's transcript is readable straight away. If ads need exact times for this
+            // file, the phone redoes it later (see TranscribePlan).
+            if (settings.fetchFeedTranscripts && repo.db.transcripts().get(id) == null) {
                 repo.transcripts.fetchFromFeed(id)
             }
             repo.transcripts.detectAds(id)

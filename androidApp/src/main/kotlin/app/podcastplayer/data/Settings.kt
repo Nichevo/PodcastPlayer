@@ -44,6 +44,8 @@ data class AppSettings(
     val transcribeOnlyWhileCharging: Boolean = true,
     /** Mark ad breaks found in transcripts and chapters. */
     val detectAds: Boolean = true,
+    /** Skip found ads without a tap in every podcast (each podcast can also turn it on by itself). */
+    val skipAdsEverywhere: Boolean = false,
     val export: ExportSettings = ExportSettings(),
     /** Sort and filters on the New tab. */
     val recent: RecentOptions = RecentOptions(),
@@ -123,6 +125,7 @@ class SettingsStore(private val context: Context) {
         val whisperModel = stringPreferencesKey("whisper_model")
         val transcribeCharging = booleanPreferencesKey("transcribe_only_charging")
         val detectAds = booleanPreferencesKey("detect_ads")
+        val skipAdsEverywhere = booleanPreferencesKey("skip_ads_everywhere")
         val exportTarget = stringPreferencesKey("export_target")
         val exportFolderUri = stringPreferencesKey("export_folder_uri")
         val exportFolderName = stringPreferencesKey("export_folder_name")
@@ -179,6 +182,7 @@ class SettingsStore(private val context: Context) {
             whisperModel = this[K.whisperModel] ?: "base.en",
             transcribeOnlyWhileCharging = this[K.transcribeCharging] ?: true,
             detectAds = this[K.detectAds] ?: true,
+            skipAdsEverywhere = this[K.skipAdsEverywhere] ?: false,
             export = ExportSettings(
                 target = this[K.exportTarget] ?: ExportTargetKind.OFF,
                 folderUri = this[K.exportFolderUri] ?: "",
@@ -236,6 +240,7 @@ class SettingsStore(private val context: Context) {
             p[K.whisperModel] = s.whisperModel
             p[K.transcribeCharging] = s.transcribeOnlyWhileCharging
             p[K.detectAds] = s.detectAds
+            p[K.skipAdsEverywhere] = s.skipAdsEverywhere
             p[K.exportTarget] = s.export.target
             p[K.exportFolderUri] = s.export.folderUri
             p[K.exportFolderName] = s.export.folderName

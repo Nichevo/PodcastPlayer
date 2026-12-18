@@ -19,6 +19,7 @@ import androidx.work.workDataOf
 import app.podcastplayer.PodcastApp
 import app.podcastplayer.R
 import app.podcastplayer.core.transcript.TranscriptSegment
+import app.podcastplayer.core.transcript.TranscribePlan.Need
 import app.podcastplayer.core.transcript.TranscriptSource
 import app.podcastplayer.core.transcript.Transcripts
 import app.podcastplayer.core.transcript.WhisperModel
@@ -31,8 +32,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -80,15 +83,22 @@ object Transcription {
         WorkManager.getInstance(context).cancelUniqueWork(WORK)
     }
 
+    /** What the phone is transcribing right now, for the Settings status card; null when idle. */
+    data class Live(val episodeId: Long, val title: String, val progress: Float, val redoingForAds: Boolean)
+    val live = MutableStateFlow<Live?>(null)
+
     fun isCharging(context: Context): Boolean =
         context.getSystemService(BatteryManager::class.java)?.isCharging == true
 }
 
 /**
- * Works through episodes that need a transcript: Up Next first, then other downloaded,
- * unplayed episodes, newest first. Publisher transcripts are used when the feed has one,
- * except for podcasts with automatic ad skipping, which need times that match the
- * downloaded file (ads are inserted per download).
+ * Works through the transcription queue (see [TranscribePlan]): Up Next first, then your usual
+ * shows, then everything else downloaded. Publisher transcripts are used straight away; episodes
+ * you're likely to hear are redone on the phone when ads are marked, because ads are inserted per
+ * download and only a transcript of the file itself has the right times.
+ *
+ * Work is saved after every 10-minute chunk, so an interruption resumes where it stopped, and a
+ * newly queued episode that matters more takes over at the next chunk.
  */
 class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     companion object {
@@ -101,7 +111,11 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
     @Volatile private var progressText = ""
     @Volatile private var progress = 0f
 
-    override suspend fun doWork(): Result = CrashLog.during("transcribe") { work() }
+    private enum class Outcome { DONE, STOPPED, PREEMPTED, FAILED }
+
+    override suspend fun doWork(): Result = CrashLog.during("transcribe") {
+        try { work() } finally { Transcription.live.value = null }
+    }
 
     private suspend fun work(): Result = withContext(Dispatchers.IO) {
         coroutineContext[Job]?.invokeOnCompletion { if (it != null) WhisperNative.abort() }
@@ -121,101 +135,155 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             return@withContext Result.success()
         }
 
+        val usual = TranscribeQueue.usualShows(applicationContext)
+        // Half-done work for episodes that have since been deleted.
+        PartialTranscripts.progressMs(applicationContext).keys.forEach { pid ->
+            if (repo.db.episodes().get(pid)?.downloadState != DownloadState.DONE) PartialTranscripts.delete(applicationContext, pid)
+        }
         runCatching { setForeground(foreground()) }
         val tried = HashSet<Long>()
         var next: Long? = manualId
+        var conditionsLost = false
         WhisperNative.open(modelFile).use { session ->
             while (!isStopped) {
-                val id = next ?: nextCandidate(settings, tried) ?: break
+                val id = next ?: nextEntry(settings, usual, tried)?.episode?.id ?: break
+                val manual = id == manualId
                 next = null
-                tried += id
-                if (id != manualId && (!settings.onDeviceTranscription ||
-                        (settings.transcribeOnlyWhileCharging && !Transcription.isCharging(applicationContext)))
-                ) break
-                transcribe(session, id, model)
+                if (!manual && (settings.transcribeOnlyWhileCharging && !Transcription.isCharging(applicationContext))) {
+                    conditionsLost = true
+                    break
+                }
+                when (transcribe(session, id, model, manual, usual, tried)) {
+                    // Something more urgent came up: it's picked next, this one resumes later.
+                    Outcome.PREEMPTED -> {}
+                    else -> tried += id
+                }
             }
         }
-        Result.success()
+        // Stopped by the system (charger out, time limit) or by us: run again when allowed.
+        if (isStopped || conditionsLost) Result.retry() else Result.success()
     }
 
     private suspend fun fail(id: Long, message: String) {
         app.repository.db.transcripts().upsert(TranscriptEntity(id, TranscriptStatus.FAILED, TranscriptSource.ON_DEVICE, error = message))
     }
 
-    private suspend fun nextCandidate(settings: AppSettings, tried: Set<Long>): Long? {
-        val db = app.repository.db
-        val statuses = db.transcripts().all().associateBy { it.episodeId }
-        val podcasts = db.podcasts().all().associateBy { it.id }
-        val queue = db.queue().ids()
-        val downloaded = db.episodes().downloaded().map { it.episode }.filter { !it.played }.sortedByDescending { it.publishedAt }
-        val byId = (db.episodes().getAll(queue) + downloaded).associateBy { it.id }
-        val order = (queue + downloaded.map { it.id }).distinct()
-        for (id in order) {
-            if (id in tried) continue
-            val e = byId[id] ?: continue
-            if (e.downloadState != DownloadState.DONE || e.downloadPath?.let { File(it).exists() } != true) continue
-            val t = statuses[id]
-            val autoSkip = podcasts[e.podcastId]?.autoSkipAds == true
-            val needs = when {
-                t == null -> true
-                t.status == TranscriptStatus.QUEUED -> true
-                t.status == TranscriptStatus.DONE -> t.source == TranscriptSource.FEED && autoSkip
-                t.status == TranscriptStatus.FAILED -> t.source == TranscriptSource.FEED
-                else -> false
-            }
-            if (!needs) continue
-            // A publisher transcript is instant and free: use it unless ads need exact times.
-            if (t == null && settings.fetchFeedTranscripts && !autoSkip && app.repository.transcripts.hasFeedTranscript(e)) {
-                if (app.repository.transcripts.fetchFromFeed(id)) continue
-            }
-            return id
+    /** The first episode that needs work, fetching publisher transcripts on the way (they're instant). */
+    private suspend fun nextEntry(settings: AppSettings, usual: Set<Long>?, tried: Set<Long>): TranscribeQueue.Entry? {
+        val fetched = HashSet<Long>()
+        while (true) {
+            val entry = TranscribeQueue.build(applicationContext, settings, usual)
+                .firstOrNull { it.workable && it.episode.id !in tried && !(it.need == Need.FEED_FIRST && it.episode.id in fetched) }
+                ?: return null
+            if (entry.need != Need.FEED_FIRST) return entry
+            fetched += entry.episode.id
+            // Saved: look again, it may still want redoing for ads. Failed: it's recorded and transcribed on the phone.
+            if (!app.repository.transcripts.fetchFromFeed(entry.episode.id)) return entry.copy(need = Need.TRANSCRIBE)
         }
-        return null
     }
 
-    private suspend fun transcribe(session: WhisperNative.Session, id: Long, model: WhisperModel) = coroutineScope {
+    private suspend fun transcribe(
+        session: WhisperNative.Session,
+        id: Long,
+        model: WhisperModel,
+        manual: Boolean,
+        usual: Set<Long>?,
+        tried: Set<Long>,
+    ): Outcome = coroutineScope {
         val db = app.repository.db
-        val e = db.episodes().get(id) ?: return@coroutineScope
+        val e = db.episodes().get(id) ?: return@coroutineScope Outcome.FAILED
         val file = e.downloadPath?.let(::File)?.takeIf { e.downloadState == DownloadState.DONE && it.exists() }
         if (file == null) {
             fail(id, "Download the episode first")
-            return@coroutineScope
+            return@coroutineScope Outcome.FAILED
         }
-        db.transcripts().upsert(TranscriptEntity(id, TranscriptStatus.WORKING, TranscriptSource.ON_DEVICE, model.id))
+        // Redoing a publisher transcript for ads: keep showing that one until the new one is ready.
+        val upgrade = db.transcripts().get(id)?.let { it.status == TranscriptStatus.DONE && it.source == TranscriptSource.FEED } == true
+        if (!upgrade) db.transcripts().upsert(TranscriptEntity(id, TranscriptStatus.WORKING, TranscriptSource.ON_DEVICE, model.id))
         val durationMs = (e.durationSec ?: 0) * 1000
-        progress = 0f
+        val partial = PartialTranscripts.load(applicationContext, id, model.id)
+        val segments = ArrayList<TranscriptSegment>(partial?.segments.orEmpty())
+        val resumeMs = partial?.doneMs ?: 0L
+        var computeMs = partial?.computeMs ?: 0L
+        progress = if (durationMs > 0) (resumeMs.toFloat() / durationMs * 0.95f).coerceIn(0f, 0.99f) else 0f
         progressText = e.title
+        Transcription.live.value = Transcription.Live(id, e.title, progress, upgrade)
         val ticker = launch {
             while (isActive) {
                 delay(3_000)
-                db.transcripts().setProgress(id, progress)
+                if (!upgrade) db.transcripts().setProgress(id, progress)
+                Transcription.live.value = Transcription.Live(id, e.title, progress, upgrade)
                 runCatching { setForeground(foreground()) }
             }
         }
-        val segments = ArrayList<TranscriptSegment>()
         val language = if (model.englishOnly) "en" else "auto"
         var aborted = false
+        var preempted = false
+        var firstChunk = true
         try {
             AudioDecoder(file).decode(
                 chunkSamples = (CHUNK_MS * AudioDecoder.RATE / 1000).toInt(),
+                startMs = resumeMs,
                 isStopped = { isStopped },
                 onProgress = { pos -> if (durationMs > 0) progress = (pos.toFloat() / durationMs * 0.95f).coerceIn(0f, 0.99f) },
                 onChunk = { samples, offsetMs ->
+                    val started = System.currentTimeMillis()
                     val result = session.transcribe(samples, offsetMs, WhisperNative.threads(), language)
-                    if (result == null) { aborted = true; false } else { segments += result; true }
+                    if (result == null) {
+                        aborted = true
+                        false
+                    } else {
+                        computeMs += System.currentTimeMillis() - started
+                        // Seeking lands on the frame at or before the resume point: drop lines already kept.
+                        segments += if (firstChunk && resumeMs > 0) result.filter { it.startMs >= resumeMs - 1_000 } else result
+                        firstChunk = false
+                        val doneMs = offsetMs + samples.size * 1000L / AudioDecoder.RATE
+                        PartialTranscripts.save(applicationContext, id, PartialTranscripts.Partial(model.id, doneMs, segments, computeMs))
+                        TranscribeSpeed.record(applicationContext, samples.size * 1000L / AudioDecoder.RATE, System.currentTimeMillis() - started)
+                        if (!manual && runBlocking { morePressing(id, usual, tried) }) {
+                            preempted = true
+                            false
+                        } else true
+                    }
                 },
             )
         } catch (ex: Exception) {
             ticker.cancel()
+            PartialTranscripts.delete(applicationContext, id)
+            if (upgrade) {
+                // The publisher's transcript stays; don't keep retrying this file.
+                return@coroutineScope Outcome.FAILED
+            }
             fail(id, ex.message ?: "Couldn't read the audio file")
-            return@coroutineScope
+            return@coroutineScope Outcome.FAILED
         }
         ticker.cancel()
         when {
-            aborted || isStopped -> db.transcripts().upsert(TranscriptEntity(id, TranscriptStatus.QUEUED, TranscriptSource.ON_DEVICE, model.id))
-            segments.isEmpty() -> fail(id, "No speech found")
-            else -> app.repository.transcripts.save(id, Transcripts.merge(Transcripts.normalize(segments, durationMs.takeIf { it > 0 })), TranscriptSource.ON_DEVICE, model.id)
+            aborted || isStopped || preempted -> {
+                if (!upgrade) db.transcripts().upsert(TranscriptEntity(id, TranscriptStatus.QUEUED, TranscriptSource.ON_DEVICE, model.id, progress = progress))
+                if (preempted) Outcome.PREEMPTED else Outcome.STOPPED
+            }
+            segments.isEmpty() -> {
+                PartialTranscripts.delete(applicationContext, id)
+                if (!upgrade) fail(id, "No speech found")
+                Outcome.FAILED
+            }
+            else -> {
+                app.repository.transcripts.save(id, Transcripts.merge(Transcripts.normalize(segments, durationMs.takeIf { it > 0 })), TranscriptSource.ON_DEVICE, model.id)
+                PartialTranscripts.delete(applicationContext, id)
+                Outcome.DONE
+            }
         }
+    }
+
+    /** True when an episode ahead of [current] in the queue now needs work (e.g. it was just added to Up Next). */
+    private suspend fun morePressing(current: Long, usual: Set<Long>?, tried: Set<Long>): Boolean {
+        val settings = app.repository.settings.current()
+        for (entry in TranscribeQueue.build(applicationContext, settings, usual)) {
+            if (entry.episode.id == current) return false
+            if (entry.workable && entry.episode.id !in tried) return true
+        }
+        return false
     }
 
     private fun foreground(): ForegroundInfo {

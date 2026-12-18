@@ -21,9 +21,11 @@ class AudioDecoder(private val file: File) {
     /**
      * Calls [onChunk] with up to [chunkSamples] samples at a time and the chunk's start in ms.
      * [onChunk] returns false to stop. [onProgress] gets the decoded position in ms.
+     * [startMs] resumes part way through; chunk times still count from the start of the file.
      */
     fun decode(
         chunkSamples: Int,
+        startMs: Long = 0,
         isStopped: () -> Boolean,
         onProgress: (positionMs: Long) -> Unit,
         onChunk: (samples: FloatArray, offsetMs: Long) -> Boolean,
@@ -34,6 +36,7 @@ class AudioDecoder(private val file: File) {
             extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
         } ?: run { extractor.release(); throw IOException("No audio track in the file") }
         extractor.selectTrack(track)
+        if (startMs > 0) extractor.seekTo(startMs * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
         val inFormat = extractor.getTrackFormat(track)
         val codec = MediaCodec.createDecoderByType(inFormat.getString(MediaFormat.KEY_MIME)!!)
         codec.configure(inFormat, null, null, 0)
@@ -44,7 +47,8 @@ class AudioDecoder(private val file: File) {
         var floatPcm = false
         val out = FloatArray(chunkSamples)
         var outLen = 0
-        var emitted = 0L
+        // Count from where decoding really starts (the sync frame at or before startMs).
+        var emitted = if (startMs > 0) extractor.sampleTime.coerceAtLeast(0) * RATE / 1_000_000 else 0L
         var stopped = false
 
         fun flush(): Boolean {
