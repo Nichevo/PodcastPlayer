@@ -8,15 +8,18 @@ import app.podcastplayer.core.export.DropboxAuth
 import app.podcastplayer.data.Http
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.FormBody
+import okhttp3.OkHttpClient
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.io.InputStream
 
 /** Where the export goes. Paths are relative, with "/" between folders. */
 interface ExportTarget {
@@ -24,6 +27,20 @@ interface ExportTarget {
     val id: String
     suspend fun write(path: String, bytes: ByteArray)
     suspend fun delete(path: String)
+
+    /** Streams a big file (episode audio) without holding it in memory. Returns the bytes sent. */
+    suspend fun upload(path: String, input: InputStream, onProgress: suspend (Long) -> Unit = {}): Long
+}
+
+/** Reads up to [buf].size bytes, stopping early only at the end of the stream. */
+internal fun InputStream.readChunk(buf: ByteArray): Int {
+    var n = 0
+    while (n < buf.size) {
+        val r = read(buf, n, buf.size - n)
+        if (r < 0) break
+        n += r
+    }
+    return n
 }
 
 /**
@@ -78,6 +95,29 @@ class FolderTarget(context: Context, private val tree: Uri) : ExportTarget {
         (os ?: throw IOException("Couldn't write $path")).use { it.write(bytes) }
     }
 
+    override suspend fun upload(path: String, input: InputStream, onProgress: suspend (Long) -> Unit): Long = withContext(Dispatchers.IO) {
+        val parent = dir(path.substringBeforeLast('/', ""))
+        val name = path.substringAfterLast('/')
+        val kids = children(parent)
+        val doc = kids[name] ?: DocumentsContract.createDocument(resolver, parent, "application/octet-stream", name)
+            ?.also { kids[name] = it }
+            ?: throw IOException("Couldn't create $path")
+        val os = runCatching { resolver.openOutputStream(doc, "wt") }.getOrNull() ?: resolver.openOutputStream(doc, "w")
+        var sent = 0L
+        (os ?: throw IOException("Couldn't write $path")).use { out ->
+            val buf = ByteArray(256 * 1024)
+            while (true) {
+                coroutineContext.ensureActive()
+                val n = input.read(buf)
+                if (n < 0) break
+                out.write(buf, 0, n)
+                sent += n
+                if (sent % (8L * 1024 * 1024) < n) onProgress(sent)
+            }
+        }
+        sent
+    }
+
     override suspend fun delete(path: String) = withContext(Dispatchers.IO) {
         val parentPath = path.substringBeforeLast('/', "")
         val parent = runCatching { dir(parentPath) }.getOrNull() ?: return@withContext
@@ -113,6 +153,49 @@ class DropboxTarget(private val appKey: String, private val refreshToken: String
         }
     }
 
+    /** Sends the file in 8 MB pieces through an upload session, so any size works. */
+    override suspend fun upload(path: String, input: InputStream, onProgress: suspend (Long) -> Unit): Long = withContext(Dispatchers.IO) {
+        val buf = ByteArray(CHUNK)
+        var n = input.readChunk(buf)
+        val first = buf.copyOf(n)
+        val started = call(client = Http.downloadClient) { tok ->
+            Request.Builder().url(DropboxAuth.SESSION_START)
+                .header("Authorization", "Bearer $tok")
+                .header("Dropbox-API-Arg", DropboxAuth.sessionStartArg())
+                .post(first.toRequestBody(OCTETS))
+                .build()
+        }
+        val session = (Json.parseToJsonElement(started).jsonObject["session_id"] as? JsonPrimitive)?.content
+            ?: throw IOException("Dropbox didn't start the upload")
+        var offset = n.toLong()
+        onProgress(offset)
+        while (true) {
+            coroutineContext.ensureActive()
+            n = input.readChunk(buf)
+            if (n <= 0) break
+            val piece = buf.copyOf(n)
+            val at = offset
+            call(client = Http.downloadClient) { tok ->
+                Request.Builder().url(DropboxAuth.SESSION_APPEND)
+                    .header("Authorization", "Bearer $tok")
+                    .header("Dropbox-API-Arg", DropboxAuth.sessionAppendArg(session, at))
+                    .post(piece.toRequestBody(OCTETS))
+                    .build()
+            }
+            offset += n
+            onProgress(offset)
+        }
+        val total = offset
+        call(client = Http.downloadClient) { tok ->
+            Request.Builder().url(DropboxAuth.SESSION_FINISH)
+                .header("Authorization", "Bearer $tok")
+                .header("Dropbox-API-Arg", DropboxAuth.sessionFinishArg(session, total, "/$path"))
+                .post(ByteArray(0).toRequestBody(OCTETS))
+                .build()
+        }
+        total
+    }
+
     override suspend fun delete(path: String) {
         call(okCodes = setOf(409)) { tok ->
             Request.Builder().url(DropboxAuth.DELETE)
@@ -123,14 +206,19 @@ class DropboxTarget(private val appKey: String, private val refreshToken: String
     }
 
     /** Runs a request, refreshing the token once on 401 and waiting once when rate limited. */
-    private suspend fun call(okCodes: Set<Int> = emptySet(), build: (String) -> Request) = withContext(Dispatchers.IO) {
+    private suspend fun call(
+        okCodes: Set<Int> = emptySet(),
+        client: OkHttpClient = Http.client,
+        build: (String) -> Request,
+    ): String = withContext(Dispatchers.IO) {
         var refreshed = false
         var waited = false
-        while (true) {
-            val resp = Http.client.newCall(build(token())).execute()
+        var result: String? = null
+        while (result == null) {
+            val resp = client.newCall(build(token())).execute()
             resp.use {
                 when {
-                    it.isSuccessful || it.code in okCodes -> return@withContext
+                    it.isSuccessful || it.code in okCodes -> result = it.body.string()
                     it.code == 401 && !refreshed -> { refreshed = true; token(force = true) }
                     it.code == 429 && !waited -> {
                         waited = true
@@ -140,9 +228,13 @@ class DropboxTarget(private val appKey: String, private val refreshToken: String
                 }
             }
         }
+        result!!
     }
 
     companion object {
+        private const val CHUNK = 8 * 1024 * 1024
+        private val OCTETS = "application/octet-stream".toMediaType()
+
         /** Swaps the code the user pasted for a long-lived refresh token. */
         suspend fun exchange(appKey: String, code: String, verifier: String): String =
             requestToken(DropboxAuth.exchangeForm(appKey, code, verifier))["refresh_token"]
