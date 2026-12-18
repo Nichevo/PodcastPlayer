@@ -540,6 +540,8 @@ fun AppRoot(
                         onDeleteModel = { vm.deleteModel(it); modelsVersion++ },
                         onStopTranscription = { vm.stopTranscription() },
                         onTranscriptionChanged = { vm.scheduleTranscription() },
+                        transcribeAhead = vm::transcribeAhead,
+                        onTurnOnTranscription = { vm.turnOnTranscription(); modelsVersion++ },
                         onOpenClips = { nav.navigate("clips") },
                         onOpenStats = { nav.navigate("stats") },
                         onOpenHistory = { nav.navigate("history") },
@@ -675,6 +677,7 @@ fun AppRoot(
                     val e = item?.episode
                     val podcastOfEpisode by remember(e?.podcastId) { vm.podcast(e?.podcastId ?: 0) }.collectAsStateWithLifecycle(null)
                     val episodeInsight by remember(id) { vm.insight(id) }.collectAsStateWithLifecycle(null)
+                    val episodeAds by remember(id) { vm.ads(id) }.collectAsStateWithLifecycle(null)
                     EpisodeScreen(
                         item = item,
                         insight = episodeInsight,
@@ -697,6 +700,8 @@ fun AppRoot(
                         onSeek = vm.player::seekTo,
                         transcript = transcript,
                         hasFeedTranscript = e?.let { vm.hasFeedTranscript(it) } ?: false,
+                        ads = episodeAds,
+                        adsMarked = settings.detectAds,
                         clips = episodeClips,
                         onOpenTranscript = { nav.navigate("transcript/$id") },
                         onGetTranscript = { vm.getTranscript(id); nav.navigate("transcript/$id") },

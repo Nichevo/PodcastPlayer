@@ -64,6 +64,7 @@ import app.podcastplayer.core.feed.Person
 import app.podcastplayer.core.transcript.TranscriptSource
 import app.podcastplayer.core.util.Durations
 import app.podcastplayer.data.ClipEntity
+import app.podcastplayer.data.AdSegmentEntity
 import app.podcastplayer.data.TranscriptEntity
 import app.podcastplayer.data.TranscriptStatus
 import app.podcastplayer.data.DownloadState
@@ -99,6 +100,9 @@ fun EpisodeScreen(
     onSeek: (Long) -> Unit,
     transcript: TranscriptEntity? = null,
     hasFeedTranscript: Boolean = false,
+    /** Ad breaks found for this episode; null while loading. */
+    ads: List<AdSegmentEntity>? = null,
+    adsMarked: Boolean = true,
     clips: List<ClipEntity> = emptyList(),
     onOpenTranscript: () -> Unit = {},
     onGetTranscript: () -> Unit = {},
@@ -228,6 +232,20 @@ fun EpisodeScreen(
                     TranscriptStatus.DONE, TranscriptStatus.WORKING, TranscriptStatus.QUEUED -> TextButton(onClick = onOpenTranscript) { Text("Open") }
                     else -> TextButton(onClick = onGetTranscript) { Text(if (hasFeedTranscript) "Get" else "Transcribe") }
                 }
+            }
+            if (adsMarked && ads != null) {
+                val onPhone = transcript?.status == TranscriptStatus.DONE && transcript?.source == TranscriptSource.ON_DEVICE
+                Text(
+                    when {
+                        ads.isNotEmpty() -> (if (ads.size == 1) "1 ad break" else "${ads.size} ad breaks") +
+                            " marked (" + Durations.clock(ads.sumOf { it.endMs - it.startMs } / 1000) + ")"
+                        onPhone -> "Checked for ads: none found"
+                        else -> "Not checked for ads yet: that needs a transcript made on the phone from the download"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 32.dp),
+                )
             }
 
             if (clips.isNotEmpty()) {

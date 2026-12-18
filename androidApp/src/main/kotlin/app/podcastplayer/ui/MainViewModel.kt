@@ -40,6 +40,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
@@ -49,6 +50,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import app.podcastplayer.ai.AiAvailability
@@ -65,6 +67,8 @@ import app.podcastplayer.core.transcript.WhisperModel
 import app.podcastplayer.core.transcript.WhisperModels
 import app.podcastplayer.data.ClipEntity
 import app.podcastplayer.data.TranscriptHit
+import app.podcastplayer.transcribe.TranscribeQueue
+import app.podcastplayer.transcribe.TranscribeStatus
 import app.podcastplayer.transcribe.Transcription
 import app.podcastplayer.transcribe.WhisperModelStore
 
@@ -597,6 +601,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteModel(m: WhisperModel) { WhisperModelStore.delete(getApplication(), m); say("${m.label} deleted") }
 
     fun scheduleTranscription() = scope.launch { Transcription.schedule(getApplication()) }
+
+    /**
+     * Where the next episodes you'll hear stand (transcript, ads), refreshed every few seconds
+     * while collected. Collect it only while the status card is on screen.
+     */
+    fun transcribeAhead(): Flow<TranscribeStatus.Ahead> = flow {
+        val usual = TranscribeQueue.usualShows(getApplication())
+        while (true) {
+            emit(TranscribeStatus.load(getApplication(), settings.value, usual))
+            delay(3_000)
+        }
+    }.flowOn(Dispatchers.IO)
+
+    fun turnOnTranscription() = scope.launch {
+        repo.settings.update { it.copy(onDeviceTranscription = true) }
+        val model = WhisperModels.byId(repo.settings.current().whisperModel)
+        if (!WhisperModelStore.isInstalled(getApplication(), model)) downloadModel(model)
+        Transcription.schedule(getApplication())
+    }
 
     // ----- Listening stats -----
     private val statsRetry = MutableStateFlow(0)

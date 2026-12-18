@@ -51,6 +51,10 @@ import app.podcastplayer.core.playback.RememberedVolume
 import app.podcastplayer.core.playback.Speed
 import app.podcastplayer.core.stats.StatsText
 import kotlin.math.roundToInt
+import app.podcastplayer.core.transcript.TranscribePlan
+import app.podcastplayer.transcribe.TranscribeStatus
+import kotlinx.coroutines.flow.Flow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.podcastplayer.core.transcript.WhisperModel
 import app.podcastplayer.core.transcript.WhisperModels
 import app.podcastplayer.data.AppSettings
@@ -132,6 +136,8 @@ private val SETTINGS_INDEX: List<Pair<String, SettingsPage>> = listOf(
     "Transcribe on the phone (Whisper)" to SettingsPage.TRANSCRIPTS,
     "Transcription model" to SettingsPage.TRANSCRIPTS,
     "Mark ads" to SettingsPage.TRANSCRIPTS,
+    "Skip ads automatically" to SettingsPage.TRANSCRIPTS,
+    "Transcripts ready ahead" to SettingsPage.TRANSCRIPTS,
     "Podcast Index key" to SettingsPage.SEARCH,
     "Listening stats" to SettingsPage.DATA,
     "Listening history" to SettingsPage.DATA,
@@ -161,6 +167,9 @@ fun SettingsScreen(
     onDeleteModel: (WhisperModel) -> Unit = {},
     onStopTranscription: () -> Unit = {},
     onTranscriptionChanged: () -> Unit = {},
+    /** Live status of the transcription queue; collected only while the Transcripts page is open. */
+    transcribeAhead: (() -> Flow<TranscribeStatus.Ahead>)? = null,
+    onTurnOnTranscription: () -> Unit = {},
     onOpenClips: () -> Unit = {},
     onOpenStats: () -> Unit = {},
     onOpenHistory: () -> Unit = {},
@@ -212,6 +221,7 @@ fun SettingsScreen(
                 SettingsPage.TRANSCRIPTS -> TranscriptsPage(
                     settings, onUpdate, transcribedCount, transcribingNow, installedModels, modelDownload,
                     onDownloadModel, onCancelModelDownload, onDeleteModel, onStopTranscription, onTranscriptionChanged,
+                    transcribeAhead, onTurnOnTranscription,
                 )
                 SettingsPage.SEARCH -> SearchPage(settings, onUpdate)
                 SettingsPage.DATA -> SettingsCard(null) {
@@ -603,7 +613,13 @@ private fun TranscriptsPage(
     onDeleteModel: (WhisperModel) -> Unit,
     onStopTranscription: () -> Unit,
     onTranscriptionChanged: () -> Unit,
+    transcribeAhead: (() -> Flow<TranscribeStatus.Ahead>)?,
+    onTurnOnTranscription: () -> Unit,
 ) {
+    if (transcribeAhead != null) {
+        val ahead by remember(transcribeAhead) { transcribeAhead() }.collectAsStateWithLifecycle(null)
+        AheadCard(ahead, transcribingNow, onStopTranscription, onTurnOnTranscription)
+    }
     SettingsCard("Transcripts") {
         CardSwitch("Get the publisher's transcript", settings.fetchFeedTranscripts, "When an episode downloads") { v ->
             onUpdate { it.copy(fetchFeedTranscripts = v) }
@@ -613,21 +629,15 @@ private fun TranscriptsPage(
             onTranscriptionChanged()
         }
         Hint(
-            "Free and private: Whisper runs on the phone, Up Next first, for downloaded episodes without a publisher transcript. " +
-                "Podcasts set to skip ads automatically are always transcribed on the phone, because inserted ads move the timings."
+            "Free and private: Whisper runs on the phone so episodes are ready before you reach them. Up Next goes first, " +
+                "then new episodes of the shows you usually play. Shows you rarely play are skipped (tap Transcribe on an episode " +
+                "to do one by hand). Progress is saved as it goes, so unplugging only pauses it."
         )
         CardSwitch("Only while charging", settings.transcribeOnlyWhileCharging) { v ->
             onUpdate { it.copy(transcribeOnlyWhileCharging = v) }
             onTranscriptionChanged()
         }
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 4.dp)) {
-            Text(
-                "$transcribedCount episodes have transcripts" + if (transcribingNow) " · transcribing now" else "",
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.weight(1f),
-            )
-            if (transcribingNow) TextButton(onClick = onStopTranscription) { Text("Stop") }
-        }
+        Hint("$transcribedCount episodes have transcripts")
     }
     SettingsCard("Transcription model") {
         WhisperModels.all.forEach { m ->
@@ -663,10 +673,17 @@ private fun TranscriptsPage(
         }
     }
     SettingsCard("Ads") {
-        CardSwitch("Mark ads", settings.detectAds) { v -> onUpdate { it.copy(detectAds = v) } }
+        CardSwitch("Mark ads", settings.detectAds) { v -> onUpdate { it.copy(detectAds = v) }; onTranscriptionChanged() }
+        CardSwitch(
+            "Skip ads automatically",
+            settings.skipAdsEverywhere,
+            "In every podcast. Off: tap \"Skip ad\" when it lights up. Each podcast can also turn this on by itself.",
+        ) { v -> onUpdate { it.copy(skipAdsEverywhere = v) } }
         Hint(
-            "Ads are found in transcripts made on the phone and in chapters titled as ads. They show on the progress bar, " +
-                "and \"Skip ad\" jumps past them. To skip them without tapping, turn it on in a podcast's settings."
+            "Ads are inserted into each download, so they can only be found in a transcript made on the phone from that file " +
+                "(publisher transcripts don't have them, or have them at different times). With this on, Up Next and your usual " +
+                "shows are transcribed on the phone even when the publisher has a transcript. Chapters the publisher titles as ads " +
+                "are marked too. Found ads show on the progress bar."
         )
     }
 }
@@ -792,6 +809,72 @@ private fun SecondsChooser(label: String, value: Int, options: List<Int>, onChan
         Text(label, style = MaterialTheme.typography.labelLarge)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             options.forEach { s -> FilterChip(selected = value == s, onClick = { onChange(s) }, label = { Text("${s}s") }) }
+        }
+    }
+}
+
+/** "Ready before you get there": the next episodes you'll hear, and whether each has a transcript and was checked for ads. */
+@Composable
+private fun AheadCard(
+    ahead: TranscribeStatus.Ahead?,
+    transcribingNow: Boolean,
+    onStop: () -> Unit,
+    onTurnOn: () -> Unit,
+) {
+    SettingsCard("Ready before you get there") {
+        if (ahead == null) {
+            Hint("Checking…")
+            return@SettingsCard
+        }
+        Row(Inset, verticalAlignment = Alignment.CenterVertically) {
+            Text(ahead.summary, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            if (transcribingNow) TextButton(onClick = onStop) { Text("Stop") }
+        }
+        ahead.blocker?.let { b ->
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.secondaryContainer).padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(b, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.weight(1f))
+                if (ahead.off) TextButton(onClick = onTurnOn) { Text("Turn on") }
+            }
+        }
+        ahead.timesRealTime?.let { x ->
+            val minutes = (60f / x).coerceAtLeast(1f).roundToInt()
+            Hint("This phone transcribes about ${x.roundToInt().coerceAtLeast(1)}× real time: an hour-long episode takes about $minutes min.")
+        }
+        var lastTier: TranscribePlan.Tier? = null
+        ahead.rows.forEach { r ->
+            if (r.tier != lastTier) {
+                lastTier = r.tier
+                Text(
+                    if (r.tier == TranscribePlan.Tier.UP_NEXT) "Up Next" else "Your usual shows",
+                    Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                val dot = when (r.state) {
+                    TranscribeStatus.RowState.READY -> MaterialTheme.colorScheme.primary
+                    TranscribeStatus.RowState.WORKING -> MaterialTheme.colorScheme.tertiary
+                    TranscribeStatus.RowState.PUBLISHER -> MaterialTheme.colorScheme.secondary
+                    TranscribeStatus.RowState.FAILED -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.outlineVariant
+                }
+                Box(Modifier.size(10.dp).clip(CircleShape).background(dot))
+                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                    Text(r.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        listOf(r.podcastTitle, r.detail).filter { it.isNotBlank() }.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }

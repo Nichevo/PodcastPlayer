@@ -308,7 +308,7 @@ class PlaybackService : MediaLibraryService() {
         val speed = podcast?.speed ?: settings.defaultSpeed
         if (exo.playbackParameters.speed != speed) exo.playbackParameters = PlaybackParameters(speed)
         outroSec = podcast?.trimOutroSec
-        autoSkipAds = podcast?.autoSkipAds == true
+        autoSkipAds = podcast?.autoSkipAds == true || settings.skipAdsEverywhere
         playingLocalFile = ep.downloadState == DownloadState.DONE && ep.downloadPath?.let { File(it).exists() } == true
         if (settings.detectAds && repo.db.ads().forEpisode(episodeId).isEmpty()) {
             scope.launch(Dispatchers.IO) { runCatching { repo.transcripts.detectAds(episodeId) } }
