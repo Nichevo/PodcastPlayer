@@ -174,7 +174,8 @@ object AdDetector {
  */
 class AdSkipState(
     private val segments: List<AdSegment>,
-    private val autoSkip: Boolean,
+    /** Can change while playing (the player's Auto-skip toggle). */
+    var autoSkip: Boolean,
     private val autoSkipMinConfidence: Float = 0.5f,
 ) {
     /** Ads the listener went back into after an automatic skip: never auto-skip those again this time. */

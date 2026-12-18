@@ -603,6 +603,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun scheduleTranscription() = scope.launch { Transcription.schedule(getApplication()) }
 
     /**
+     * The player's Auto-skip toggle. On: ads are skipped in every podcast. Off: in none, so this
+     * podcast's own setting goes off too (otherwise the toggle would look stuck on).
+     */
+    fun setAutoSkipAds(on: Boolean, podcastId: Long?) = scope.launch {
+        // Podcast first: the player re-reads it when the setting changes.
+        if (!on && podcastId != null) {
+            repo.db.podcasts().get(podcastId)?.takeIf { it.autoSkipAds }?.let { repo.updatePodcast(it.copy(autoSkipAds = false)) }
+        }
+        repo.settings.update { it.copy(skipAdsEverywhere = on) }
+        // Ads are only found ahead of time when marking is on.
+        if (on && !repo.settings.current().detectAds) repo.settings.update { it.copy(detectAds = true) }
+        say(if (on) "Ads will be skipped automatically" else "Ads won't be skipped automatically")
+        if (on) Transcription.schedule(getApplication())
+    }
+
+    /**
      * Where the next episodes you'll hear stand (transcript, ads), refreshed every few seconds
      * while collected. Collect it only while the status card is on screen.
      */

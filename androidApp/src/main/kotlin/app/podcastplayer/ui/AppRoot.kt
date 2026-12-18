@@ -810,6 +810,8 @@ private fun Player(
                 onMarkPlayed = { vm.markPlayedAndNext(id) },
                 onAddToPlaylist = { onAddToPlaylist(listOf(id)) },
                 onShare = { vm.shareEpisode(id) },
+                autoSkipAds = settings.skipAdsEverywhere || podcastOfEpisode?.autoSkipAds == true,
+                onAutoSkipAds = { on -> vm.setAutoSkipAds(on, episode?.podcastId) },
             )
             1 -> TranscriptScreen(
                 item = item,
