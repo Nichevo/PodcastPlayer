@@ -2,7 +2,7 @@ import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
-    alias(libs.plugins.kotlin.jvm)
+    alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.compose.multiplatform)
@@ -11,19 +11,17 @@ plugins {
 // The Windows PC helper: transcribes the phone's Up Next on the PC's graphics card and
 // sends the transcripts back through Dropbox. Shares its logic with the phone through :shared.
 kotlin {
-    compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
-}
-
-java {
-    sourceCompatibility = JavaVersion.VERSION_17
-    targetCompatibility = JavaVersion.VERSION_17
-}
-
-dependencies {
-    implementation(project(":shared"))
-    implementation(compose.desktop.currentOs)
-    implementation(libs.compose.mp.material3)
-    implementation(libs.kotlinx.coroutines.swing)
+    jvm {
+        compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
+    }
+    sourceSets {
+        jvmMain.dependencies {
+            implementation(project(":shared"))
+            implementation(compose.desktop.currentOs)
+            implementation(libs.compose.mp.material3)
+            implementation(libs.kotlinx.coroutines.swing)
+        }
+    }
 }
 
 val appVersion = "1.0." + (System.getenv("BUILD_NUMBER") ?: "0")

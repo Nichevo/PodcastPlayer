@@ -44,7 +44,7 @@ jobs:
           echo "available=true" >> "$GITHUB_OUTPUT"
 
       - name: Shared tests and PC helper compile
-        run: ./gradlew :shared:jvmTest :desktopApp:compileKotlin --stacktrace
+        run: ./gradlew :shared:jvmTest :desktopApp:compileKotlinJvm --stacktrace
 
       - name: Android unit tests and debug build
         env:
