@@ -3,6 +3,8 @@ package app.podcastplayer.core.video
 import app.podcastplayer.core.feed.ParsedEpisode
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlin.test.assertNull
 
 class VideoFinderTest {
@@ -53,5 +55,13 @@ class VideoFinderTest {
         )
         assertEquals("AAAAAAAAAAA", VideoFinder.matchSearch("Lutnick Testifies, Market Rallies, RSI Potential", 4_680_000, r)?.id)
         assertNull(VideoFinder.matchSearch("Totally different episode", 4_000_000, r))
+    }
+
+    @Test
+    fun sameShowMatchesChannelNames() {
+        assertTrue(VideoFinder.sameShow("The Diary Of A CEO with Steven Bartlett", "The Diary Of A CEO"))
+        assertTrue(VideoFinder.sameShow("Hard Fork", "Hard Fork Podcast"))
+        assertFalse(VideoFinder.sameShow("Hard Fork", "Fork Knife Reviews"))
+        assertFalse(VideoFinder.sameShow("The Daily", "Daily Mail"))
     }
 }

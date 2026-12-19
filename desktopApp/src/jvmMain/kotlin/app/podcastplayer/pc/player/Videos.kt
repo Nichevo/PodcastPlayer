@@ -55,6 +55,9 @@ data class VideoData(
     val list: List<String> = emptyList(),
     /** Episodes kept as SyncEpisode, for the ones picked from outside the library. */
     val episodes: Map<String, SyncEpisode> = emptyMap(),
+    /** Where you got to in YouTube videos that aren't podcast episodes (those don't go to the phone). */
+    val positions: Map<String, Long> = emptyMap(),
+    val watched: Set<String> = emptySet(),
 )
 
 /**
@@ -137,6 +140,7 @@ class Videos(private val lib: Library) {
 
     fun start(scope: CoroutineScope) = scope.launch(Dispatchers.IO) {
         launch { lib.data.map { it.upNext.take(UP_NEXT_SAVE) }.distinctUntilChanged().collect { soon() } }
+        launch { Prefs.flow.map { it.videoSaveAhead }.distinctUntilChanged().collect { soon() } }
         while (isActive) {
             runCatching { prune() }
             val now = System.currentTimeMillis()
@@ -171,6 +175,51 @@ class Videos(private val lib: Library) {
             }
             withTimeoutOrNull(10 * 60_000L) { wake.receive() }
         }
+    }
+
+    /** A video from the YouTube account (Watch Later, subscriptions): watch it, and with [keep] add it to the Videos list. */
+    fun addYouTube(v: YtVideo, keep: Boolean): SyncEpisode {
+        val e = YouTube.episode(v)
+        change { d ->
+            val en = d.entries[e.key] ?: VideoEntry(e.key, source = YouTube.source(v), checkedAt = System.currentTimeMillis(), v = LOOKUP_VERSION)
+            d.copy(entries = d.entries + (e.key to en), episodes = d.episodes + (e.key to (d.episodes[e.key] ?: e)),
+                list = if (keep && e.key !in d.list) d.list + e.key else d.list)
+        }
+        if (keep) soon()
+        return e
+    }
+
+    /** Where a YouTube-only video was left. */
+    fun positionOf(key: String): Long = _data.value.positions[key] ?: 0
+
+    fun isWatched(key: String) = key in _data.value.watched
+
+    fun saveYouTubePosition(key: String, positionMs: Long, ended: Boolean) = change { d ->
+        if (ended) d.copy(positions = d.positions - key, watched = d.watched + key)
+        else d.copy(positions = d.positions + (key to positionMs))
+    }
+
+    /**
+     * Channels you subscribe to on YouTube, used as shows' channels: a show without a channel yet
+     * gets the subscribed channel with the same name, and its episodes are looked up again.
+     */
+    fun useChannels(channels: Map<String, String>) {
+        val shows = lib.data.value.podcasts
+        val now = System.currentTimeMillis()
+        val found = shows.mapNotNull { p ->
+            if (_data.value.channels[p.feedUrl]?.channelId != null) return@mapNotNull null
+            channels.entries.firstOrNull { VideoFinder.sameShow(p.title, it.value) }?.let { p.feedUrl to it.key }
+        }
+        if (found.isEmpty()) return
+        val feeds = found.map { it.first }.toSet()
+        val eps = _data.value.episodes + lib.data.value.episodes
+        change { d ->
+            d.copy(
+                channels = d.channels + found.associate { (feed, id) -> feed to ShowChannel(id, now) },
+                entries = d.entries.mapValues { (k, v) -> if (v.source == null && eps[k]?.feedUrl in feeds) v.copy(v = 0) else v },
+            )
+        }
+        soon()
     }
 
     /** Sets the video by hand: a YouTube link or a video file's address. */
@@ -250,7 +299,7 @@ class Videos(private val lib: Library) {
         VideoTools.ensure()
         val cmd = VideoTools.baseArgs() + listOf(
             // H.264 up to 1080p plays everywhere; anything else as a fallback.
-            "-f", "bv*[height<=1080][vcodec^=avc1]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b",
+            "-f", Prefs.value.videoMaxHeight.let { h -> "bv*[height<=$h][vcodec^=avc1]+ba[ext=m4a]/b[height<=$h][ext=mp4]/bv*[height<=$h]+ba/b" },
             "--merge-output-format", "mp4",
             "-o", File(folder, "${e.key}.%(ext)s").absolutePath,
             src.url,
@@ -281,9 +330,9 @@ class Videos(private val lib: Library) {
 
     companion object {
         /** How many at the top of Up Next get their video saved ahead. */
-        const val UP_NEXT_SAVE = 3
+        val UP_NEXT_SAVE: Int get() = Prefs.value.videoSaveAhead
         private const val LOOKUP_VERSION = 2
-        private const val UP_NEXT_KEEP = 6
+        private val UP_NEXT_KEEP: Int get() = UP_NEXT_SAVE + 3
         private const val RECHECK_MS = 6 * 60 * 60_000L
         private const val CHANNEL_RECHECK_MS = 7 * 24 * 60 * 60_000L
         private const val RETRY_MS = 60 * 60_000L

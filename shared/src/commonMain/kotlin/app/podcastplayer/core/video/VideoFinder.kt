@@ -131,5 +131,19 @@ object VideoFinder {
     private const val DAY_MS = 24L * 60 * 60 * 1000
     const val MIN_SIMILARITY = 0.6f
 
+    /**
+     * True when a YouTube channel's name is the show's: same words once "podcast", "show" and
+     * the like are left out (e.g. "The Prof G Pod – Scott Galloway" and "The Prof G Pod").
+     */
+    fun sameShow(showTitle: String, channelName: String): Boolean {
+        val filler = setOf("podcast", "podcasts", "pod", "show", "official", "channel", "radio")
+        val a = words(showTitle) - filler
+        val b = words(channelName) - filler
+        if (a.isEmpty() || b.isEmpty()) return false
+        if (a == b) return true
+        // Otherwise every word of the shorter name (two or more words) in the longer, and it at least half as long.
+        return minOf(a.size, b.size) >= 2 && similarity(a, b) >= 1f && minOf(a.size, b.size) * 2 >= maxOf(a.size, b.size)
+    }
+
     fun channelFeedUrl(channelId: String) = "https://www.youtube.com/feeds/videos.xml?channel_id=$channelId"
 }

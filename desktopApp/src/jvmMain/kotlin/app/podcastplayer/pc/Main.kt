@@ -62,7 +62,12 @@ import app.podcastplayer.core.pc.LlmPass
 import app.podcastplayer.core.pc.PcJob
 import app.podcastplayer.core.pc.PcReason
 import app.podcastplayer.core.sync.SyncEpisode
+import app.podcastplayer.pc.player.Discover
 import app.podcastplayer.pc.player.Library
+import app.podcastplayer.pc.player.Picker
+import app.podcastplayer.pc.player.Prefs
+import app.podcastplayer.pc.player.YouTube
+import app.podcastplayer.pc.player.YouTubeAccount
 import app.podcastplayer.pc.player.NewEpisodes
 import app.podcastplayer.pc.player.Offline
 import app.podcastplayer.pc.player.Player
@@ -114,9 +119,17 @@ fun main() = application {
     }
     val news = remember { NewEpisodes(library).also { it.start(scope) } }
     val videos = remember { Videos(library).also { it.start(scope) } }
+    val discover = remember { Discover(library, statsData) }
+    val youtube = remember { YouTube().also { it.start(scope, videos) } }
     val videoServer = remember {
-        VideoServer(videos, library) { key, pos, playing, ended, rate ->
-            (library.episode(key) ?: videos.data.value.episodes[key])?.let { player.videoState(it, pos, playing, ended, rate) }
+        VideoServer(videos, library, youtube) { key, pos, playing, ended, rate ->
+            val e = library.episode(key) ?: videos.data.value.episodes[key]
+            when {
+                e == null -> {}
+                // YouTube videos that aren't episodes keep their place here only.
+                YouTube.isYouTubeOnly(e) -> { if (playing) player.pauseAudio(); videos.saveYouTubePosition(key, pos, ended) }
+                else -> player.videoState(e, pos, playing, ended, rate)
+            }
         }
     }
     remember {
@@ -171,7 +184,11 @@ fun main() = application {
                 ui.queue.isNotEmpty() -> "${ui.queue.size} waiting"
                 else -> null
             }
-            PlayerApp(library, player, sync, news, statsData, videos, videoServer, label) { HelperScreen(engine, ui) }
+            PlayerApp(
+                library, player, sync, news, statsData, videos, videoServer, discover, youtube, label,
+                processing = { HelperScreen(engine, ui) },
+                settings = { SettingsScreen(engine, ui, youtube) },
+            )
         }
     }
 }
@@ -184,8 +201,8 @@ private fun shortcut(ev: KeyEvent, player: Player): Boolean {
     if (ev.isCtrlPressed || ev.isAltPressed || ev.isMetaPressed || player.now.value.episode == null) return false
     when (ev.key) {
         Key.Spacebar -> player.toggle()
-        Key.DirectionLeft -> if (ev.isShiftPressed) player.nudgeSpeed(up = false) else player.skip(-15_000)
-        Key.DirectionRight -> if (ev.isShiftPressed) player.nudgeSpeed(up = true) else player.skip(30_000)
+        Key.DirectionLeft -> if (ev.isShiftPressed) player.nudgeSpeed(up = false) else player.skip(-Prefs.value.skipBackSec * 1000L)
+        Key.DirectionRight -> if (ev.isShiftPressed) player.nudgeSpeed(up = true) else player.skip(Prefs.value.skipForwardSec * 1000L)
         else -> return false
     }
     return true
@@ -210,14 +227,60 @@ private fun HelperScreen(engine: Engine, ui: HelperUi) {
         ui.problem?.let { Banner("Problem", it) }
 
         if (!ui.config.dropboxConnected) DropboxCard(engine, ui.config) else StatusCard(engine, ui)
+        if (ui.config.dropboxConnected) QueueCard(ui)
+        Text("Whisper and Ollama models are chosen in Settings.", color = Quiet, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun SettingsScreen(engine: Engine, ui: HelperUi, youtube: YouTube) {
+    val prefs by Prefs.flow.collectAsState()
+    Column(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text("Settings", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Section("Playback") {
+            Choice("Skip back", prefs.skipBackSec, listOf(5, 10, 15, 30, 60), { "$it s" }) { v -> Prefs.change { it.copy(skipBackSec = v) } }
+            Choice("Skip forward", prefs.skipForwardSec, listOf(10, 15, 30, 45, 60, 90), { "$it s" }) { v -> Prefs.change { it.copy(skipForwardSec = v) } }
+            Choice("Keep on this PC", prefs.offlineKeep, listOf(0, 3, 5, 8, 10, 15), { if (it == 0) "none" else "top $it of Up Next" }) { v -> Prefs.change { it.copy(offlineKeep = v) } }
+            Text("Speed follows the phone: each show's own speed, else the phone's default. Shift+← / → changes it while playing.", color = Quiet, fontSize = 12.sp)
+        }
+        Section("New page") {
+            Choice("Look back", prefs.newDays, listOf(3, 7, 14, 30), { "$it days" }) { v -> Prefs.change { it.copy(newDays = v) } }
+            Choice("\"My usual shows\" means heard in the last", prefs.usualDays, listOf(14, 30, 60, 90), { "$it days" }) { v -> Prefs.change { it.copy(usualDays = v) } }
+        }
+        Section("Videos") {
+            Choice("Save ahead", prefs.videoSaveAhead, listOf(0, 1, 3, 5, 10), { if (it == 0) "only ones I add" else "top $it of Up Next" }) { v -> Prefs.change { it.copy(videoSaveAhead = v) } }
+            Choice("Quality", prefs.videoMaxHeight, listOf(720, 1080, 1440, 2160), { "${it}p" }) { v -> Prefs.change { it.copy(videoMaxHeight = v) } }
+            YouTubeAccount(youtube, prefs)
+        }
+        Section("Window") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(ui.config.closeToTray, onCheckedChange = { v -> engine.setConfig { it.copy(closeToTray = v) } })
+                Text("Close button hides to the tray (off: it minimises to the taskbar). Quit from the tray icon.", fontSize = 13.sp)
+            }
+        }
+        if (!ui.config.dropboxConnected) DropboxCard(engine, ui.config)
+        else Section("Phone sync (Dropbox)") {
+            Text("Connected. Up Next, positions, transcripts and the listening history come through Dropbox.", color = Quiet, fontSize = 13.sp)
+            OutlinedButton(onClick = { engine.setConfig { it.copy(dropboxRefreshToken = "") } }) { Text("Disconnect Dropbox") }
+        }
         ModelCard(engine, ui)
         LlmCard(engine, ui)
-        if (ui.config.dropboxConnected) QueueCard(ui)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(ui.config.closeToTray, onCheckedChange = { v -> engine.setConfig { it.copy(closeToTray = v) } })
-            Text("Close button hides to the tray (off: it minimises to the taskbar). Quit from the tray icon.", fontSize = 13.sp)
+        Section("Files") {
+            Text("Settings, logs, saved audio and videos, and Forge's pause file live in ${AppFiles.dir}", color = Quiet, fontSize = 13.sp)
+            OutlinedButton(onClick = { runCatching { Desktop.getDesktop().open(AppFiles.dir) } }) { Text("Open folder") }
+            Text("Version ${AppFiles.appVersion}", color = Quiet, fontSize = 12.sp)
         }
-        Text("Settings, logs and Forge's pause file live in ${AppFiles.dir}", color = Quiet, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun <T> Choice(label: String, value: T, options: List<T>, show: (T) -> String, onPick: (T) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, modifier = Modifier.width(260.dp), fontSize = 14.sp)
+        Picker(show(value), options.map { it to show(it) }, onPick)
     }
 }
 
@@ -304,7 +367,6 @@ private fun StatusCard(engine: Engine, ui: HelperUi) {
             OutlinedButton(onClick = { engine.checkNow() }) { Text("Check now") }
             Button(onClick = { engine.setConfig { it.copy(paused = !it.paused) } }) { Text(if (ui.config.paused) "Resume" else "Pause") }
         }
-        OutlinedButton(onClick = { engine.setConfig { it.copy(dropboxRefreshToken = "") } }) { Text("Disconnect Dropbox") }
     }
 }
 

@@ -21,10 +21,10 @@ import java.nio.file.StandardCopyOption
  * in it); the rest are downloaded. Copies that drop out of the top of Up Next are deleted.
  */
 object Offline {
-    /** How many episodes at the top of Up Next get a copy. */
-    const val KEEP = 5
+    /** How many episodes at the top of Up Next get a copy (Settings). */
+    val KEEP: Int get() = Prefs.value.offlineKeep
     /** Copies are only deleted once an episode is further down than this (a little slack for reordering). */
-    private const val PRUNE_BELOW = 8
+    private val PRUNE_BELOW: Int get() = KEEP + 3
 
     private val _downloading = MutableStateFlow<String?>(null)
     /** Key of the episode being downloaded, if any. */
@@ -61,6 +61,7 @@ object Offline {
     /** Keeps copies of the top of Up Next, checking every 10 minutes and soon after a change. */
     fun start(lib: Library, scope: CoroutineScope, playing: () -> String?) = scope.launch(Dispatchers.IO) {
         launch { lib.data.map { it.upNext.take(KEEP) }.distinctUntilChanged().collect { soon() } }
+        launch { Prefs.flow.map { it.offlineKeep }.distinctUntilChanged().collect { soon() } }
         while (isActive) {
             runCatching { prune(lib, playing()) }
             val next = lib.data.value.queue().take(KEEP).firstOrNull { e ->

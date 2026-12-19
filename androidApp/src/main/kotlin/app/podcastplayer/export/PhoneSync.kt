@@ -145,11 +145,15 @@ object PhoneSync {
             // 3b. Show settings changed on the PC ("always add new episodes to Up Next").
             val changesAt = p.getLong("podcast_changes_at", 0)
             val changes = pc?.podcastChanges.orEmpty().filter { it.at > changesAt }.sortedBy { it.at }
-            if (changes.isNotEmpty()) {
-                changes.forEach { c -> db.podcasts().setAutoAdd(c.feedUrl, c.autoAdd) }
-                p.edit().putLong("podcast_changes_at", changes.last().at).apply()
+            var applied = 0
+            for (c in changes) {
+                // A show picked on the PC's Discover page: subscribe (needs its feed; tried again next time if it fails).
+                if (c.subscribe && runCatching { repo.subscribe(c.feedUrl) }.isFailure) break
+                c.autoAdd?.let { db.podcasts().setAutoAdd(c.feedUrl, it) }
+                p.edit().putLong("podcast_changes_at", c.at).apply()
+                applied++
             }
-            val podcastsNow = if (changes.isNotEmpty()) db.podcasts().all() else podcasts
+            val podcastsNow = if (applied > 0) db.podcasts().all() else podcasts
 
             // 4. Publish the phone's state.
             val settings = repo.settings.current()

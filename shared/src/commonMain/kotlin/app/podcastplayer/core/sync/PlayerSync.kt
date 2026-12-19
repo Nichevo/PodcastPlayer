@@ -43,9 +43,38 @@ data class SyncPodcast(
     val autoAdd: Boolean = false,
 )
 
-/** A show setting changed on the PC, for the phone to apply (newest [at] wins). */
+/**
+ * A show change made on the PC, for the phone to apply (newest [at] wins): subscribing to a show
+ * found on the PC's Discover page, and "always add new episodes to Up Next".
+ */
 @Serializable
-data class PodcastChange(val feedUrl: String, val autoAdd: Boolean, val at: Long)
+data class PodcastChange(
+    val feedUrl: String,
+    /** null = leave the setting as it is. */
+    val autoAdd: Boolean? = null,
+    val at: Long,
+    /** Subscribe the phone to this show. */
+    val subscribe: Boolean = false,
+    /** For showing the show on the PC until the phone has it. */
+    val title: String? = null,
+    val artworkUrl: String? = null,
+) {
+    /** True once the phone's [podcasts] show this change. */
+    fun doneIn(podcasts: List<SyncPodcast>): Boolean {
+        val p = podcasts.firstOrNull { it.feedUrl == feedUrl } ?: return false
+        return autoAdd == null || p.autoAdd == autoAdd
+    }
+
+    /** This change on top of an earlier one for the same show. */
+    fun after(earlier: PodcastChange?): PodcastChange =
+        if (earlier == null) this
+        else copy(
+            autoAdd = autoAdd ?: earlier.autoAdd,
+            subscribe = subscribe || earlier.subscribe,
+            title = title ?: earlier.title,
+            artworkUrl = artworkUrl ?: earlier.artworkUrl,
+        )
+}
 
 @Serializable
 data class SyncEpisode(
