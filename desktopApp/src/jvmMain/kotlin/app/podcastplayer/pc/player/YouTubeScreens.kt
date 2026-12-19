@@ -20,6 +20,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,7 +48,7 @@ fun YouTubeAccount(youtube: YouTube, prefs: PlayerPrefs) {
     Text(
         when {
             busy -> "Reading your lists…"
-            lists.signedIn -> "Signed in. ${lists.watchLater.size} in Watch Later, ${lists.channels.size} subscribed channels seen" +
+            lists.signedIn -> "Signed in. ${lists.watchLater.size} in Watch Later, ${lists.channels.size} subscribed channels seen, ${lists.history.size} in your watch history" +
                 (if (lists.checkedAt > 0) " · checked ${ago(lists.checkedAt)}" else "")
             else -> "Press Sign in: a browser window opens (the video window's own profile, separate from your usual browser). " +
                 "Once you've signed in there, your lists are read by themselves within a few seconds."
@@ -67,8 +70,11 @@ fun YouTubeAccount(youtube: YouTube, prefs: PlayerPrefs) {
 
 /** Watch Later or recent uploads from subscriptions, on the Videos page. */
 @Composable
-fun YouTubeList(youtube: YouTube, videos: Videos, items: List<YtVideo>, onWatch: (SyncEpisode) -> Unit) {
+fun YouTubeList(youtube: YouTube, videos: Videos, all: List<YtVideo>, onWatch: (SyncEpisode) -> Unit, isHistory: Boolean = false) {
     val lists by youtube.lists.collectAsState()
+    var hideWatched by remember { mutableStateOf(true) }
+    val watched = lists.watchedIds
+    val items = if (isHistory || !hideWatched) all else all.filter { it.id !in watched && !videos.isWatched(YouTube.episode(it).key) }
     val prefs by Prefs.flow.collectAsState()
     val data by videos.data.collectAsState()
     Spacer(Modifier.height(8.dp))
@@ -80,29 +86,33 @@ fun YouTubeList(youtube: YouTube, videos: Videos, items: List<YtVideo>, onWatch:
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("${items.size} videos · checked ${ago(lists.checkedAt)}", color = Quiet, fontSize = 13.sp)
         TextButton(onClick = { youtube.refresh() }) { Text("Check now") }
-    }
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        items(items, key = { it.id }) { v ->
-            val e = YouTube.episode(v)
-            val listed = e.key in data.list
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onWatch(videos.addYouTube(v, keep = false)) }.padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ArtworkBox(e.artworkUrl, 52.dp, Lavender)
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(v.title, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        listOfNotNull(v.channel.ifBlank { null }, v.durationMs?.let { hm(it) },
-                            if (videos.isWatched(e.key)) "watched" else videos.positionOf(e.key).takeIf { it > 0 }?.let { "stopped at ${clock(it)}" }).joinToString(" · "),
-                        color = Quiet, fontSize = 12.sp,
-                    )
-                }
-                TextButton(onClick = { onWatch(videos.addYouTube(v, keep = false)) }) { Text("▶ Watch") }
-                if (!listed) TextButton(onClick = { videos.addYouTube(v, keep = true) }) { Text("Save + transcribe") }
-                else Text("In My videos", color = Quiet, fontSize = 12.sp, modifier = Modifier.padding(end = 8.dp))
-            }
+        if (!isHistory) {
+            Spacer(Modifier.width(8.dp))
+            Toggle("Hide ones I've watched", hideWatched) { hideWatched = !hideWatched }
         }
     }
+    Spacer(Modifier.height(8.dp))
+    VideoCards(items.distinctBy { it.id }.map { v ->
+        val e = YouTube.episode(v)
+        val listed = e.key in data.list
+        val pos = videos.positionOf(e.key)
+        VideoCard(
+            key = e.key,
+            thumb = ytThumb(v.id),
+            title = v.title,
+            line = v.channel,
+            status = when {
+                videos.isWatched(e.key) || (!isHistory && v.id in watched) -> "Watched"
+                listed -> "In My videos"
+                else -> null
+            },
+            durationMs = v.durationMs,
+            progress = v.durationMs?.takeIf { it > 0 && pos > 0 }?.let { pos.toFloat() / it },
+            onClick = { onWatch(videos.addYouTube(v, keep = false)) },
+            actions = buildList<Pair<String, () -> Unit>> {
+                add("▶ Watch" to { onWatch(videos.addYouTube(v, keep = false)) })
+                if (!listed) add("Save + transcribe" to { videos.addYouTube(v, keep = true); Unit })
+            },
+        )
+    })
 }

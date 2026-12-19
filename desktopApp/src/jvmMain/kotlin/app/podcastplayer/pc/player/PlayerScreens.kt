@@ -238,7 +238,7 @@ fun PlayerApp(
                         val start = if (YouTube.isYouTubeOnly(e)) videos.positionOf(e.key) else (lib.episode(e.key) ?: e).let { if (it.played) 0 else it.positionMs }
                         videoServer.open(e, start)
                     })
-                    Tab.NEW -> NewPage(newState, lib, now, statsState, videos, onSelect = { selected = it.key }, onPlay = { player.play(it) }, onRefresh = { news.refresh() }, sync = sync)
+                    Tab.NEW -> NewPage(newState, lib, now, statsState, videos, youtube, onSelect = { selected = it.key }, onPlay = { player.play(it) }, onRefresh = { news.refresh() }, sync = sync)
                     Tab.PODCASTS -> {
                         val p = podcast
                         if (p == null) PodcastsPage(data.podcasts) { podcast = it }
@@ -423,7 +423,7 @@ private enum class Length(val label: String, val range: LongRange?) {
 private enum class Sort(val label: String) { NEWEST("Newest"), OLDEST("Oldest"), SHORTEST("Shortest"), LONGEST("Longest") }
 
 @Composable
-private fun NewPage(state: NewState, lib: Library, now: NowPlaying, stats: StatsState, videos: Videos, onSelect: (SyncEpisode) -> Unit, onPlay: (SyncEpisode) -> Unit, onRefresh: () -> Unit, sync: SyncLoop) {
+private fun NewPage(state: NewState, lib: Library, now: NowPlaying, stats: StatsState, videos: Videos, youtube: YouTube, onSelect: (SyncEpisode) -> Unit, onPlay: (SyncEpisode) -> Unit, onRefresh: () -> Unit, sync: SyncLoop) {
     val data by lib.data.collectAsState()
     val prefs by Prefs.flow.collectAsState()
     val videoData by videos.data.collectAsState()
@@ -431,6 +431,9 @@ private fun NewPage(state: NewState, lib: Library, now: NowPlaying, stats: Stats
     var hideQueued by remember { mutableStateOf(false) }
     var usualOnly by remember { mutableStateOf(false) }
     var videoOnly by remember { mutableStateOf(false) }
+    var notWatchedYt by remember { mutableStateOf(false) }
+    val yt by youtube.lists.collectAsState()
+    val ytWatched = yt.watchedIds
     var show by remember { mutableStateOf<String?>(null) }
     var whenF by remember { mutableStateOf(When.ALL) }
     var length by remember { mutableStateOf(Length.ANY) }
@@ -443,6 +446,7 @@ private fun NewPage(state: NewState, lib: Library, now: NowPlaying, stats: Stats
         (!hidePlayed || !e.played) && (!hideQueued || e.key !in data.upNext) &&
             (!usualOnly || e.feedUrl in usual) && (show == null || e.feedUrl == show) &&
             (!videoOnly || videoData.entries[e.key]?.source != null) &&
+            (!notWatchedYt || videoData.entries[e.key]?.source?.youtubeId?.let { it !in ytWatched } ?: true) &&
             (whenF.days?.let { e.publishedAt >= nowMs - it * 24 * 60 * 60_000L } ?: true) &&
             (length.range?.let { r -> e.durationMs?.let { it in r } ?: false } ?: true) &&
             (query.isBlank() || e.title.contains(query.trim(), true) || e.podcastTitle.contains(query.trim(), true))
@@ -477,6 +481,7 @@ private fun NewPage(state: NewState, lib: Library, now: NowPlaying, stats: Stats
             Toggle("Not in Up Next", hideQueued) { hideQueued = !hideQueued }
             Toggle("My usual shows", usualOnly) { usualOnly = !usualOnly }
             Toggle("Has video", videoOnly) { videoOnly = !videoOnly }
+            if (yt.history.isNotEmpty()) Toggle("Not watched on YouTube", notWatchedYt) { notWatchedYt = !notWatchedYt }
         }
         Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -485,9 +490,9 @@ private fun NewPage(state: NewState, lib: Library, now: NowPlaying, stats: Stats
             Picker(whenF.label, When.entries.map { it to it.label }) { whenF = it }
             Picker(length.label, Length.entries.map { it to it.label }) { length = it }
             Picker("Sort: ${sort.label}", Sort.entries.map { it to it.label }) { sort = it }
-            if (!hidePlayed || hideQueued || usualOnly || videoOnly || show != null || whenF != When.ALL || length != Length.ANY || query.isNotBlank()) {
+            if (!hidePlayed || hideQueued || usualOnly || videoOnly || notWatchedYt || show != null || whenF != When.ALL || length != Length.ANY || query.isNotBlank()) {
                 TextButton(onClick = {
-                    hidePlayed = true; hideQueued = false; usualOnly = false; videoOnly = false; show = null
+                    hidePlayed = true; hideQueued = false; usualOnly = false; videoOnly = false; notWatchedYt = false; show = null
                     whenF = When.ALL; length = Length.ANY; sort = Sort.NEWEST; query = ""
                 }) { Text("Clear filters", color = Quiet) }
             }
@@ -573,9 +578,13 @@ private fun VideosPage(videos: Videos, youtube: YouTube, now: NowPlaying, onSele
             Toggle("YouTube Watch Later" + (yt.watchLater.size.takeIf { it > 0 }?.let { " $it" } ?: ""), section == 1) { section = 1 }
             Spacer(Modifier.width(6.dp))
             Toggle("YouTube subscriptions", section == 2) { section = 2 }
+            Spacer(Modifier.width(6.dp))
+            Toggle("YouTube history", section == 3) { section = 3 }
+            Spacer(Modifier.weight(1f))
+            VideoLayoutSwitch()
         }
         if (section != 0) {
-            YouTubeList(youtube, videos, if (section == 1) yt.watchLater else yt.subscriptions, onWatch)
+            YouTubeList(youtube, videos, when (section) { 1 -> yt.watchLater; 2 -> yt.subscriptions; else -> yt.history }, onWatch, isHistory = section == 3)
             return@Column
         }
         Text(
@@ -584,31 +593,31 @@ private fun VideosPage(videos: Videos, youtube: YouTube, now: NowPlaying, onSele
         )
         Spacer(Modifier.height(12.dp))
         if (list.isEmpty()) Text("No videos yet. Open an episode and press Find video, or wait while the PC checks the top of Up Next.", color = Quiet, fontSize = 13.sp)
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            items(list, key = { it.key }) { e ->
-                val en = data.entries[e.key]
-                val listed = e.key in data.list
-                EpisodeMenu(e) {
-                Row(
-                    Modifier.fillMaxWidth().background(if (now.episode?.key == e.key) Soft else Color.Transparent, RoundedCornerShape(10.dp))
-                        .clickable { if (YouTube.isYouTubeOnly(e)) onWatch(e) else onSelect(e) }.padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ArtworkBox(e.artworkUrl, 52.dp, tile(e.feedUrl))
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(e.title, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(listOfNotNull(e.podcastTitle.ifBlank { null }, e.durationMs?.let { hm(it) }, date(e.publishedAt)).joinToString(" · "), color = Quiet, fontSize = 12.sp)
-                        Text(videoStatus(en, working?.takeIf { it.first == e.key }?.second, videos.saved(e.key) != null, listed), color = Quiet, fontSize = 12.sp)
-                        if (YouTube.isYouTubeOnly(e)) Text("From YouTube" + (if (videos.isWatched(e.key)) " · watched" else videos.positionOf(e.key).takeIf { it > 0 }?.let { " · stopped at ${clock(it)}" } ?: ""), color = Quiet, fontSize = 12.sp)
-                    }
-                    if (en?.source != null) TextButton(onClick = { onWatch(e) }) { Text("▶ Watch") }
-                    if (en?.error != null || (en != null && en.source == null)) TextButton(onClick = { videos.retry(e.key) }) { Text("Try again") }
-                    if (listed) TextButton(onClick = { videos.remove(e.key) }) { Text("✕", color = Quiet) }
-                }
-                }
-            }
+        val cards = list.map { e ->
+            val en = data.entries[e.key]
+            val listed = e.key in data.list
+            val ytOnly = YouTube.isYouTubeOnly(e)
+            val pos = if (ytOnly) videos.positionOf(e.key) else e.positionMs
+            VideoCard(
+                key = e.key,
+                thumb = en?.source?.youtubeId?.let(::ytThumb) ?: e.artworkUrl,
+                title = e.title,
+                line = listOfNotNull(e.podcastTitle.ifBlank { null }, date(e.publishedAt)).joinToString(" · "),
+                status = if (ytOnly) "From YouTube" + (if (videos.isWatched(e.key)) " · watched" else "")
+                    else videoStatus(en, working?.takeIf { it.first == e.key }?.second, videos.saved(e.key) != null, listed),
+                durationMs = e.durationMs,
+                progress = e.durationMs?.takeIf { it > 0 }?.let { d -> if (!ytOnly && e.played) 1f else pos.toFloat() / d },
+                highlighted = now.episode?.key == e.key,
+                onClick = { if (en?.source != null) onWatch(e) else onSelect(e) },
+                actions = buildList<Pair<String, () -> Unit>> {
+                    if (en?.source != null) add("▶ Watch" to { onWatch(e) })
+                    if (!ytOnly) add("Details" to { onSelect(e) })
+                    if (en?.error != null || (en != null && en.source == null)) add("Try again" to { videos.retry(e.key) })
+                    if (listed) add("Remove" to { videos.remove(e.key) })
+                },
+            )
         }
+        VideoCards(cards)
     }
 }
 

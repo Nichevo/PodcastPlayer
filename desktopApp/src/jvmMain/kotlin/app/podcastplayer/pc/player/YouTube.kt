@@ -47,11 +47,16 @@ data class YtLists(
     val watchLater: List<YtVideo> = emptyList(),
     /** Recent uploads from subscribed channels, newest first. */
     val subscriptions: List<YtVideo> = emptyList(),
+    /** Your YouTube watch history, most recent first. */
+    val history: List<YtVideo> = emptyList(),
     /** Subscribed channels: id to name. */
     val channels: Map<String, String> = emptyMap(),
     val checkedAt: Long = 0,
     val error: String? = null,
-)
+) {
+    /** Videos watched on YouTube. */
+    val watchedIds: Set<String> get() = history.mapTo(HashSet()) { it.id }
+}
 
 /**
  * The person's own YouTube account, used through the video window's browser profile (a separate
@@ -125,8 +130,10 @@ class YouTube {
                 VideoTools.ensure()
                 val wl = list("https://www.youtube.com/playlist?list=WL", 200)
                 val subs = list("https://www.youtube.com/feed/subscriptions", 80)
+                // History is a bonus: a failure there doesn't lose the other lists.
+                val history = runCatching { list("https://www.youtube.com/feed/history", 300) }.getOrElse { _lists.value.history }
                 val channels = subs.mapNotNull { v -> v.channelId?.let { it to v.channel } }.toMap()
-                YtLists(true, wl, subs, channels, System.currentTimeMillis())
+                YtLists(true, wl, subs, history, channels, System.currentTimeMillis())
             }
             val l = result.getOrElse { e ->
                 if (quiet && e is NotSignedIn) return
