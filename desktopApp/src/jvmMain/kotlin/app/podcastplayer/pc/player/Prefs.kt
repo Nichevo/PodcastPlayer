@@ -24,6 +24,8 @@ data class PlayerPrefs(
     val usualDays: Int = 30,
     /** Saved videos are transcribed too (each video can still be set either way). */
     val videoTranscribe: Boolean = true,
+    /** Delete a saved video's file once it's been watched (the transcript stays), unless it's kept. */
+    val videoDeleteWatched: Boolean = true,
     /** The episode pane on the right is hidden. */
     val paneHidden: Boolean = false,
     /** Videos page: a grid of thumbnails (else a list), and how wide each thumbnail is. */

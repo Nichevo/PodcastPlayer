@@ -601,10 +601,16 @@ private fun VideosPage(videos: Videos, youtube: YouTube, now: NowPlaying, onSele
             YouTubeList(youtube, videos, when (section) { 1 -> yt.watchLater; 2 -> yt.subscriptions; else -> yt.history }, onWatch, isHistory = section == 3)
             return@Column
         }
-        Text(
-            "Episodes with a video version: the ones you add, then Up Next. The top ${Videos.UP_NEXT_SAVE} of Up Next and everything you add are saved ahead and transcribed, so they start at once.",
-            color = Quiet, fontSize = 13.sp,
-        )
+        val used = remember(data, working) { videos.storageBytes() }
+        var freed by remember { mutableStateOf<Int?>(null) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Saved videos use ${"%.1f".format(used / 1e9)} GB. Watched ones are deleted after transcribing unless you Keep them; transcripts always stay." +
+                    (freed?.let { " Deleted $it." } ?: ""),
+                color = Quiet, fontSize = 13.sp, modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(enabled = used > 0, onClick = { freed = videos.freeUpSpace() }) { Text("Free up space") }
+        }
         Spacer(Modifier.height(12.dp))
         if (list.isEmpty()) Text("No videos yet. Open an episode and press Find video, or wait while the PC checks the top of Up Next.", color = Quiet, fontSize = 13.sp)
         val saving = remember(working) { videos.saving() }
@@ -622,6 +628,8 @@ private fun VideosPage(videos: Videos, youtube: YouTube, now: NowPlaying, onSele
                     if (ytOnly) "From YouTube" + (if (videos.isWatched(e.key)) " · watched" else "")
                     else videoStatus(en, working?.takeIf { it.first == e.key }?.second, videos.saved(e.key) != null, listed),
                     videos.transcriptState(e.key),
+                    if (videos.isKept(e.key)) "Kept" else null,
+                    if (videos.isNoSave(e.key) && videos.saved(e.key) == null) "Not saved (streams)" else null,
                 ).joinToString(" · "),
                 durationMs = e.durationMs,
                 progress = e.durationMs?.takeIf { it > 0 }?.let { d -> if (!ytOnly && e.played) 1f else pos.toFloat() / d },
@@ -636,6 +644,12 @@ private fun VideosPage(videos: Videos, youtube: YouTube, now: NowPlaying, onSele
                         if (videos.wantsTranscript(e.key)) add("Don't transcribe" to { videos.setTranscribe(e.key, false) })
                         else add("Transcribe" to { videos.setTranscribe(e.key, true) })
                     }
+                    val savedFile = videos.saved(e.key) != null
+                    if (savedFile) {
+                        if (videos.isKept(e.key)) add("Don't keep" to { videos.keep(e.key, false) })
+                        else add("Keep" to { videos.keep(e.key, true) })
+                        add("Delete video (keep transcript)" to { videos.deleteFile(e.key) })
+                    } else if (en?.source != null && videos.isNoSave(e.key)) add("Save again" to { videos.saveAgain(e.key) })
                     if (listed) add("Remove" to { videos.remove(e.key) })
                 },
             )
