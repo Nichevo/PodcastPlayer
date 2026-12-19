@@ -1,5 +1,8 @@
 package app.podcastplayer.pc.player
 
+import app.podcastplayer.core.pc.PcFiles
+import app.podcastplayer.core.sync.SyncFiles
+import app.podcastplayer.pc.AppFiles
 import app.podcastplayer.pc.Dropbox
 import app.podcastplayer.pc.HelperConfig
 import kotlinx.coroutines.CoroutineScope
@@ -10,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 
 data class SyncStatus(val lastAt: Long = 0, val phoneWrittenAt: Long = 0, val error: String? = null)
 
@@ -26,6 +30,20 @@ class SyncLoop(
 
     fun soon() { wake.trySend(Unit) }
 
+    /** Mirrors the phone's shared Up Next transcripts into AppFiles/phone-transcripts. */
+    private fun phoneTranscripts(dropbox: Dropbox) {
+        val remote = dropbox.list(SyncFiles.TRANSCRIPTS).mapNotNull { e -> PcFiles.keyOf(e.path)?.let { it to e.size } }.toMap()
+        val dir = AppFiles.phoneTranscripts
+        var changed = false
+        for ((key, size) in remote) {
+            val f = File(dir, "$key.json")
+            if (f.exists() && f.length() == size) continue
+            dropbox.readText(SyncFiles.transcript(key))?.let { AppFiles.writeAtomic(f, it); changed = true }
+        }
+        dir.listFiles().orEmpty().filter { it.nameWithoutExtension !in remote }.forEach { it.delete(); changed = true }
+        if (changed) Net.resultArrived()
+    }
+
     fun start(scope: CoroutineScope) = scope.launch {
         while (isActive) {
             val c = config()
@@ -35,6 +53,7 @@ class SyncLoop(
                     lib.sync(dropbox, playing())
                     _status.value = SyncStatus(System.currentTimeMillis(), lib.data.value.phone?.writtenAt ?: 0)
                     stats.sync(dropbox)
+                    runCatching { phoneTranscripts(dropbox) }
                 } catch (e: Exception) {
                     _status.value = _status.value.copy(error = e.message ?: e.javaClass.simpleName)
                 }

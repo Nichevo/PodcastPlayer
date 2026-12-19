@@ -59,6 +59,8 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import app.podcastplayer.core.export.DropboxAuth
 import app.podcastplayer.core.pc.LlmPass
+import app.podcastplayer.core.pc.PcJob
+import app.podcastplayer.core.pc.PcReason
 import app.podcastplayer.pc.player.Library
 import app.podcastplayer.pc.player.NewEpisodes
 import app.podcastplayer.pc.player.Offline
@@ -72,6 +74,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
 import java.awt.Desktop
+import java.io.File
 import java.net.URI
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -109,6 +112,16 @@ fun main() = application {
     val news = remember { NewEpisodes(library).also { it.start(scope) } }
     remember {
         engine.keepAudio = { key -> Offline.wanted(library, key) }
+        engine.ownJobs = {
+            library.data.value.queue().take(Offline.KEEP)
+                .filter { e -> Offline.file(e.key) != null && !File(AppFiles.results, "${e.key}.json").exists() }
+                .map { e ->
+                    PcJob(
+                        key = e.key, feedUrl = e.feedUrl, guid = e.guid, podcastTitle = e.podcastTitle, title = e.title,
+                        publishedAt = e.publishedAt, durationMs = e.durationMs, audioUrl = e.audioUrl, reason = PcReason.UP_NEXT,
+                    )
+                }
+        }
         Offline.start(library, scope) { player.now.value.episode?.key }
     }
     var visible by remember { mutableStateOf(true) }

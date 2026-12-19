@@ -21,6 +21,8 @@ object AppFiles {
     val partial: File get() = File(dir, "partial").apply { mkdirs() }
     /** Copies of what the helper sent the phone, for the player's transcript pane. */
     val results: File get() = File(dir, "results").apply { mkdirs() }
+    /** The phone's transcripts of Up Next episodes (sync/transcripts). */
+    val phoneTranscripts: File get() = File(dir, "phone-transcripts").apply { mkdirs() }
     val art: File get() = File(dir, "art").apply { mkdirs() }
     /** Offline copies of the top of Up Next, named by episode key. */
     val offline: File get() = File(dir, "offline").apply { mkdirs() }

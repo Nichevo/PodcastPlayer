@@ -235,7 +235,8 @@ private fun UpNextPage(data: LibraryData, now: NowPlaying, onSelect: (SyncEpisod
 @Composable
 private fun EpisodeRow(e: SyncEpisode, now: NowPlaying, onClick: () -> Unit, onPlay: () -> Unit, actions: List<Pair<String, () -> Unit>>) {
     val playing = now.episode?.key == e.key
-    val result by produceState<PcResult?>(null, e.key) { value = withContext(Dispatchers.IO) { Net.result(e.key) } }
+    val changed by Net.resultsChanged.collectAsState()
+    val result by produceState<PcResult?>(null, e.key, changed) { value = withContext(Dispatchers.IO) { Net.result(e.key) } }
     val offline by Offline.have.collectAsState()
     val downloading by Offline.downloading.collectAsState()
     Row(
@@ -393,7 +394,8 @@ private enum class PaneTab { TRANSCRIPT, SUMMARY, CHAPTERS, NOTES }
 
 @Composable
 private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player) {
-    val result by produceState<PcResult?>(null, e.key) { value = withContext(Dispatchers.IO) { Net.result(e.key) } }
+    val changed by Net.resultsChanged.collectAsState()
+    val result by produceState<PcResult?>(null, e.key, changed) { value = withContext(Dispatchers.IO) { Net.result(e.key) } }
     // The feed's entry (show notes) and the publisher's transcript, for when the PC has none.
     val feedEp by produceState<Result<ParsedEpisode?>?>(null, e.key) {
         value = withContext(Dispatchers.IO) { runCatching { Net.feedEpisode(e.feedUrl, e.guid) } }
@@ -417,8 +419,8 @@ private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player) {
                 Text(listOfNotNull(e.podcastTitle.ifBlank { null }, date(e.publishedAt)).joinToString(" · "), color = Quiet, fontSize = 12.sp)
                 result?.let { r ->
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
-                        Chip("Processed on PC", Soft, Indigo)
-                        Chip(r.model, Soft, Indigo)
+                        if (r.model.startsWith("phone")) Chip("From the phone", Soft, Indigo)
+                        else { Chip("Processed on PC", Soft, Indigo); Chip(r.model, Soft, Indigo) }
                         r.llmModel?.let { Chip(it, Soft, Indigo) }
                     }
                 }
@@ -450,7 +452,11 @@ private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player) {
                         Spacer(Modifier.height(6.dp))
                         Transcript(publisher, emptyList(), pos, isCurrent && now.playing, ::jump)
                     }
-                    else -> Text("No transcript for this episode yet. Episodes the helper processes get one here.", color = Quiet, fontSize = 13.sp)
+                    else -> Text(
+                        "No transcript for this episode yet. The PC makes one once it has the episode offline (the top of Up Next), " +
+                            "and the phone shares the ones it has.",
+                        color = Quiet, fontSize = 13.sp,
+                    )
                 }
             }
             PaneTab.SUMMARY -> Text(
@@ -541,7 +547,8 @@ private fun Chapters(chapters: List<AutoChapter>, positionMs: Long, onJump: (Lon
 @Composable
 private fun PlayerBar(now: NowPlaying, player: Player) {
     val e = now.episode
-    val result by produceState<PcResult?>(null, e?.key) { value = e?.key?.let { withContext(Dispatchers.IO) { Net.result(it) } } }
+    val changed by Net.resultsChanged.collectAsState()
+    val result by produceState<PcResult?>(null, e?.key, changed) { value = e?.key?.let { withContext(Dispatchers.IO) { Net.result(it) } } }
     var dragging by remember { mutableStateOf<Float?>(null) }
     var speedMenu by remember { mutableStateOf(false) }
     Row(
