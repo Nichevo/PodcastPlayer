@@ -435,11 +435,11 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /** "Skip ad": past the detected ad if one is playing, otherwise a fixed jump. */
+    /** "Skip ad": past the whole ad break if one is playing, otherwise a fixed jump. */
     private fun skipAd() {
         pendingSeekType = PlaybackEventType.SKIP_AD
         val d = exo.duration
-        val ad = adState.segmentAt(exo.currentPosition)
+        val ad = adState.breakAt(exo.currentPosition)
         val target = ad?.endMs ?: (exo.currentPosition + settings.adSkipSeconds * 1000L)
         exo.seekTo(if (d != C.TIME_UNSET && d > 0) target.coerceAtMost(d - 1000) else target)
         offeredAd = null
