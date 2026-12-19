@@ -260,13 +260,33 @@ class Engine {
         return file
     }
 
+    /**
+     * Podcast audio links usually go through several tracking redirects, and some of them
+     * hop from https to http, which the JDK client refuses to follow on its own. Follow
+     * them here, up to [MAX_REDIRECTS] hops.
+     */
+    private fun openFollowingRedirects(url: String): HttpResponse<java.io.InputStream> {
+        var uri = URI(url)
+        repeat(MAX_REDIRECTS) {
+            val resp = audioHttp.send(
+                HttpRequest.newBuilder(uri).header("User-Agent", "PodcastPlayer").timeout(Duration.ofHours(1)).GET().build(),
+                HttpResponse.BodyHandlers.ofInputStream(),
+            )
+            val location = resp.headers().firstValue("Location").orElse(null)
+            if (resp.statusCode() !in 300..399 || location == null) return resp
+            resp.body().close()
+            uri = uri.resolve(location.trim().replace(" ", "%20"))
+        }
+        throw IOException("Too many redirects for the audio")
+    }
+
     private fun downloadUrl(url: String, dest: File, progress: (Long, Long) -> Unit) {
         val tmp = File(dest.parentFile, dest.name + ".part")
-        val resp = Dropbox.http.send(
-            HttpRequest.newBuilder(URI(url)).header("User-Agent", "PodcastPlayer").timeout(Duration.ofHours(1)).GET().build(),
-            HttpResponse.BodyHandlers.ofInputStream(),
-        )
-        if (resp.statusCode() !in 200..299) throw IOException("HTTP ${resp.statusCode()} for the audio")
+        val resp = openFollowingRedirects(url)
+        if (resp.statusCode() !in 200..299) {
+            resp.body().close()
+            throw IOException("HTTP ${resp.statusCode()} for the audio")
+        }
         val total = resp.headers().firstValueAsLong("Content-Length").orElse(-1)
         resp.body().use { input ->
             tmp.outputStream().use { out ->
@@ -353,6 +373,13 @@ class Engine {
     }
 
     companion object {
+        private const val MAX_REDIRECTS = 10
+
+        /** Redirects are followed by hand in [openFollowingRedirects]. */
+        private val audioHttp: java.net.http.HttpClient = java.net.http.HttpClient.newBuilder()
+            .followRedirects(java.net.http.HttpClient.Redirect.NEVER)
+            .connectTimeout(Duration.ofSeconds(30))
+            .build()
         const val CHUNK_MS = 10 * 60_000L
         const val REFRESH_MS = 60_000L
         const val STATUS_EVERY_MS = 5 * 60_000L
