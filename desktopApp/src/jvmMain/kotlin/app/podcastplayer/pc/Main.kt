@@ -127,7 +127,7 @@ fun main() = application {
             when {
                 e == null -> {}
                 // YouTube videos that aren't episodes keep their place here only.
-                YouTube.isYouTubeOnly(e) -> { if (playing) player.pauseAudio(); videos.saveYouTubePosition(key, pos, ended) }
+                YouTube.isYouTubeOnly(e) -> { if (playing) player.pauseAudio(); videos.saveYouTubePosition(key, pos, ended, playing) }
                 else -> player.videoState(e, pos, playing, ended, rate)
             }
         }

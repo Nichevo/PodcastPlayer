@@ -177,6 +177,7 @@ fun PlayerApp(
     var opened by remember { mutableStateOf<SyncEpisode?>(null) }
     var recapYear by remember { mutableStateOf<Int?>(null) }
     val statsState by statsData.state.collectAsState()
+    val videoData by videos.data.collectAsState()
     val paneKey = selected ?: now.episode?.key ?: data.upNext.firstOrNull()
     fun fromStats(id: Long): SyncEpisode? {
         val info = statsState.infos[id] ?: return null
@@ -272,6 +273,8 @@ fun PlayerApp(
                         artwork = { feed -> data.podcasts.firstOrNull { it.feedUrl == feed }?.artworkUrl },
                         onOpenEpisode = ::openFromStats,
                         onPlay = ::playFromStats,
+                        videoWatches = videoData.watchLog,
+                        onWatchVideo = { key -> videoData.episodes[key]?.let { e -> videoServer.open(e, if (videos.isWatched(key)) 0 else videos.positionOf(key)) } },
                     )
                 }
             }

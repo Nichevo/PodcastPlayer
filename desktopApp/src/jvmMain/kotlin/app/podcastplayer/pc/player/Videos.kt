@@ -43,6 +43,21 @@ data class VideoEntry(
     val v: Int = 0,
 )
 
+/** One sitting with a YouTube video that isn't a podcast episode, for History. */
+@Serializable
+data class VideoWatch(
+    val key: String,
+    val title: String,
+    val channel: String = "",
+    val thumb: String? = null,
+    val startedAt: Long,
+    val endedAt: Long,
+    val fromMs: Long,
+    val toMs: Long,
+    val durationMs: Long? = null,
+    val finished: Boolean = false,
+)
+
 /** A show's YouTube channel, once looked for (null id: none found). */
 @Serializable
 data class ShowChannel(val channelId: String? = null, val checkedAt: Long = 0)
@@ -60,6 +75,8 @@ data class VideoData(
     val watched: Set<String> = emptySet(),
     /** Per video: transcribe it (true) or just save it (false); missing = the Settings default. */
     val transcribe: Map<String, Boolean> = emptyMap(),
+    /** Sittings with YouTube videos, oldest first (the last 2000). */
+    val watchLog: List<VideoWatch> = emptyList(),
 )
 
 /**
@@ -218,9 +235,36 @@ class Videos(private val lib: Library) {
 
     fun isWatched(key: String) = key in _data.value.watched
 
-    fun saveYouTubePosition(key: String, positionMs: Long, ended: Boolean) = change { d ->
-        if (ended) d.copy(positions = d.positions - key, watched = d.watched + key)
-        else d.copy(positions = d.positions + (key to positionMs))
+    private var lastWrite = 0L
+    private var lastPlaying: String? = null
+
+    /**
+     * Where a YouTube-only video is, from the video window (every couple of seconds while it
+     * plays). Also keeps its sittings for History: reports within two minutes of the last one join it.
+     */
+    fun saveYouTubePosition(key: String, positionMs: Long, ended: Boolean, playing: Boolean) {
+        val now = System.currentTimeMillis()
+        val changedState = (if (playing) key else null) != lastPlaying
+        lastPlaying = if (playing) key else null
+        // Writing the file every report would be a lot: only on changes, the end, or every 15 s.
+        if (!changedState && !ended && now - lastWrite < 15_000) return
+        lastWrite = now
+        change { d ->
+            val e = d.episodes[key]
+            val last = d.watchLog.lastOrNull()
+            val log = when {
+                !(playing || ended || changedState) -> d.watchLog
+                last != null && last.key == key && now - last.endedAt <= 2 * 60_000L ->
+                    d.watchLog.dropLast(1) + last.copy(endedAt = now, toMs = positionMs, finished = last.finished || ended)
+                playing || ended -> (d.watchLog + VideoWatch(
+                    key = key, title = e?.title.orEmpty(), channel = e?.podcastTitle.orEmpty(), thumb = e?.artworkUrl,
+                    startedAt = now, endedAt = now, fromMs = positionMs, toMs = positionMs, durationMs = e?.durationMs, finished = ended,
+                )).takeLast(2000)
+                else -> d.watchLog
+            }
+            if (ended) d.copy(positions = d.positions - key, watched = d.watched + key, watchLog = log)
+            else d.copy(positions = d.positions + (key to positionMs), watchLog = log)
+        }
     }
 
     /**
