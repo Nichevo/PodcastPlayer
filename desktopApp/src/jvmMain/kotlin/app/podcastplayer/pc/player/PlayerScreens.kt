@@ -1,5 +1,7 @@
 package app.podcastplayer.pc.player
 
+import androidx.compose.foundation.ContextMenuArea
+import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,20 +25,25 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,7 +64,10 @@ import app.podcastplayer.core.pc.PcSegment
 import app.podcastplayer.core.sync.SyncEpisode
 import app.podcastplayer.core.sync.SyncPodcast
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
 import java.text.SimpleDateFormat
 import java.util.Date
 
@@ -74,7 +84,69 @@ private val Tiles = listOf(Color(0xFF7A6FF0), Color(0xFFE98E5B), Color(0xFF4FAE8
 
 private fun tile(key: String) = Tiles[(key.hashCode() and 0x7fffffff) % Tiles.size]
 
-enum class Tab(val label: String) { UP_NEXT("Up Next"), NEW("New"), VIDEOS("Videos"), PODCASTS("Podcasts"), STATS("Stats"), PROCESSING("Processing") }
+/** What a right-click on an episode can do; provided once by [PlayerApp] to every row. */
+class EpisodeActions(
+    val lib: Library,
+    val player: Player,
+    val videos: Videos,
+    val videoServer: VideoServer,
+    val sync: SyncLoop,
+    val select: (SyncEpisode) -> Unit,
+    val openShow: (String) -> Unit,
+) {
+    fun menu(e0: SyncEpisode): List<ContextMenuItem> {
+        val e = lib.episode(e0.key) ?: e0
+        val d = lib.data.value
+        val queued = e.key in d.upNext
+        val nowKey = player.now.value.episode?.key
+        val isPlaying = nowKey == e.key && player.now.value.playing
+        val video = videos.entry(e.key)?.source
+        fun done() = sync.soon()
+        return buildList {
+            add(ContextMenuItem(if (isPlaying) "Pause" else "Play") { if (!queued) lib.addToUpNext(e, next = true); player.play(e); done() })
+            add(ContextMenuItem("Show details") { select(e) })
+            if (!queued) {
+                add(ContextMenuItem("Play next") { lib.addToUpNext(e, next = true); done() })
+                add(ContextMenuItem("Add to end of Up Next") { lib.addToUpNext(e, next = false); done() })
+            } else {
+                if (d.upNext.firstOrNull() != e.key) add(ContextMenuItem("Move to top of Up Next") { lib.moveInUpNext(e.key, -d.upNext.size); done() })
+                if (d.upNext.lastOrNull() != e.key) add(ContextMenuItem("Move to bottom of Up Next") { lib.moveInUpNext(e.key, d.upNext.size); done() })
+                add(ContextMenuItem("Remove from Up Next") { lib.removeFromUpNext(e.key); done() })
+            }
+            if (e.played) add(ContextMenuItem("Mark unplayed") { lib.remember(e); lib.markPlayed(e.key, false); lib.log(e.key, "MARKED_UNPLAYED", 0); done() })
+            else add(ContextMenuItem("Mark played") {
+                if (nowKey == e.key) player.markPlayedAndNext()
+                else { lib.remember(e); lib.log(e.key, "MARKED_PLAYED", e.positionMs); lib.markPlayed(e.key, true); done() }
+            })
+            if (video != null) add(ContextMenuItem("Watch video") { videoServer.open(e, if (e.played) 0 else e.positionMs) })
+            if (videos.isListed(e.key)) add(ContextMenuItem("Remove from Videos") { videos.remove(e.key) })
+            else add(ContextMenuItem(if (video != null) "Add to Videos (save it)" else "Find the video") { videos.add(e) })
+            val show = e.podcastTitle.ifBlank { "this show" }
+            if (d.podcasts.any { it.feedUrl == e.feedUrl }) {
+                if (lib.autoAdd(e.feedUrl)) add(ContextMenuItem("Stop adding new $show episodes to Up Next") { lib.setAutoAdd(e.feedUrl, false); done() })
+                else add(ContextMenuItem("Always add new $show episodes to Up Next") { lib.setAutoAdd(e.feedUrl, true); done() })
+            }
+            add(ContextMenuItem("Go to $show") { openShow(e.feedUrl) })
+            if (e.audioUrl.isNotBlank()) add(ContextMenuItem("Copy audio link") {
+                Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(e.audioUrl), null)
+            })
+        }
+    }
+}
+
+val LocalEpisodeActions = staticCompositionLocalOf<EpisodeActions?> { null }
+
+/** Gives [content] the episode right-click menu. */
+@Composable
+fun EpisodeMenu(e: SyncEpisode, content: @Composable () -> Unit) {
+    val actions = LocalEpisodeActions.current
+    if (actions == null || YouTube.isYouTubeOnly(e)) content() else ContextMenuArea(items = { actions.menu(e) }, content = content)
+}
+
+enum class Tab(val label: String) {
+    UP_NEXT("Up Next"), NEW("New"), VIDEOS("Videos"), PODCASTS("Podcasts"), DISCOVER("Discover"),
+    HISTORY("History"), STATS("Stats"), PROCESSING("Processing"), SETTINGS("Settings"),
+}
 
 /** The whole player window: navigation, the page, the episode pane and the player bar. */
 @Composable
@@ -86,9 +158,13 @@ fun PlayerApp(
     statsData: StatsData,
     videos: Videos,
     videoServer: VideoServer,
+    discover: Discover,
+    youtube: YouTube,
     processingLabel: String?,
     processing: @Composable () -> Unit,
+    settings: @Composable () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     val data by lib.data.collectAsState()
     val now by player.now.collectAsState()
     val syncStatus by sync.status.collectAsState()
@@ -101,16 +177,38 @@ fun PlayerApp(
     var recapYear by remember { mutableStateOf<Int?>(null) }
     val statsState by statsData.state.collectAsState()
     val paneKey = selected ?: now.episode?.key ?: data.upNext.firstOrNull()
-    fun openFromStats(id: Long) {
-        val info = statsState.infos[id] ?: return
-        if (info.feedUrl.isBlank()) return
+    fun fromStats(id: Long): SyncEpisode? {
+        val info = statsState.infos[id] ?: return null
+        if (info.feedUrl.isBlank()) return null
         val key = PcFiles.key(info.feedUrl, info.guid)
-        opened = data.episodes[key] ?: SyncEpisode(
+        return data.episodes[key] ?: SyncEpisode(
             key = key, feedUrl = info.feedUrl, guid = info.guid, title = info.title, podcastTitle = info.podcastTitle,
             publishedAt = info.publishedAt, durationMs = info.durationMs, played = info.played, favourite = info.favourite,
             artworkUrl = data.podcasts.firstOrNull { it.feedUrl == info.feedUrl }?.artworkUrl,
         )
-        selected = key
+    }
+    fun openFromStats(id: Long) {
+        val e = fromStats(id) ?: return
+        if (data.episodes[e.key] == null) opened = e
+        selected = e.key
+    }
+    // Play an episode from the history: resume it, or again from the start (now, next or last in Up Next).
+    fun playFromStats(id: Long, how: Again) {
+        val e0 = fromStats(id) ?: return
+        scope.launch {
+            val e = if (e0.audioUrl.isNotBlank()) e0 else {
+                val fe = withContext(Dispatchers.IO) { runCatching { Net.feedEpisode(e0.feedUrl, e0.guid) }.getOrNull() } ?: return@launch
+                e0.copy(audioUrl = fe.audioUrl, artworkUrl = e0.artworkUrl ?: fe.imageUrl)
+            }
+            lib.remember(e)
+            if (how != Again.RESUME) lib.listenAgain(e.key)
+            when (how) {
+                Again.RESUME, Again.NOW -> { lib.addToUpNext(e, next = true); player.play(lib.episode(e.key) ?: e) }
+                Again.NEXT -> lib.addToUpNext(e, next = true)
+                Again.LAST -> lib.addToUpNext(e, next = false)
+            }
+            sync.soon()
+        }
     }
     // Fill in the audio link for an episode opened from the stats, so it can be played.
     LaunchedEffect(opened?.key) {
@@ -120,18 +218,27 @@ fun PlayerApp(
         if (opened?.key == o.key) opened = o.copy(audioUrl = fe.audioUrl, artworkUrl = o.artworkUrl ?: fe.imageUrl)
     }
 
+    val actions = remember(lib, player, videos, videoServer, sync) {
+        EpisodeActions(lib, player, videos, videoServer, sync, select = { selected = it.key },
+            openShow = { feed -> lib.data.value.podcasts.firstOrNull { it.feedUrl == feed }?.let { podcast = it; tab = Tab.PODCASTS } })
+    }
+    CompositionLocalProvider(LocalEpisodeActions provides actions) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(Modifier.weight(1f).fillMaxWidth()) {
             Nav(tab, data, newState, processingLabel, syncStatus) {
                 tab = it
-                if (it == Tab.PODCASTS) podcast = null
+                if (it == Tab.PODCASTS || it == Tab.DISCOVER) podcast = null
                 if (it == Tab.STATS) { recapYear = null; selected = null }
+                if (it == Tab.DISCOVER) discover.load(scope)
             }
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 when (tab) {
                     Tab.UP_NEXT -> UpNextPage(data, now, onSelect = { selected = it.key }, onPlay = { player.play(it) }, lib = lib, sync = sync)
-                    Tab.VIDEOS -> VideosPage(videos, now, onSelect = { selected = it.key }, onWatch = { e -> videoServer.open(e, (lib.episode(e.key) ?: e).let { if (it.played) 0 else it.positionMs }) })
-                    Tab.NEW -> NewPage(newState, lib, now, onSelect = { selected = it.key }, onPlay = { player.play(it) }, onRefresh = { news.refresh() }, sync = sync)
+                    Tab.VIDEOS -> VideosPage(videos, youtube, now, onSelect = { selected = it.key }, onWatch = { e ->
+                        val start = if (YouTube.isYouTubeOnly(e)) videos.positionOf(e.key) else (lib.episode(e.key) ?: e).let { if (it.played) 0 else it.positionMs }
+                        videoServer.open(e, start)
+                    })
+                    Tab.NEW -> NewPage(newState, lib, now, statsState, videos, onSelect = { selected = it.key }, onPlay = { player.play(it) }, onRefresh = { news.refresh() }, sync = sync)
                     Tab.PODCASTS -> {
                         val p = podcast
                         if (p == null) PodcastsPage(data.podcasts) { podcast = it }
@@ -150,14 +257,30 @@ fun PlayerApp(
                         )
                     }
                     Tab.PROCESSING -> Column(Modifier.fillMaxSize()) { processing() }
+                    Tab.SETTINGS -> Column(Modifier.fillMaxSize()) { settings() }
+                    Tab.DISCOVER -> {
+                        val p = podcast
+                        if (p == null) DiscoverPage(discover, lib, scope) { podcast = it }
+                        else PodcastPage(p, lib, now, onBack = { podcast = null }, onSelect = { selected = it.key }, onPlay = { player.play(it) }, sync = sync, back = "‹ Discover")
+                    }
+                    Tab.HISTORY -> HistoryScreen(
+                        stats = statsState.stats,
+                        error = statsState.error.takeIf { statsState.stats == null },
+                        note = statsState.writtenAt.takeIf { it > 0 }?.let { "From the phone, ${ago(it)} (it includes what you played here once the phone has synced)" },
+                        onRetry = { statsData.refreshSoon(); sync.soon() },
+                        artwork = { feed -> data.podcasts.firstOrNull { it.feedUrl == feed }?.artworkUrl },
+                        onOpenEpisode = ::openFromStats,
+                        onPlay = ::playFromStats,
+                    )
                 }
             }
-            if (tab != Tab.PROCESSING && paneKey != null && (tab != Tab.STATS || selected != null)) {
+            if (tab != Tab.PROCESSING && tab != Tab.SETTINGS && paneKey != null && ((tab != Tab.STATS && tab != Tab.HISTORY && tab != Tab.DISCOVER) || selected != null)) {
                 val ep = data.episodes[paneKey] ?: now.episode?.takeIf { it.key == paneKey } ?: opened?.takeIf { it.key == paneKey }
                 if (ep != null) EpisodePane(ep, now, player, videos, videoServer)
             }
         }
         PlayerBar(now, player)
+    }
     }
 }
 
@@ -173,12 +296,12 @@ private fun Nav(tab: Tab, data: LibraryData, news: NewState, processingLabel: St
         }
         Spacer(Modifier.height(20.dp))
         Tab.entries.forEach { t ->
+            if (t == Tab.SETTINGS) Spacer(Modifier.height(12.dp))
             val count = when (t) {
                 Tab.UP_NEXT -> data.upNext.size.takeIf { it > 0 }?.toString()
                 Tab.NEW -> news.episodes.count { e -> !(data.episodes[e.key]?.played ?: e.played) && e.key !in data.upNext }.takeIf { it > 0 }?.toString()
                 Tab.PODCASTS -> data.podcasts.size.takeIf { it > 0 }?.toString()
-                Tab.STATS -> null
-                Tab.VIDEOS -> null
+                Tab.STATS, Tab.VIDEOS, Tab.DISCOVER, Tab.HISTORY, Tab.SETTINGS -> null
                 Tab.PROCESSING -> processingLabel
             }
             Row(
@@ -243,6 +366,7 @@ private fun EpisodeRow(e: SyncEpisode, now: NowPlaying, onClick: () -> Unit, onP
     val result by produceState<PcResult?>(null, e.key, changed) { value = withContext(Dispatchers.IO) { Net.result(e.key) } }
     val offline by Offline.have.collectAsState()
     val downloading by Offline.downloading.collectAsState()
+    EpisodeMenu(e) {
     Row(
         Modifier.fillMaxWidth().background(if (playing) Soft else Color.Transparent, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick).padding(10.dp),
@@ -282,6 +406,7 @@ private fun EpisodeRow(e: SyncEpisode, now: NowPlaying, onClick: () -> Unit, onP
             }
         }
     }
+    }
 }
 
 @Composable
@@ -291,28 +416,84 @@ private fun Chip(text: String, bg: Color, fg: Color) {
 
 // ---------- New ----------
 
+private enum class When(val label: String, val days: Int?) { ALL("Any time", null), TODAY("Today", 1), THREE("3 days", 3), WEEK("This week", 7) }
+private enum class Length(val label: String, val range: LongRange?) {
+    ANY("Any length", null), SHORT("Under 30 min", 0L until 30 * 60_000L), MID("30–60 min", 30 * 60_000L until 60 * 60_000L), LONG("Over an hour", 60 * 60_000L..Long.MAX_VALUE)
+}
+private enum class Sort(val label: String) { NEWEST("Newest"), OLDEST("Oldest"), SHORTEST("Shortest"), LONGEST("Longest") }
+
 @Composable
-private fun NewPage(state: NewState, lib: Library, now: NowPlaying, onSelect: (SyncEpisode) -> Unit, onPlay: (SyncEpisode) -> Unit, onRefresh: () -> Unit, sync: SyncLoop) {
+private fun NewPage(state: NewState, lib: Library, now: NowPlaying, stats: StatsState, videos: Videos, onSelect: (SyncEpisode) -> Unit, onPlay: (SyncEpisode) -> Unit, onRefresh: () -> Unit, sync: SyncLoop) {
     val data by lib.data.collectAsState()
+    val prefs by Prefs.flow.collectAsState()
+    val videoData by videos.data.collectAsState()
     var hidePlayed by remember { mutableStateOf(true) }
-    val list = state.episodes.map { data.episodes[it.key] ?: it }.filter { !hidePlayed || !it.played }
+    var hideQueued by remember { mutableStateOf(false) }
+    var usualOnly by remember { mutableStateOf(false) }
+    var videoOnly by remember { mutableStateOf(false) }
+    var show by remember { mutableStateOf<String?>(null) }
+    var whenF by remember { mutableStateOf(When.ALL) }
+    var length by remember { mutableStateOf(Length.ANY) }
+    var sort by remember { mutableStateOf(Sort.NEWEST) }
+    var query by remember { mutableStateOf("") }
+    val usual = remember(stats, prefs.usualDays) { listenedByFeed(stats, prefs.usualDays).filterValues { it > 0 }.keys }
+    val nowMs = System.currentTimeMillis()
+    val all = state.episodes.map { data.episodes[it.key] ?: it }
+    val list = all.filter { e ->
+        (!hidePlayed || !e.played) && (!hideQueued || e.key !in data.upNext) &&
+            (!usualOnly || e.feedUrl in usual) && (show == null || e.feedUrl == show) &&
+            (!videoOnly || videoData.entries[e.key]?.source != null) &&
+            (whenF.days?.let { e.publishedAt >= nowMs - it * 24 * 60 * 60_000L } ?: true) &&
+            (length.range?.let { r -> e.durationMs?.let { it in r } ?: false } ?: true) &&
+            (query.isBlank() || e.title.contains(query.trim(), true) || e.podcastTitle.contains(query.trim(), true))
+    }.let { l ->
+        when (sort) {
+            Sort.NEWEST -> l.sortedByDescending { it.publishedAt }
+            Sort.OLDEST -> l.sortedBy { it.publishedAt }
+            Sort.SHORTEST -> l.sortedBy { it.durationMs ?: Long.MAX_VALUE }
+            Sort.LONGEST -> l.sortedByDescending { it.durationMs ?: 0 }
+        }
+    }
     Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = 20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("New", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(16.dp))
+            OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Search titles and shows") }, modifier = Modifier.width(260.dp))
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = { hidePlayed = !hidePlayed }) { Text(if (hidePlayed) "Show played" else "Hide played") }
             TextButton(enabled = !state.checking, onClick = onRefresh) { Text(if (state.checking) "Checking…" else "Check now") }
         }
         Text(
             when {
                 data.podcasts.isEmpty() -> "New episodes from your shows appear once the phone has synced."
                 state.checkedAt == 0L -> "Checking your shows' feeds…"
-                else -> "Last two weeks from ${data.podcasts.size} shows · checked ${ago(state.checkedAt)}" +
+                else -> "${list.size} of ${all.size} · last ${prefs.newDays} days from ${data.podcasts.size} shows · checked ${ago(state.checkedAt)}" +
                     (if (state.failed > 0) " · ${state.failed} feeds didn't load" else "")
             },
             color = Quiet, fontSize = 13.sp,
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Toggle("Hide played", hidePlayed) { hidePlayed = !hidePlayed }
+            Toggle("Not in Up Next", hideQueued) { hideQueued = !hideQueued }
+            Toggle("My usual shows", usualOnly) { usualOnly = !usualOnly }
+            Toggle("Has video", videoOnly) { videoOnly = !videoOnly }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            val shows = all.map { it.feedUrl to it.podcastTitle }.distinctBy { it.first }.sortedBy { it.second.lowercase() }
+            Picker(shows.firstOrNull { it.first == show }?.second ?: "All shows", listOf<Pair<String?, String>>(null to "All shows") + shows) { show = it }
+            Picker(whenF.label, When.entries.map { it to it.label }) { whenF = it }
+            Picker(length.label, Length.entries.map { it to it.label }) { length = it }
+            Picker("Sort: ${sort.label}", Sort.entries.map { it to it.label }) { sort = it }
+            if (!hidePlayed || hideQueued || usualOnly || videoOnly || show != null || whenF != When.ALL || length != Length.ANY || query.isNotBlank()) {
+                TextButton(onClick = {
+                    hidePlayed = true; hideQueued = false; usualOnly = false; videoOnly = false; show = null
+                    whenF = When.ALL; length = Length.ANY; sort = Sort.NEWEST; query = ""
+                }) { Text("Clear filters", color = Quiet) }
+            }
+        }
+        if (usualOnly && usual.isEmpty()) Text("No listening history from the phone yet, so no usual shows.", color = Quiet, fontSize = 12.sp)
+        Spacer(Modifier.height(8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             items(list, key = { it.key }) { e ->
                 val queued = e.key in data.upNext
@@ -328,6 +509,18 @@ private fun NewPage(state: NewState, lib: Library, now: NowPlaying, onSelect: (S
     }
 }
 
+/** A dropdown button: shows [label], offers [options]. */
+@Composable
+fun <T> Picker(label: String, options: List<Pair<T, String>>, onPick: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { open = true }) { Text("$label ▾", fontSize = 13.sp) }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { (v, l) -> DropdownMenuItem(text = { Text(l) }, onClick = { open = false; onPick(v) }) }
+        }
+    }
+}
+
 // ---------- Videos ----------
 
 /** The video line in the episode pane: watch it, or ask the PC to find and save it. */
@@ -337,11 +530,18 @@ private fun VideoRow(e: SyncEpisode, positionMs: Long, videos: Videos, server: V
     val working by videos.working.collectAsState()
     val en = data.entries[e.key]
     val listed = e.key in data.list
+    var pasting by remember(e.key) { mutableStateOf(false) }
+    var link by remember(e.key) { mutableStateOf("") }
     Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(videoStatus(en, working?.takeIf { it.first == e.key }?.second, videos.saved(e.key) != null, listed), color = Quiet, fontSize = 12.sp, modifier = Modifier.weight(1f))
         if (en?.source != null) TextButton(onClick = { server.open(e, positionMs) }) { Text("▶ Watch video") }
         else if (!listed) TextButton(onClick = { videos.add(e) }) { Text("Find video") }
         if (en?.source != null && !listed) TextButton(onClick = { videos.add(e) }) { Text("+ Videos") }
+        TextButton(onClick = { pasting = !pasting }) { Text(if (en?.source == null) "Paste link" else "Change", color = Quiet) }
+    }
+    if (pasting) Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(link, { link = it }, singleLine = true, placeholder = { Text("YouTube link or video file address") }, modifier = Modifier.weight(1f))
+        TextButton(enabled = link.isNotBlank(), onClick = { videos.setLink(e, link); pasting = false; link = "" }) { Text("Use") }
     }
 }
 
@@ -349,18 +549,35 @@ private fun videoStatus(en: VideoEntry?, working: String?, saved: Boolean, liste
     working != null -> "$working…"
     saved -> "Video saved on this PC"
     en == null -> if (listed) "Looking for a video soon" else "Video: not looked for yet"
-    en.source == null -> "No video found for this episode"
+    en.source == null -> "No video found" + (en.error?.let { " ($it)" } ?: "") + ". Paste a link to set it."
     en.error != null -> "Video found; saving failed: ${en.error}"
-    else -> "Video found (" + when (en.source.foundBy) { "feed" -> "in the feed"; "notes" -> "linked in the notes"; else -> "on the show's YouTube channel" } + "); saving soon"
+    else -> "Video found (" + when (en.source.foundBy) {
+        "feed" -> "in the feed"; "notes" -> "linked in the notes"; "channel" -> "on the show's YouTube channel"
+        "search" -> "by a YouTube search"; else -> "set by you"
+    } + "); saving soon"
 }
 
 @Composable
-private fun VideosPage(videos: Videos, now: NowPlaying, onSelect: (SyncEpisode) -> Unit, onWatch: (SyncEpisode) -> Unit) {
+private fun VideosPage(videos: Videos, youtube: YouTube, now: NowPlaying, onSelect: (SyncEpisode) -> Unit, onWatch: (SyncEpisode) -> Unit) {
     val data by videos.data.collectAsState()
     val working by videos.working.collectAsState()
     val list = remember(data, working) { videos.page() }
+    val yt by youtube.lists.collectAsState()
+    var section by remember { mutableStateOf(0) }
     Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = 20.dp)) {
-        Text("Videos", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Videos", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(16.dp))
+            Toggle("My videos", section == 0) { section = 0 }
+            Spacer(Modifier.width(6.dp))
+            Toggle("YouTube Watch Later" + (yt.watchLater.size.takeIf { it > 0 }?.let { " $it" } ?: ""), section == 1) { section = 1 }
+            Spacer(Modifier.width(6.dp))
+            Toggle("YouTube subscriptions", section == 2) { section = 2 }
+        }
+        if (section != 0) {
+            YouTubeList(youtube, videos, if (section == 1) yt.watchLater else yt.subscriptions, onWatch)
+            return@Column
+        }
         Text(
             "Episodes with a video version: the ones you add, then Up Next. The top ${Videos.UP_NEXT_SAVE} of Up Next and everything you add are saved ahead and transcribed, so they start at once.",
             color = Quiet, fontSize = 13.sp,
@@ -371,9 +588,10 @@ private fun VideosPage(videos: Videos, now: NowPlaying, onSelect: (SyncEpisode) 
             items(list, key = { it.key }) { e ->
                 val en = data.entries[e.key]
                 val listed = e.key in data.list
+                EpisodeMenu(e) {
                 Row(
                     Modifier.fillMaxWidth().background(if (now.episode?.key == e.key) Soft else Color.Transparent, RoundedCornerShape(10.dp))
-                        .clickable { onSelect(e) }.padding(10.dp),
+                        .clickable { if (YouTube.isYouTubeOnly(e)) onWatch(e) else onSelect(e) }.padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     ArtworkBox(e.artworkUrl, 52.dp, tile(e.feedUrl))
@@ -382,10 +600,12 @@ private fun VideosPage(videos: Videos, now: NowPlaying, onSelect: (SyncEpisode) 
                         Text(e.title, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(listOfNotNull(e.podcastTitle.ifBlank { null }, e.durationMs?.let { hm(it) }, date(e.publishedAt)).joinToString(" · "), color = Quiet, fontSize = 12.sp)
                         Text(videoStatus(en, working?.takeIf { it.first == e.key }?.second, videos.saved(e.key) != null, listed), color = Quiet, fontSize = 12.sp)
+                        if (YouTube.isYouTubeOnly(e)) Text("From YouTube" + (if (videos.isWatched(e.key)) " · watched" else videos.positionOf(e.key).takeIf { it > 0 }?.let { " · stopped at ${clock(it)}" } ?: ""), color = Quiet, fontSize = 12.sp)
                     }
                     if (en?.source != null) TextButton(onClick = { onWatch(e) }) { Text("▶ Watch") }
                     if (en?.error != null || (en != null && en.source == null)) TextButton(onClick = { videos.retry(e.key) }) { Text("Try again") }
                     if (listed) TextButton(onClick = { videos.remove(e.key) }) { Text("✕", color = Quiet) }
+                }
                 }
             }
         }
@@ -416,19 +636,30 @@ private fun PodcastsPage(podcasts: List<SyncPodcast>, onOpen: (SyncPodcast) -> U
 }
 
 @Composable
-private fun PodcastPage(p: SyncPodcast, lib: Library, now: NowPlaying, onBack: () -> Unit, onSelect: (SyncEpisode) -> Unit, onPlay: (SyncEpisode) -> Unit, sync: SyncLoop) {
+private fun PodcastPage(p: SyncPodcast, lib: Library, now: NowPlaying, onBack: () -> Unit, onSelect: (SyncEpisode) -> Unit, onPlay: (SyncEpisode) -> Unit, sync: SyncLoop, back: String = "‹ Podcasts") {
     val data by lib.data.collectAsState()
     val feed by produceState<Result<ParsedPodcast>?>(null, p.feedUrl) {
         value = withContext(Dispatchers.IO) { runCatching { Net.feed(p.feedUrl) } }
     }
     Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = 12.dp)) {
-        TextButton(onClick = onBack) { Text("‹ Podcasts") }
+        TextButton(onClick = onBack) { Text(back) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             ArtworkBox(p.artworkUrl, 72.dp, tile(p.feedUrl))
             Spacer(Modifier.width(16.dp))
             Column {
                 Text(p.title, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 p.author?.let { Text(it, color = Quiet) }
+                val mine = data.podcasts.firstOrNull { it.feedUrl == p.feedUrl }
+                if (mine == null) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Button(onClick = { lib.subscribe(p.feedUrl, p.title, p.artworkUrl); sync.soon() }) { Text("Subscribe") }
+                    Spacer(Modifier.width(8.dp))
+                    Text("The phone subscribes too, next time it syncs.", color = Quiet, fontSize = 12.sp)
+                } else {
+                    val auto = mine.autoAdd
+                    TextButton(onClick = { lib.setAutoAdd(p.feedUrl, !auto); sync.soon() }) {
+                        Text(if (auto) "✓ New episodes go to Up Next (turn off)" else "Always add new episodes to Up Next")
+                    }
+                }
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -624,12 +855,13 @@ private fun PlayerBar(now: NowPlaying, player: Player) {
         Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextButton(enabled = e != null, onClick = { player.skip(-15_000) }) { Text("⟲ 15") }
+        val prefs by Prefs.flow.collectAsState()
+        TextButton(enabled = e != null, onClick = { player.skip(-prefs.skipBackSec * 1000L) }) { Text("⟲ ${prefs.skipBackSec}") }
         Box(
             Modifier.size(48.dp).background(if (e != null) Indigo else Quiet, CircleShape).clickable(enabled = e != null) { player.toggle() },
             contentAlignment = Alignment.Center,
         ) { Text(if (now.playing) "❚❚" else "▶", color = Color.White, fontSize = 18.sp) }
-        TextButton(enabled = e != null, onClick = { player.skip(30_000) }) { Text("30 ⟳") }
+        TextButton(enabled = e != null, onClick = { player.skip(prefs.skipForwardSec * 1000L) }) { Text("${prefs.skipForwardSec} ⟳") }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             if (e == null) {

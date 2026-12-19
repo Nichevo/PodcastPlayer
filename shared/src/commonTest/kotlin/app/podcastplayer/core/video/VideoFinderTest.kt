@@ -3,6 +3,8 @@ package app.podcastplayer.core.video
 import app.podcastplayer.core.feed.ParsedEpisode
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlin.test.assertNull
 
 class VideoFinderTest {
@@ -42,5 +44,24 @@ class VideoFinderTest {
         assertEquals(listOf("UCabcdefghijklmnopqrstuv"), VideoFinder.channelIds("see https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv/videos"))
         assertEquals(listOf("@allin"), VideoFinder.handles("https://youtube.com/@allin"))
         assertEquals("UCabcdefghijklmnopqrstuv", VideoFinder.channelIdFromPage("""..."externalId":"UCabcdefghijklmnopqrstuv",..."""))
+    }
+
+    @Test
+    fun searchMatchUsesTitleAndLength() {
+        val r = listOf(
+            SearchResult("AAAAAAAAAAA", "Lutnick Testifies, Market Rallies | All-In Podcast", 4_000_000),
+            SearchResult("BBBBBBBBBBB", "Lutnick Testifies, Market Rallies (short clip)", 300_000),
+            SearchResult("CCCCCCCCCCC", "Something else", 4_000_000),
+        )
+        assertEquals("AAAAAAAAAAA", VideoFinder.matchSearch("Lutnick Testifies, Market Rallies, RSI Potential", 4_680_000, r)?.id)
+        assertNull(VideoFinder.matchSearch("Totally different episode", 4_000_000, r))
+    }
+
+    @Test
+    fun sameShowMatchesChannelNames() {
+        assertTrue(VideoFinder.sameShow("The Diary Of A CEO with Steven Bartlett", "The Diary Of A CEO"))
+        assertTrue(VideoFinder.sameShow("Hard Fork", "Hard Fork Podcast"))
+        assertFalse(VideoFinder.sameShow("Hard Fork", "Fork Knife Reviews"))
+        assertFalse(VideoFinder.sameShow("The Daily", "Daily Mail"))
     }
 }

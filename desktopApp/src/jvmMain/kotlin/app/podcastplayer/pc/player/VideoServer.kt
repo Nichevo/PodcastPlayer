@@ -23,6 +23,7 @@ import java.util.concurrent.Executors
 class VideoServer(
     private val videos: Videos,
     private val lib: Library,
+    private val youtube: YouTube,
     private val onState: (key: String, positionMs: Long, playing: Boolean, ended: Boolean, rate: Float) -> Unit,
 ) {
     private val token = ByteArray(12).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
@@ -37,13 +38,14 @@ class VideoServer(
     fun open(e: SyncEpisode, startMs: Long) {
         val speed = lib.speedFor(e)
         val url = "http://127.0.0.1:$port/watch/${e.key}?k=$token&t=${startMs / 1000}&rate=$speed"
-        val edge = listOf(
-            System.getenv("ProgramFiles(x86)")?.let { File(it, "Microsoft\\Edge\\Application\\msedge.exe") },
-            System.getenv("ProgramFiles")?.let { File(it, "Microsoft\\Edge\\Application\\msedge.exe") },
-        ).firstOrNull { it?.exists() == true }
-        if (edge != null) ProcessBuilder(edge.absolutePath, "--app=$url", "--window-size=1280,780").start()
+        val edge = YouTube.edge()
+        // With the YouTube account on, the window uses its own profile (where you signed in), so videos play as you.
+        val profile = if (accountOn()) listOf("--user-data-dir=${youtube.profile.absolutePath}", "--no-first-run") else emptyList()
+        if (edge != null) ProcessBuilder(listOf(edge.absolutePath) + profile + listOf("--app=$url", "--window-size=1280,780")).start()
         else Desktop.getDesktop().browse(URI(url))
     }
+
+    private fun accountOn() = Prefs.value.youtubeAccount && youtube.lists.value.signedIn
 
     fun stop() = server.stop(0)
 
@@ -147,6 +149,7 @@ class VideoServer(
             .replace("{{TITLE}}", title).replace("{{SHOW}}", show).replace("{{PLAYER}}", player)
             .replace("{{KEY}}", key).replace("{{TOKEN}}", token).replace("{{START}}", startSec.toString())
             .replace("{{RATE}}", rate.toString()).replace("{{YT}}", yt.orEmpty()).replace("{{SAVED}}", saved.toString())
+            .replace("{{HOST}}", if (accountOn()) "https://www.youtube.com" else "https://www.youtube-nocookie.com")
     }
 
     private fun htmlEscape(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
@@ -219,7 +222,7 @@ if(v){
 if(!SAVED && YT){
   const s=document.createElement("script"); s.src="https://www.youtube.com/iframe_api"; document.head.appendChild(s);
   window.onYouTubeIframeAPIReady=()=>{
-    ytPlayer=new YT.Player("yt",{ videoId:YT, host:"https://www.youtube-nocookie.com",
+    ytPlayer=new YT.Player("yt",{ videoId:YT, host:"{{HOST}}",
       playerVars:{ start:START, autoplay:1, rel:0, origin:location.origin },
       events:{ onReady:e=>{ e.target.setPlaybackRate(Math.min(rate,2)); e.target.playVideo(); }, onStateChange:()=>report(true) } });
   };

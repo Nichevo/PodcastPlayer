@@ -3,6 +3,7 @@ package app.podcastplayer.pc.player
 import app.podcastplayer.core.feed.ParsedEpisode
 import app.podcastplayer.core.pc.PcFiles
 import app.podcastplayer.core.sync.PlayerSync
+import app.podcastplayer.core.sync.PodcastChange
 import app.podcastplayer.core.sync.SyncEpisode
 import app.podcastplayer.core.sync.SyncEvent
 import app.podcastplayer.core.sync.SyncFiles
@@ -31,8 +32,20 @@ data class LibraryData(
     val publishedAt: Long = 0,
     val publishedHash: Int = 0,
     val nowPlaying: String? = null,
+    /** Show settings changed here, until the phone's snapshot shows them. */
+    val podcastChanges: List<PodcastChange> = emptyList(),
 ) {
-    val podcasts: List<SyncPodcast> get() = phone?.podcasts.orEmpty()
+    /** The phone's shows, with settings changed here and not yet confirmed by the phone. */
+    val podcasts: List<SyncPodcast> get() {
+        val phoneShows = phone?.podcasts.orEmpty()
+        val shown = phoneShows.map { p ->
+            podcastChanges.lastOrNull { it.feedUrl == p.feedUrl }?.autoAdd?.let { p.copy(autoAdd = it) } ?: p
+        }
+        // Shows subscribed to here that the phone hasn't picked up yet.
+        val added = podcastChanges.filter { c -> c.subscribe && phoneShows.none { it.feedUrl == c.feedUrl } }
+            .map { c -> SyncPodcast(c.feedUrl, c.title ?: c.feedUrl, artworkUrl = c.artworkUrl, autoAdd = c.autoAdd ?: false) }
+        return (shown + added).sortedBy { it.title.lowercase() }
+    }
     fun queue(): List<SyncEpisode> = upNext.mapNotNull { episodes[it] }
 }
 
@@ -75,8 +88,30 @@ class Library(private val file: File = File(AppFiles.dir, "library.json")) {
         else d.copy(episodes = eps)
     }
 
+    /** Back to the start and unplayed, for listening again (no "marked unplayed" event, so the earlier finish stays in the stats). */
+    fun listenAgain(key: String) = change { d ->
+        val e = d.episodes[key] ?: return@change d
+        d.copy(episodes = d.episodes + (key to e.copy(played = false, positionMs = 0, updatedAt = System.currentTimeMillis())))
+    }
+
     /** Adds an episode the library doesn't know yet (played from New, a show page or the stats). */
     fun remember(e: SyncEpisode) = change { d -> if (d.episodes.containsKey(e.key)) d else d.copy(episodes = d.episodes + (e.key to e)) }
+
+    /** Turns "always add new episodes to Up Next" on or off for a show; the phone applies it. */
+    fun setAutoAdd(feedUrl: String, on: Boolean) = podcastChange(PodcastChange(feedUrl, autoAdd = on, at = System.currentTimeMillis()))
+
+    /** Subscribes to a show found on Discover; the phone subscribes too, the next time it syncs. */
+    fun subscribe(feedUrl: String, title: String, artworkUrl: String?) =
+        podcastChange(PodcastChange(feedUrl, at = System.currentTimeMillis(), subscribe = true, title = title, artworkUrl = artworkUrl))
+
+    fun subscribed(feedUrl: String): Boolean = _data.value.podcasts.any { it.feedUrl == feedUrl }
+
+    private fun podcastChange(c: PodcastChange) = change { d ->
+        val earlier = d.podcastChanges.lastOrNull { it.feedUrl == c.feedUrl }
+        d.copy(podcastChanges = d.podcastChanges.filter { it.feedUrl != c.feedUrl } + c.after(earlier))
+    }
+
+    fun autoAdd(feedUrl: String): Boolean = _data.value.podcasts.firstOrNull { it.feedUrl == feedUrl }?.autoAdd ?: false
 
     fun setNowPlaying(key: String?) = change { it.copy(nowPlaying = key) }
 
@@ -143,7 +178,12 @@ class Library(private val file: File = File(AppFiles.dir, "library.json")) {
                     meta.copy(positionMs = r.positionMs, played = r.played, updatedAt = r.updatedAt) else meta
             }
             val takeUp = PlayerSync.takeUpNext(phone, d.upNextUpdatedAt)
+            // A change the phone now shows (and older than its snapshot) is done.
+            val pending = d.podcastChanges.filterNot { c ->
+                phone.writtenAt > c.at && c.doneIn(phone.podcasts)
+            }
             d.copy(
+                podcastChanges = pending,
                 phone = phone.copy(episodes = emptyList()),
                 episodes = eps,
                 upNext = if (takeUp) phone.upNext.filter { it in eps } else d.upNext,
@@ -156,6 +196,7 @@ class Library(private val file: File = File(AppFiles.dir, "library.json")) {
         val snapshot = SyncSnapshot(
             device = SyncFiles.DEVICE_PC, writtenAt = now, upNext = d.upNext, upNextUpdatedAt = d.upNextUpdatedAt,
             episodes = PlayerSync.pickEpisodes(mine, d.upNext), events = d.events, nowPlaying = playing,
+            podcastChanges = d.podcastChanges,
         )
         val hash = snapshot.copy(writtenAt = 0).hashCode()
         if (hash != d.publishedHash) {

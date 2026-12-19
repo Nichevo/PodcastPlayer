@@ -142,6 +142,19 @@ object PhoneSync {
                 p.edit().putLong("events_taken_at", fresh.last().atMillis).apply()
             }
 
+            // 3b. Show settings changed on the PC ("always add new episodes to Up Next").
+            val changesAt = p.getLong("podcast_changes_at", 0)
+            val changes = pc?.podcastChanges.orEmpty().filter { it.at > changesAt }.sortedBy { it.at }
+            var changesApplied = 0
+            for (c in changes) {
+                // A show picked on the PC's Discover page: subscribe (needs its feed; tried again next time if it fails).
+                if (c.subscribe && runCatching { repo.subscribe(c.feedUrl) }.isFailure) break
+                c.autoAdd?.let { db.podcasts().setAutoAdd(c.feedUrl, it) }
+                p.edit().putLong("podcast_changes_at", c.at).apply()
+                changesApplied++
+            }
+            val podcastsNow = if (changesApplied > 0) db.podcasts().all() else podcasts
+
             // 4. Publish the phone's state.
             val settings = repo.settings.current()
             val queuedNow = if (upNextTaken) db.queue().observe().first() else queued
@@ -164,8 +177,8 @@ object PhoneSync {
             val snapshot = SyncSnapshot(
                 device = SyncFiles.DEVICE_PHONE,
                 writtenAt = now,
-                podcasts = podcasts.filter { it.isSubscribed }.sortedBy { it.title.lowercase() }
-                    .map { SyncPodcast(it.feedUrl, it.title, it.author, it.imageUrl, it.speed) },
+                podcasts = podcastsNow.filter { it.isSubscribed }.sortedBy { it.title.lowercase() }
+                    .map { SyncPodcast(it.feedUrl, it.title, it.author, it.imageUrl, it.speed, it.autoAddToUpNext) },
                 upNext = upNow,
                 upNextUpdatedAt = if (upNow == upKeys) upStamp else now,
                 episodes = PlayerSync.pickEpisodes(all, upNow),

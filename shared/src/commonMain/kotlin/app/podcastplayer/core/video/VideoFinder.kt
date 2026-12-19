@@ -26,6 +26,9 @@ data class VideoSource(
     }
 }
 
+/** One result of a YouTube search. */
+data class SearchResult(val id: String, val title: String, val durationMs: Long?, val channel: String? = null)
+
 /** One entry of a YouTube channel's feed (youtube.com/feeds/videos.xml?channel_id=...). */
 data class ChannelVideo(val id: String, val title: String, val publishedAt: Long)
 
@@ -96,6 +99,21 @@ object VideoFinder {
             .maxByOrNull { it.second }?.first
     }
 
+    /**
+     * The best of a YouTube search's results for this episode: a title sharing enough words and,
+     * when both lengths are known, a length within a quarter of the episode's (the video often
+     * lacks the audio's ads, or has its own).
+     */
+    fun matchSearch(title: String, durationMs: Long?, results: List<SearchResult>): SearchResult? {
+        val want = words(title)
+        if (want.isEmpty()) return null
+        return results
+            .filter { r -> durationMs == null || r.durationMs == null || abs(r.durationMs - durationMs) <= durationMs / 4 }
+            .map { it to similarity(want, words(it.title)) }
+            .filter { it.second >= MIN_SIMILARITY }
+            .maxByOrNull { it.second }?.first
+    }
+
     internal fun words(title: String): Set<String> =
         title.lowercase()
             .replace(Regex("""\(.*?\)|\[.*?]|#\d+|\bep(isode)?\.?\s*\d+"""), " ")
@@ -112,6 +130,20 @@ object VideoFinder {
     const val MAX_DAYS = 3
     private const val DAY_MS = 24L * 60 * 60 * 1000
     const val MIN_SIMILARITY = 0.6f
+
+    /**
+     * True when a YouTube channel's name is the show's: same words once "podcast", "show" and
+     * the like are left out (e.g. "The Prof G Pod – Scott Galloway" and "The Prof G Pod").
+     */
+    fun sameShow(showTitle: String, channelName: String): Boolean {
+        val filler = setOf("podcast", "podcasts", "pod", "show", "official", "channel", "radio")
+        val a = words(showTitle) - filler
+        val b = words(channelName) - filler
+        if (a.isEmpty() || b.isEmpty()) return false
+        if (a == b) return true
+        // Otherwise every word of the shorter name (two or more words) in the longer, and it at least half as long.
+        return minOf(a.size, b.size) >= 2 && similarity(a, b) >= 1f && minOf(a.size, b.size) * 2 >= maxOf(a.size, b.size)
+    }
 
     fun channelFeedUrl(channelId: String) = "https://www.youtube.com/feeds/videos.xml?channel_id=$channelId"
 }

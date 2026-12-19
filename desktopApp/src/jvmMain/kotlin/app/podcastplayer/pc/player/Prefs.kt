@@ -1,0 +1,44 @@
+package app.podcastplayer.pc.player
+
+import app.podcastplayer.core.sync.SyncFiles
+import app.podcastplayer.pc.AppFiles
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.Serializable
+import java.io.File
+
+/** The PC player's own settings (the Settings page). */
+@Serializable
+data class PlayerPrefs(
+    val skipBackSec: Int = 15,
+    val skipForwardSec: Int = 30,
+    /** Episodes at the top of Up Next kept on this PC. */
+    val offlineKeep: Int = 5,
+    /** Videos at the top of Up Next saved ahead. */
+    val videoSaveAhead: Int = 3,
+    /** Highest video resolution saved. */
+    val videoMaxHeight: Int = 1080,
+    /** How far back the New page looks, in days. */
+    val newDays: Int = 14,
+    /** Shows in the New page's "My usual shows" filter: heard within this many days. */
+    val usualDays: Int = 30,
+    /** Use the YouTube account signed in to in the video window (Watch Later, subscriptions). */
+    val youtubeAccount: Boolean = true,
+)
+
+object Prefs {
+    private val file: File get() = File(AppFiles.dir, "player-settings.json")
+    private val _value = MutableStateFlow(
+        runCatching { SyncFiles.json.decodeFromString(PlayerPrefs.serializer(), file.readText()) }.getOrDefault(PlayerPrefs())
+    )
+    val flow: StateFlow<PlayerPrefs> = _value
+    val value: PlayerPrefs get() = _value.value
+
+    @Synchronized
+    fun change(block: (PlayerPrefs) -> PlayerPrefs) {
+        val next = block(_value.value)
+        if (next == _value.value) return
+        _value.value = next
+        runCatching { AppFiles.writeAtomic(file, SyncFiles.json.encodeToString(PlayerPrefs.serializer(), next)) }
+    }
+}

@@ -46,6 +46,8 @@ object Net {
     fun bytes(url: String, maxBytes: Long = 64L * 1024 * 1024): ByteArray =
         open(url, Duration.ofSeconds(60)).body().use { it.readNBytes(maxBytes.toInt()) }
 
+    fun text(url: String): String = bytes(url, 16L * 1024 * 1024).toString(Charsets.UTF_8)
+
     /** Streams [url] to [dest] through a .part file, so a half download never looks finished. */
     fun download(url: String, dest: File) {
         val tmp = File(dest.parentFile, dest.name + ".part")

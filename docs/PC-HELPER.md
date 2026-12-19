@@ -137,14 +137,25 @@ Remove-Item $pause -ErrorAction SilentlyContinue
 
 ## Listening on the PC
 
-The helper is also a player. Its window has Up Next, New, Podcasts and Processing pages, a player
+The helper is also a player. Its window has Up Next, New, Videos, Podcasts, Discover, History,
+Stats, Processing and Settings pages, a player
 bar and an episode pane with the transcript (follows along, click a line to jump), summary, chapters
 and show notes. Episodes the PC hasn't processed show the publisher's transcript when the feed links
 one. Audio plays through the bundled ffmpeg, which keeps voices natural at any speed.
 
-- **New** lists the last two weeks of episodes from the phone's subscriptions, read from the feeds
-  every three hours (or with *Check now*).
-- **Offline copies**: the top five of Up Next are kept on disk in `offline\` (an episode the helper
+- **New** lists recent episodes from the phone's subscriptions (two weeks by default), read from the
+  feeds every three hours (or with *Check now*). Filters: search, played, already in Up Next, "my
+  usual shows" (heard lately, from the listening history), has a video, one show, age, length, and
+  sort order.
+- **Discover**: search any podcast (Apple's free search), the genres you listen to most, shows your
+  most-listened shows recommend in their feeds (`podcast:podroll`) and Apple's charts for those
+  genres. A show opens with its episodes (play without subscribing); *Subscribe* adds it on the PC
+  at once and the phone subscribes the next time it syncs (`podcastChanges` in `sync/pc.json`).
+- **History**: the phone's listening history as a diary (each day, each sitting, the part heard),
+  with resume and listen again.
+- **Settings**: skip lengths, how many Up Next episodes and videos are kept on the PC, video
+  quality, the New page's window, the YouTube account, Dropbox, the Whisper and Ollama models.
+- **Offline copies**: the top five of Up Next (Settings) are kept on disk in `offline\` (an episode the helper
   has just transcribed keeps that very file, so its ad times match). Copies are deleted once an
   episode drops below eighth place.
 - **Stats**: the phone's stats pages (Overview, Rhythm, Shows, Habits and the yearly recaps),
@@ -160,8 +171,15 @@ one. Audio plays through the bundled ffmpeg, which keeps voices natural at any s
   127.0.0.1 with a random token) with a read-along transcript; it plays from the saved file, or
   streams from YouTube when not saved yet. Where you are, play/pause and the end are logged, so the
   phone and the stats keep up. Saved videos are deleted two days after they're no longer wanted.
-- **Keys**: Space plays and pauses, ← / → go back 15 s / on 30 s, Shift+← / Shift+→ change speed.
-- Closing the window minimises it (or hides it to the tray, if chosen on the Processing page);
+- **YouTube account** (optional): sign in once in the video window's own Edge profile (kept in
+  `video-browser\`, separate from the everyday browser). Videos then play as that account, and every
+  six hours, while the video window is closed, the PC reads Watch Later and recent uploads from
+  subscriptions with yt-dlp, using that profile's cookies (read over the browser's local debugging
+  port into `youtube-cookies.txt`). Subscribed channels are also matched to shows by name to find
+  their videos. Saving videos never uses the account. *Sign out* deletes the profile.
+- **Keys**: Space plays and pauses, ← / → skip back / forward (15 s / 30 s unless changed in
+  Settings), Shift+← / Shift+→ change speed.
+- Closing the window minimises it (or hides it to the tray, if chosen in Settings);
   *Quit* in the tray menu ends the app.
 
 To share one listening life with the phone, turn on **Sync with the PC player** on the phone

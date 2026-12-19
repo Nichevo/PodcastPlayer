@@ -48,7 +48,7 @@ class NewEpisodes(private val lib: Library) {
         val podcasts = lib.data.value.podcasts
         if (podcasts.isEmpty()) return
         _state.value = _state.value.copy(checking = true)
-        val since = System.currentTimeMillis() - WINDOW_MS
+        val since = System.currentTimeMillis() - Prefs.value.newDays * 24 * 60 * 60_000L
         val gate = Semaphore(PARALLEL)
         val failed = AtomicInteger()
         val found = coroutineScope {
@@ -74,8 +74,7 @@ class NewEpisodes(private val lib: Library) {
 
     companion object {
         private const val REFRESH_MS = 3 * 60 * 60_000L
-        private const val WINDOW_MS = 14 * 24 * 60 * 60_000L
-        private const val PER_SHOW = 5
+        private const val PER_SHOW = 8
         private const val PARALLEL = 4
     }
 }
