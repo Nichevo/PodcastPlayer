@@ -173,6 +173,9 @@ one. Audio plays through the bundled ffmpeg, which keeps voices natural at any s
   phone and the stats keep up. Saved videos are deleted two days after they're no longer wanted.
 - The Videos page shows a grid of 16:9 thumbnails (YouTube's own where there is one) with the length
   and how far you got, or a list; the thumbnail size is adjustable (Small to Extra large).
+- The video window: show or hide the transcript (T), drag its edge to resize it, bigger or smaller
+  transcript text, compact mode (C: title and controls hidden until the mouse moves), full screen (F),
+  picture in picture for saved videos (P), + / − for speed. These and the window's size are remembered.
 - **YouTube account** (optional): sign in once in the video window's own Edge profile (kept in
   `video-browser\`, separate from the everyday browser). Videos then play as that account, and every
   six hours (and a few seconds after signing in) the PC reads Watch Later, recent uploads from

@@ -41,7 +41,7 @@ class VideoServer(
         val edge = YouTube.edge()
         // With the YouTube account on, the window uses its own profile (where you signed in), so videos play as you.
         val profile = if (accountOn()) youtube.browserArgs() else emptyList()
-        if (edge != null) ProcessBuilder(listOf(edge.absolutePath) + profile + listOf("--app=$url", "--window-size=1280,780")).start()
+        if (edge != null) ProcessBuilder(listOf(edge.absolutePath) + profile + listOf("--app=$url", "--window-size=${Prefs.value.videoWindowWidth},${Prefs.value.videoWindowHeight}")).start()
         else Desktop.getDesktop().browse(URI(url))
     }
 
@@ -58,6 +58,21 @@ class VideoServer(
             path.startsWith("/watch/") -> send(ex, 200, "text/html; charset=utf-8", page(key, q["t"]?.toLongOrNull() ?: 0, q["rate"]?.toFloatOrNull() ?: 1f).toByteArray())
             path.startsWith("/file/") -> serveFile(ex, videos.saved(key) ?: return send(ex, 404, "text/plain", ByteArray(0)))
             path.startsWith("/transcript/") -> send(ex, 200, "application/json", transcriptJson(key).toByteArray())
+            path.startsWith("/prefs/") && ex.requestMethod == "POST" -> {
+                val f = ex.requestBody.readBytes().toString(Charsets.UTF_8).split('&').associate { it.substringBefore('=') to it.substringAfter('=', "") }
+                fun int(k: String, lo: Int, hi: Int) = f[k]?.toIntOrNull()?.coerceIn(lo, hi)
+                Prefs.change { p ->
+                    p.copy(
+                        videoTranscript = f["tx"]?.let { it == "1" } ?: p.videoTranscript,
+                        videoTranscriptWidth = int("w", 200, 900) ?: p.videoTranscriptWidth,
+                        videoTextSize = int("font", 10, 24) ?: p.videoTextSize,
+                        videoCompact = f["compact"]?.let { it == "1" } ?: p.videoCompact,
+                        videoWindowWidth = int("ww", 480, 7680) ?: p.videoWindowWidth,
+                        videoWindowHeight = int("wh", 320, 4320) ?: p.videoWindowHeight,
+                    )
+                }
+                send(ex, 204, "text/plain", ByteArray(0))
+            }
             path.startsWith("/state/") && ex.requestMethod == "POST" -> {
                 val body = ex.requestBody.readBytes().toString(Charsets.UTF_8).split(',')
                 val pos = (body.getOrNull(0)?.toDoubleOrNull() ?: 0.0) * 1000
@@ -149,6 +164,12 @@ class VideoServer(
             .replace("{{TITLE}}", title).replace("{{SHOW}}", show).replace("{{PLAYER}}", player)
             .replace("{{KEY}}", key).replace("{{TOKEN}}", token).replace("{{START}}", startSec.toString())
             .replace("{{RATE}}", rate.toString()).replace("{{YT}}", yt.orEmpty()).replace("{{SAVED}}", saved.toString())
+            .replace("{{TX}}", if (Prefs.value.videoTranscript) "1" else "0")
+            .replace("{{TXW}}", Prefs.value.videoTranscriptWidth.toString())
+            .replace("{{FONT}}", Prefs.value.videoTextSize.toString())
+            .replace("{{COMPACT}}", if (Prefs.value.videoCompact) "1" else "0")
+            .replace("{{BACK}}", Prefs.value.skipBackSec.toString())
+            .replace("{{FWD}}", Prefs.value.skipForwardSec.toString())
             .replace("{{HOST}}", if (accountOn()) "https://www.youtube.com" else "https://www.youtube-nocookie.com")
     }
 
@@ -172,9 +193,18 @@ class VideoServer(
   .bar { display:flex; gap:8px; align-items:center; padding:8px 16px; background:#fff; border-top:1px solid #E6E3F5; font-size:13px; }
   .bar button { border:1px solid #D9D5F0; background:#fff; border-radius:8px; padding:4px 10px; cursor:pointer; }
   .bar .on { background:var(--indigo); color:#fff; }
-  aside { width:340px; border-left:1px solid #E6E3F5; overflow-y:auto; background:#fff; padding:8px; }
+  aside { width:340px; overflow-y:auto; background:#fff; padding:8px; flex:none; }
+  #grip { width:6px; cursor:col-resize; background:#E6E3F5; flex:none; } #grip:hover, #grip.drag { background:#8F86FF; }
+  body.notx aside, body.notx #grip { display:none; }
+  body.compact header { display:none; }
+  body.compact .bar { position:fixed; left:0; right:0; bottom:0; opacity:0; transition:opacity .2s; z-index:5; }
+  body.compact .bar:hover, body.compact.show .bar { opacity:1; }
+  body.dragging iframe { pointer-events:none; }
+  .bar .sep { width:1px; height:20px; background:#E6E3F5; margin:0 4px; }
+  .keys { color:var(--quiet); font-size:11px; }
+  .stage:fullscreen { background:#000; }
   aside h2 { font-size:13px; color:var(--quiet); margin:6px 8px; }
-  .line { display:flex; gap:8px; padding:6px 8px; border-radius:8px; cursor:pointer; font-size:13px; line-height:1.4; }
+  .line { display:flex; gap:8px; padding:6px 8px; border-radius:8px; cursor:pointer; font-size:var(--font,13px); line-height:1.45; }
   .line:hover { background:#F7F6FD; } .line.cur { background:var(--soft); }
   .line time { color:var(--quiet); font-size:11px; min-width:44px; padding-top:2px; }
 </style></head>
@@ -183,15 +213,40 @@ class VideoServer(
   <header><h1>{{TITLE}}</h1><p>{{SHOW}}</p></header>
   <div class="stage">{{PLAYER}}</div>
   <div class="bar">
-    <button id="back">⟲ 15</button><button id="fwd">30 ⟳</button>
+    <button id="back">⟲ {{BACK}}</button><button id="fwd">{{FWD}} ⟳</button>
+    <span class="keys">Space play · ← → skip · T transcript · F full screen · C compact · P picture in picture · + − speed</span>
     <span style="flex:1"></span>
     <span>Speed</span><span id="speeds"></span>
-    <button id="tx">Transcript</button>
+    <span class="sep"></span>
+    <button id="tx" title="Show or hide the transcript (T)">Transcript</button>
+    <button id="smaller" title="Smaller transcript text">A−</button><button id="bigger" title="Bigger transcript text">A+</button>
+    <button id="compact" title="Hide the title and this bar until you point at it (C)">Compact</button>
+    <button id="pip" title="Picture in picture (P)">PiP</button>
+    <button id="full" title="Full screen (F)">⛶</button>
   </div>
 </main>
+<div id="grip" title="Drag to resize the transcript"></div>
 <aside id="side"><h2>Transcript</h2><div id="lines"><p style="color:#6B6790;font-size:13px;margin:8px">The transcript appears here once the PC has transcribed this video.</p></div></aside>
 <script>
-const KEY="{{KEY}}", TOKEN="{{TOKEN}}", START={{START}}, SAVED={{SAVED}}, YT="{{YT}}";
+const KEY="{{KEY}}", TOKEN="{{TOKEN}}", START={{START}}, SAVED={{SAVED}}, YT="{{YT}}", BACK={{BACK}}, FWD={{FWD}};
+let tx={{TX}}===1, txw={{TXW}}, font={{FONT}}, compact={{COMPACT}}===1;
+function savePrefs(extra){
+  const b="tx="+(tx?1:0)+"&w="+txw+"&font="+font+"&compact="+(compact?1:0)+(extra||"");
+  fetch("/prefs/"+KEY+"?k="+TOKEN,{method:"POST",body:b}).catch(()=>{});
+}
+function applyLayout(){
+  document.body.classList.toggle("notx",!tx); document.body.classList.toggle("compact",compact);
+  document.getElementById("side").style.width=txw+"px"; document.documentElement.style.setProperty("--font",font+"px");
+  document.getElementById("tx").className=tx?"on":""; document.getElementById("compact").className=compact?"on":"";
+}
+function toggleTx(){ tx=!tx; applyLayout(); savePrefs(); }
+function toggleCompact(){ compact=!compact; applyLayout(); savePrefs(); }
+function full(){ const s=document.querySelector(".stage"); if(document.fullscreenElement) document.exitFullscreen(); else s.requestFullscreen().catch(()=>{}); }
+function pip(){ if(!v) { alertless("Picture in picture works once the video is saved on the PC."); return; }
+  if(document.pictureInPictureElement) document.exitPictureInPicture(); else v.requestPictureInPicture().catch(()=>{}); }
+function alertless(msg){ const b=document.getElementById("pip"); b.title=msg; b.textContent="PiP (saved videos only)"; setTimeout(()=>{ b.textContent="PiP"; },3000); }
+const SPEEDS=[1,1.25,1.5,1.8,2,2.2,2.5,3];
+function nudge(up){ const i=SPEEDS.findIndex(s=>s>=rate-0.001); const j=Math.max(0,Math.min(SPEEDS.length-1,(i<0?SPEEDS.length-1:i)+(up?1:-1))); setRate(SPEEDS[j]); }
 let rate={{RATE}}, ytPlayer=null, lines=[], lastSent=0;
 const v=document.getElementById("v");
 function now(){ return v ? v.currentTime : (ytPlayer && ytPlayer.getCurrentTime ? ytPlayer.getCurrentTime() : 0); }
@@ -205,15 +260,39 @@ function report(force){
 }
 function drawSpeeds(){
   const el=document.getElementById("speeds"); el.innerHTML="";
-  [1,1.5,1.8,2,2.2,2.5,3].forEach(s=>{ const b=document.createElement("button"); b.textContent=s+"x"; if(Math.abs(s-rate)<0.01) b.className="on"; b.onclick=()=>setRate(s); el.appendChild(b); });
+  SPEEDS.forEach(s=>{ const b=document.createElement("button"); b.textContent=s+"x"; if(Math.abs(s-rate)<0.01) b.className="on"; b.onclick=()=>setRate(s); el.appendChild(b); });
 }
-document.getElementById("back").onclick=()=>seek(now()-15);
-document.getElementById("fwd").onclick=()=>seek(now()+30);
-document.getElementById("tx").onclick=()=>{ const a=document.getElementById("side"); a.style.display=a.style.display==="none"?"":"none"; };
+document.getElementById("back").onclick=()=>seek(now()-BACK);
+document.getElementById("fwd").onclick=()=>seek(now()+FWD);
+document.getElementById("tx").onclick=toggleTx;
+document.getElementById("compact").onclick=toggleCompact;
+document.getElementById("full").onclick=full;
+document.getElementById("pip").onclick=pip;
+document.getElementById("smaller").onclick=()=>{ font=Math.max(10,font-1); applyLayout(); savePrefs(); };
+document.getElementById("bigger").onclick=()=>{ font=Math.min(24,font+1); applyLayout(); savePrefs(); };
+// Drag the line between the video and the transcript to resize it.
+(function(){
+  const g=document.getElementById("grip"); let x0=0,w0=0;
+  g.addEventListener("mousedown",e=>{ x0=e.clientX; w0=txw; g.classList.add("drag"); document.body.classList.add("dragging"); e.preventDefault(); });
+  window.addEventListener("mousemove",e=>{ if(!g.classList.contains("drag")) return; txw=Math.max(200,Math.min(Math.min(900,window.innerWidth-320),w0+(x0-e.clientX))); applyLayout(); });
+  window.addEventListener("mouseup",()=>{ if(!g.classList.contains("drag")) return; g.classList.remove("drag"); document.body.classList.remove("dragging"); savePrefs(); });
+})();
+// Remember the window size for next time.
+let rs=null; window.addEventListener("resize",()=>{ clearTimeout(rs); rs=setTimeout(()=>{ if(!document.fullscreenElement) savePrefs("&ww="+window.outerWidth+"&wh="+window.outerHeight); },800); });
+// In compact mode the bar shows for a moment when the mouse moves.
+let hide=null; document.addEventListener("mousemove",()=>{ if(!compact) return; document.body.classList.add("show"); clearTimeout(hide); hide=setTimeout(()=>document.body.classList.remove("show"),2000); });
 document.addEventListener("keydown",e=>{
+  if(e.target && (e.target.tagName==="INPUT" || e.target.tagName==="TEXTAREA")) return;
+  const k=e.key.toLowerCase();
   if(e.key===" "){ e.preventDefault(); if(v){ v.paused?v.play():v.pause(); } else if(ytPlayer){ playing()?ytPlayer.pauseVideo():ytPlayer.playVideo(); } report(true); }
-  if(e.key==="ArrowLeft"){ e.preventDefault(); seek(now()-15); }
-  if(e.key==="ArrowRight"){ e.preventDefault(); seek(now()+30); }
+  else if(e.key==="ArrowLeft"){ e.preventDefault(); seek(now()-BACK); }
+  else if(e.key==="ArrowRight"){ e.preventDefault(); seek(now()+FWD); }
+  else if(k==="t") toggleTx();
+  else if(k==="c") toggleCompact();
+  else if(k==="f") full();
+  else if(k==="p") pip();
+  else if(e.key==="+"||e.key==="=") nudge(true);
+  else if(e.key==="-"||e.key==="_") nudge(false);
 });
 if(v){
   v.addEventListener("loadedmetadata",()=>{ if(START>0) v.currentTime=START; v.playbackRate=rate; v.preservesPitch=true; });
@@ -247,7 +326,7 @@ function loadLines(){
       d.appendChild(tm); d.appendChild(p); d.onclick=()=>seek(l[0]/1000); box.appendChild(d); });
   }).catch(()=>setTimeout(loadLines,60000));
 }
-drawSpeeds(); loadLines();
+applyLayout(); drawSpeeds(); loadLines();
 </script>
 </body></html>
 """.trimIndent()

@@ -25,6 +25,13 @@ data class PlayerPrefs(
     /** Videos page: a grid of thumbnails (else a list), and how wide each thumbnail is. */
     val videoGrid: Boolean = true,
     val videoThumbWidth: Int = 280,
+    /** The video window: transcript shown, its width, text size, compact (no title or bar), window size. */
+    val videoTranscript: Boolean = true,
+    val videoTranscriptWidth: Int = 340,
+    val videoTextSize: Int = 13,
+    val videoCompact: Boolean = false,
+    val videoWindowWidth: Int = 1280,
+    val videoWindowHeight: Int = 780,
     /** Use the YouTube account signed in to in the video window (Watch Later, subscriptions). */
     val youtubeAccount: Boolean = true,
 )
