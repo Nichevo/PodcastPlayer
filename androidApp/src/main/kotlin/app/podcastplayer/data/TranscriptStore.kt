@@ -115,7 +115,7 @@ class TranscriptStore(private val db: AppDatabase, private val repo: Repository)
         val e = db.episodes().get(episodeId) ?: return@withContext
         if (!settings.detectAds) { db.ads().clear(episodeId); return@withContext }
         val t = db.transcripts().get(episodeId)
-        val fromTranscript = if (t?.status == TranscriptStatus.DONE && t.source == TranscriptSource.ON_DEVICE) {
+        val fromTranscript = if (t?.status == TranscriptStatus.DONE && TranscriptSource.matchesFile(t.source)) {
             AdDetector.detect(segments(episodeId))
         } else emptyList()
         val fromChapters = AdDetector.fromChapters(repo.chapters(e), e.durationSec?.times(1000))

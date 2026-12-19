@@ -229,6 +229,8 @@ private fun TranscriptBody(
                 when (transcript.source) {
                     TranscriptSource.FEED -> "From the publisher"
                     TranscriptSource.ON_DEVICE -> "Transcribed on this phone (${transcript.detail ?: "Whisper"}), may contain mistakes"
+                    TranscriptSource.PC -> "Transcribed on your PC (${transcript.detail ?: "Whisper"}), may contain mistakes"
+                    TranscriptSource.PC_TEXT -> "Transcribed on your PC from another copy of the episode: times may be a little off"
                     else -> ""
                 } + if (!transcript.timed) " · no timings, so tap-to-play is off" else "",
                 style = MaterialTheme.typography.labelSmall,

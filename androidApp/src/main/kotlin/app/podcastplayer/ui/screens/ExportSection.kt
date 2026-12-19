@@ -18,15 +18,18 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import app.podcastplayer.data.ExportSettings
 import app.podcastplayer.core.export.AudioBackupMode
 import app.podcastplayer.data.ExportTargetKind
+import app.podcastplayer.export.PcHelper
 import app.podcastplayer.ui.components.Format
 
 /** Settings for the nightly export: where it goes, what's in it, and how the last one went. */
@@ -117,6 +120,7 @@ fun ExportSection(
         }
         if (s.target == ExportTargetKind.DROPBOX) {
             SwitchRow("Nightly upload on Wi-Fi only", s.wifiOnly) { v -> onChange { it.copy(wifiOnly = v) } }
+            if (s.dropboxConnected) PcHelperRow(s, onChange)
         }
         if (s.lastExportAt > 0) {
             Text(
@@ -130,6 +134,35 @@ fun ExportSection(
             TextButton(onClick = { onExportNow(true) }, enabled = s.ready) { Text("Rewrite everything") }
         }
     }
+}
+
+/** The PC helper: transcribes on a computer's graphics card and sends the transcripts back. */
+@Composable
+private fun PcHelperRow(s: ExportSettings, onChange: ((ExportSettings) -> ExportSettings) -> Unit) {
+    val context = LocalContext.current
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val status by PcHelper.status.collectAsState(PcHelper.lastStatus(context))
+    SwitchRow("Let the PC helper transcribe", s.pcHelper) { v ->
+        onChange { it.copy(pcHelper = v) }
+    }
+    val now = System.currentTimeMillis()
+    val st = status
+    Text(
+        when {
+            !s.pcHelper -> "With the PodcastPlayer helper running on a PC with a graphics card, Up Next and your usual shows are transcribed there in minutes. The phone carries on by itself whenever the PC is off."
+            st == null -> "Waiting to hear from the PC. Start the helper on the PC and connect it to the same Dropbox app."
+            !st.online(now) -> "PC last seen ${Format.relativeDate(st.ts)} ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(st.ts))}. The phone is transcribing by itself until it's back."
+            st.paused -> "PC paused by ${st.pausedBy ?: "another program"}" +
+                (st.pausedUntil?.let { " until " + java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(it)) } ?: "") +
+                ". The phone carries on by itself meanwhile."
+            st.problem != null -> "PC helper problem: ${st.problem}"
+            st.working != null -> "PC is transcribing ${st.workingTitle ?: "an episode"} (${(st.workingProgress * 100).toInt()}%)" +
+                (if (st.queued > 1) ", ${st.queued - 1} more waiting" else "") + "."
+            else -> "PC is online and caught up" + (st.timesRealTime?.let { ", about ${it.toInt()}x real time" } ?: "") + "."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = if (s.pcHelper && st?.problem != null) MaterialTheme.colorScheme.error else muted,
+    )
 }
 
 @Composable

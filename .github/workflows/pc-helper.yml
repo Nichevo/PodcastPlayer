@@ -1,0 +1,107 @@
+name: PC helper (Windows)
+
+# Builds the Windows PC helper: whisper.cpp's server with CUDA for the graphics card, ffmpeg,
+# and the helper app with its own Java runtime, zipped as one folder to unpack and run.
+on:
+  push:
+    branches: [main, "claude/**"]
+    paths:
+      - "desktopApp/**"
+      - "shared/**"
+      - "gradle/**"
+      - ".github/workflows/pc-helper.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Same whisper.cpp as the phone (androidApp/src/main/cpp/CMakeLists.txt): v1.9.6.
+  WHISPER_COMMIT: 96ec4d9823e9d0211944172da35f9f29134af990
+  CUDA_VERSION: "12.8.1"
+  # 120 = RTX 50 series (Blackwell), 89 = RTX 40, 86 = RTX 30.
+  CUDA_ARCHS: "86;89;120"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      BUILD_NUMBER: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Whisper server build
+        id: whisper-cache
+        uses: actions/cache@v4
+        with:
+          path: whisper-out
+          key: whisper-${{ env.WHISPER_COMMIT }}-cuda${{ env.CUDA_VERSION }}-${{ env.CUDA_ARCHS }}-v1
+
+      - name: Install CUDA
+        if: steps.whisper-cache.outputs.cache-hit != 'true'
+        uses: Jimver/cuda-toolkit@v0.2.24
+        with:
+          cuda: ${{ env.CUDA_VERSION }}
+          method: network
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "thrust", "visual_studio_integration"]'
+
+      - name: Build whisper-server with CUDA
+        if: steps.whisper-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          git init whisper.cpp
+          cd whisper.cpp
+          git remote add origin https://github.com/ggml-org/whisper.cpp.git
+          git fetch --depth 1 origin $env:WHISPER_COMMIT
+          git checkout FETCH_HEAD
+          cmake -B build -DGGML_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=$env:CUDA_ARCHS" -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release -j 4 --target whisper-server
+          New-Item -ItemType Directory -Force ../whisper-out | Out-Null
+          Copy-Item build/bin/Release/*.exe ../whisper-out/
+          Copy-Item build/bin/Release/*.dll ../whisper-out/
+          # The CUDA runtime and cuBLAS, so the PC doesn't need the CUDA toolkit (only the NVIDIA driver).
+          foreach ($dll in @("cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll")) {
+            Copy-Item (Join-Path $env:CUDA_PATH "bin/$dll") ../whisper-out/
+          }
+          Get-ChildItem ../whisper-out
+
+      - name: Get ffmpeg
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-x
+          $bin = Get-ChildItem ffmpeg-x -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          New-Item -ItemType Directory -Force ffmpeg-out | Out-Null
+          Copy-Item (Join-Path $bin.DirectoryName "ffmpeg.exe") ffmpeg-out/
+          Copy-Item (Join-Path $bin.DirectoryName "ffprobe.exe") ffmpeg-out/
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build the helper app
+        run: ./gradlew :desktopApp:createReleaseDistributable --stacktrace
+
+      - name: Put it together
+        shell: pwsh
+        run: |
+          $app = Get-ChildItem desktopApp/build/compose/binaries/main-release/app -Directory | Select-Object -First 1
+          $tools = Join-Path $app.FullName "tools"
+          New-Item -ItemType Directory -Force $tools | Out-Null
+          Copy-Item whisper-out/* $tools
+          Copy-Item ffmpeg-out/* $tools
+          Copy-Item docs/PC-HELPER.md $app.FullName
+          Get-ChildItem $app.FullName
+          Compress-Archive -Path $app.FullName -DestinationPath PodcastPlayer-PC-helper.zip -CompressionLevel Optimal
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: podcastplayer-pc-helper-windows
+          path: PodcastPlayer-PC-helper.zip
+          if-no-files-found: error
+          retention-days: 30

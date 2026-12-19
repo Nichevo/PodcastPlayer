@@ -1,0 +1,361 @@
+package app.podcastplayer.pc
+
+import app.podcastplayer.core.pc.GpuPause
+import app.podcastplayer.core.pc.PcFiles
+import app.podcastplayer.core.pc.PcJob
+import app.podcastplayer.core.pc.PcQueue
+import app.podcastplayer.core.pc.PcResult
+import app.podcastplayer.core.pc.PcSegment
+import app.podcastplayer.core.pc.PcStatus
+import app.podcastplayer.core.pc.PcWanted
+import app.podcastplayer.core.transcript.Transcripts
+import app.podcastplayer.core.transcript.TranscriptSegment
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import java.io.File
+import java.io.IOException
+import java.net.URI
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.time.Duration
+
+/** What the window shows. */
+data class HelperUi(
+    val config: HelperConfig = HelperConfig(),
+    val modelInstalled: Boolean = false,
+    /** 0..1 while a model downloads. */
+    val modelDownload: Float? = null,
+    val forgePause: GpuPause? = null,
+    val workingTitle: String? = null,
+    val workingProgress: Float = 0f,
+    val workingStep: String? = null,
+    val queue: List<PcJob> = emptyList(),
+    val recent: List<String> = emptyList(),
+    val timesRealTime: Float? = null,
+    val lastCheck: Long = 0,
+    val problem: String? = null,
+)
+
+/**
+ * The helper's work loop: reads the phone's wanted list from Dropbox, transcribes each episode
+ * in 10-minute pieces on the graphics card, and writes the transcripts back. Stops at once for
+ * Forge or the Pause button, and picks up from the last finished piece.
+ */
+class Engine {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _ui = MutableStateFlow(HelperUi(config = HelperConfig.load()))
+    val ui: StateFlow<HelperUi> = _ui
+    val forge = ForgeGate()
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+
+    private var server: WhisperServer? = null
+    private var serverIdleSince = 0L
+    private var wanted: PcWanted? = null
+    private var remoteDone: Set<String> = emptySet()
+    private val failedAt = HashMap<String, Long>()
+    private var lastStatus: PcStatus? = null
+    private var lastStatusAt = 0L
+    private var lastRefresh = 0L
+
+    private val config get() = _ui.value.config
+    private fun model() = PcModels.byId(config.model)
+
+    fun start() {
+        refreshModelState()
+        forge.start(scope) { p -> onForgePause(p) }
+        scope.launch { forge.pause.collect { p -> _ui.update { it.copy(forgePause = p) }; wake.trySend(Unit) } }
+        scope.launch { loop() }
+    }
+
+    fun stopAll() {
+        server?.stop()
+        forge.idle()
+    }
+
+    fun setConfig(change: (HelperConfig) -> HelperConfig) {
+        val c = change(config)
+        HelperConfig.save(c)
+        _ui.update { it.copy(config = c) }
+        if (c.paused) server?.stop()
+        refreshModelState()
+        wake.trySend(Unit)
+    }
+
+    fun checkNow() {
+        lastRefresh = 0
+        wake.trySend(Unit)
+    }
+
+    private fun onForgePause(p: GpuPause) {
+        log("Paused by ${p.by}" + (p.reason?.let { ": $it" } ?: ""))
+        // Stopping the server ends the running piece and frees the GPU's memory straight away.
+        if (p.now) server?.stop()
+        wake.trySend(Unit)
+    }
+
+    private fun refreshModelState() {
+        _ui.update { it.copy(modelInstalled = PcModels.file(model()).let { f -> f.exists() && f.length() > 1_000_000 }) }
+    }
+
+    fun downloadModel() {
+        if (_ui.value.modelDownload != null) return
+        val m = model()
+        scope.launch {
+            _ui.update { it.copy(modelDownload = 0f, problem = null) }
+            try {
+                downloadUrl(m.url, PcModels.file(m)) { done, total ->
+                    _ui.update { it.copy(modelDownload = if (total > 0) done.toFloat() / total else 0f) }
+                }
+                log("Downloaded ${m.label}")
+            } catch (e: Exception) {
+                problem("Model download failed: ${e.message}")
+            } finally {
+                _ui.update { it.copy(modelDownload = null) }
+                refreshModelState()
+                wake.trySend(Unit)
+            }
+        }
+    }
+
+    private suspend fun loop() {
+        while (scope.isActive) {
+            val waitMs = try { step() } catch (e: Exception) {
+                problem(e.message ?: e.javaClass.simpleName)
+                60_000L
+            }
+            if (waitMs > 0) withTimeoutOrNull(waitMs) { wake.receive() }
+        }
+    }
+
+    /** One turn of the loop; returns how long to wait before the next. */
+    private suspend fun step(): Long {
+        val c = config
+        val now = System.currentTimeMillis()
+        if (!c.dropboxConnected || !_ui.value.modelInstalled) return 5_000
+        val dropbox = Dropbox(c.dropboxAppKey, c.dropboxRefreshToken)
+        val pause = forge.pausedNow(now)
+        if (c.paused || pause != null) {
+            if (c.paused || pause?.unload == true) server?.stop()
+            _ui.update { it.copy(workingTitle = null, workingStep = null) }
+            publishStatus(dropbox, paused = true, pausedBy = if (c.paused) "you" else pause?.by, pausedUntil = pause?.untilMs)
+            return 2_000
+        }
+        if (now - lastRefresh > REFRESH_MS) refresh(dropbox)
+        val done = remoteDone + Done.keys(wantedJobs())
+        val pending = PcQueue.pending(wanted, done, failedAt, now)
+        _ui.update { it.copy(queue = pending) }
+        val job = pending.firstOrNull()
+        if (job == null) {
+            // Nothing to do: give the graphics memory back after a while.
+            if (server?.running == true && now - serverIdleSince > IDLE_UNLOAD_MS) server?.stop()
+            publishStatus(dropbox)
+            return REFRESH_MS
+        }
+        process(dropbox, job)
+        serverIdleSince = System.currentTimeMillis()
+        return 0
+    }
+
+    private fun wantedJobs(): List<PcJob> = wanted?.jobs.orEmpty()
+
+    private fun refresh(dropbox: Dropbox) {
+        wanted = PcWanted.parse(dropbox.readText(PcFiles.WANTED))
+        remoteDone = dropbox.list(PcFiles.RESULTS).mapNotNull { PcFiles.keyOf(it.path) }.toSet()
+        lastRefresh = System.currentTimeMillis()
+        _ui.update { it.copy(lastCheck = lastRefresh, problem = null) }
+    }
+
+    @Serializable
+    private data class Partial(val model: String, val audioBytes: Long, val doneMs: Long, val computeMs: Long, val segments: List<PcSegment>)
+
+    private suspend fun process(dropbox: Dropbox, job: PcJob) {
+        val m = model()
+        val title = job.title.ifBlank { "Untitled episode" }
+        _ui.update { it.copy(workingTitle = title, workingProgress = 0f, workingStep = "Getting the audio") }
+        publishStatus(dropbox, working = job, force = true)
+        try {
+            val audio = audioFor(dropbox, job)
+            val bytes = audio.length()
+            val durationMs = Ffmpeg.durationMs(audio) ?: job.durationMs ?: throw IOException("Couldn't tell how long the episode is")
+            val partialFile = File(AppFiles.partial, "${job.key}.json")
+            val partial = runCatching { PcFiles.json.decodeFromString(Partial.serializer(), partialFile.readText()) }.getOrNull()
+                ?.takeIf { it.model == m.id && it.audioBytes == bytes }
+            val segments = ArrayList(partial?.segments.orEmpty())
+            var doneMs = partial?.doneMs ?: 0L
+            var computeMs = partial?.computeMs ?: 0L
+            val srv = server?.takeIf { s -> s.running } ?: WhisperServer(PcModels.file(m)).also { server?.stop(); server = it }
+            val wav = File(AppFiles.work, "${job.key}.wav")
+            val language = job.language ?: if (m.englishOnly) "en" else null
+            while (doneMs < durationMs) {
+                if (config.paused || forge.pausedNow() != null) return
+                val length = minOf(CHUNK_MS, durationMs - doneMs)
+                _ui.update { it.copy(workingStep = "Transcribing", workingProgress = doneMs.toFloat() / durationMs) }
+                Ffmpeg.slice(audio, doneMs, length, wav)
+                val started = System.currentTimeMillis()
+                forge.busy("whisper", m.id)
+                val result = try { srv.transcribe(wav, doneMs, language) } finally { forge.idle() }
+                    ?: return // Stopped for a pause: resumes from doneMs.
+                computeMs += System.currentTimeMillis() - started
+                segments += result.filter { it.startMs >= doneMs - 1_000 }
+                doneMs += length
+                AppFiles.writeAtomic(partialFile, PcFiles.json.encodeToString(Partial.serializer(), Partial(m.id, bytes, doneMs, computeMs, segments)))
+                recordSpeed(length, System.currentTimeMillis() - started)
+                publishStatus(dropbox, working = job, progress = doneMs.toFloat() / durationMs)
+            }
+            wav.delete()
+            if (segments.isEmpty()) throw IOException("No speech found")
+            val merged = Transcripts.merge(Transcripts.normalize(segments.map { TranscriptSegment(it.startMs, it.endMs, it.text) }, durationMs))
+            val out = PcResult(
+                key = job.key, feedUrl = job.feedUrl, guid = job.guid, audioBytes = bytes,
+                fromBackup = job.backupPath != null, model = m.id, createdAt = System.currentTimeMillis(),
+                computeMs = computeMs, audioMs = durationMs,
+                segments = merged.map { PcSegment(it.startMs, it.endMs, it.text) },
+            )
+            _ui.update { it.copy(workingStep = "Sending to the phone") }
+            dropbox.write(PcFiles.result(job.key), out.toJson())
+            Done.add(job.key, out.fromBackup)
+            remoteDone = remoteDone + job.key
+            partialFile.delete()
+            audio.delete()
+            log("Done: $title (${durationMs / 60_000} min in ${computeMs / 1000} s)")
+            _ui.update { it.copy(recent = (listOf(title) + it.recent).take(20)) }
+        } catch (e: Exception) {
+            failedAt[job.key] = System.currentTimeMillis()
+            problem("$title: ${e.message ?: e.javaClass.simpleName}")
+        } finally {
+            _ui.update { it.copy(workingTitle = null, workingStep = null, workingProgress = 0f) }
+        }
+    }
+
+    /** The phone's own backed-up file when there is one (same ads, same times), else the publisher's. */
+    private fun audioFor(dropbox: Dropbox, job: PcJob): File {
+        val ext = (job.backupPath ?: job.audioUrl).substringBefore('?').substringAfterLast('.', "mp3").take(5).lowercase()
+            .takeIf { it.matches(Regex("[a-z0-9]{2,5}")) } ?: "mp3"
+        val file = File(AppFiles.work, "${job.key}.$ext")
+        if (file.exists() && file.length() > 0) return file
+        val backup = job.backupPath
+        if (backup != null) {
+            try {
+                dropbox.download(backup, file)
+                return file
+            } catch (e: IOException) {
+                log("Backup copy not available, using the publisher's: ${e.message}")
+            }
+        }
+        downloadUrl(job.audioUrl, file) { _, _ -> }
+        return file
+    }
+
+    private fun downloadUrl(url: String, dest: File, progress: (Long, Long) -> Unit) {
+        val tmp = File(dest.parentFile, dest.name + ".part")
+        val resp = Dropbox.http.send(
+            HttpRequest.newBuilder(URI(url)).header("User-Agent", "PodcastPlayer").timeout(Duration.ofHours(1)).GET().build(),
+            HttpResponse.BodyHandlers.ofInputStream(),
+        )
+        if (resp.statusCode() !in 200..299) throw IOException("HTTP ${resp.statusCode()} for the audio")
+        val total = resp.headers().firstValueAsLong("Content-Length").orElse(-1)
+        resp.body().use { input ->
+            tmp.outputStream().use { out ->
+                val buf = ByteArray(256 * 1024)
+                var done = 0L
+                var lastReport = 0L
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    done += n
+                    if (done - lastReport > 4_000_000) { lastReport = done; progress(done, total) }
+                }
+            }
+        }
+        Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    }
+
+    private fun recordSpeed(audioMs: Long, computeMs: Long) {
+        if (audioMs < 30_000 || computeMs <= 0) return
+        val x = audioMs.toFloat() / computeMs
+        _ui.update { it.copy(timesRealTime = it.timesRealTime?.let { prev -> prev * 0.7f + x * 0.3f } ?: x) }
+    }
+
+    /** Tells the phone what the PC is doing, when it changes and every few minutes. */
+    private fun publishStatus(
+        dropbox: Dropbox,
+        paused: Boolean = false,
+        pausedBy: String? = null,
+        pausedUntil: Long? = null,
+        working: PcJob? = null,
+        progress: Float = 0f,
+        force: Boolean = false,
+    ) {
+        val now = System.currentTimeMillis()
+        val s = PcStatus(
+            app = AppFiles.appVersion, ts = now, paused = paused, pausedBy = pausedBy, pausedUntil = pausedUntil,
+            working = working?.key, workingTitle = working?.title, workingProgress = progress,
+            queued = _ui.value.queue.size, timesRealTime = _ui.value.timesRealTime, model = model().id,
+            problem = _ui.value.problem,
+        )
+        val prev = lastStatus
+        val same = prev != null && prev.copy(ts = 0, workingProgress = 0f) == s.copy(ts = 0, workingProgress = 0f)
+        if (!force && same && now - lastStatusAt < STATUS_EVERY_MS) return
+        runCatching { dropbox.write(PcFiles.STATUS, s.toJson()) }
+            .onSuccess { lastStatus = s; lastStatusAt = now }
+    }
+
+    private fun problem(message: String) {
+        log("Problem: $message")
+        _ui.update { it.copy(problem = message) }
+    }
+
+    private fun log(line: String) {
+        runCatching {
+            val f = AppFiles.logFile
+            if (f.length() > 2_000_000) f.delete()
+            f.appendText("${java.time.Instant.now()} $line\n")
+        }
+    }
+
+    /** Episodes finished on this PC, remembered so a result the phone has tidied away isn't redone. */
+    private object Done {
+        private val map: MutableMap<String, Boolean> by lazy {
+            runCatching {
+                PcFiles.json.decodeFromString(MapSerializer(String.serializer(), Boolean.serializer()), AppFiles.doneFile.readText()).toMutableMap()
+            }.getOrDefault(mutableMapOf())
+        }
+
+        /** Done keys; one made from the publisher's copy is redone once the phone's own copy is offered. */
+        @Synchronized
+        fun keys(jobs: List<PcJob>): Set<String> {
+            val offeredBackup = jobs.filter { it.backupPath != null }.map { it.key }.toSet()
+            return map.filter { (k, fromBackup) -> fromBackup || k !in offeredBackup }.keys
+        }
+
+        @Synchronized
+        fun add(key: String, fromBackup: Boolean) {
+            map[key] = fromBackup
+            // Keep the file small: the newest few thousand are plenty.
+            if (map.size > 5000) map.keys.take(map.size - 5000).forEach { map.remove(it) }
+            AppFiles.writeAtomic(AppFiles.doneFile, PcFiles.json.encodeToString(MapSerializer(String.serializer(), Boolean.serializer()), map))
+        }
+    }
+
+    companion object {
+        const val CHUNK_MS = 10 * 60_000L
+        const val REFRESH_MS = 60_000L
+        const val STATUS_EVERY_MS = 5 * 60_000L
+        const val IDLE_UNLOAD_MS = 10 * 60_000L
+    }
+}

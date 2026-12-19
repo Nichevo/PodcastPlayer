@@ -11,6 +11,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.FormBody
@@ -196,6 +198,50 @@ class DropboxTarget(private val appKey: String, private val refreshToken: String
         total
     }
 
+    /** A small file's text, or null when it isn't there. */
+    suspend fun readText(path: String): String? {
+        var missing = false
+        val text = call(okCodes = setOf(409), onCode = { missing = it == 409 }) { tok ->
+            Request.Builder().url(DOWNLOAD)
+                .header("Authorization", "Bearer $tok")
+                .header("Dropbox-API-Arg", DropboxAuth.asciiJson("{\"path\":${DropboxAuth.jsonString("/$path")}}"))
+                .post(ByteArray(0).toRequestBody(OCTETS))
+                .build()
+        }
+        return if (missing) null else text
+    }
+
+    /** Paths of the files directly in [folder]; empty when the folder isn't there yet. */
+    suspend fun list(folder: String): List<String> {
+        val out = ArrayList<String>()
+        var missing = false
+        var body = call(okCodes = setOf(409), onCode = { missing = it == 409 }) { tok ->
+            Request.Builder().url(LIST)
+                .header("Authorization", "Bearer $tok")
+                .post("{\"path\":${DropboxAuth.jsonString("/" + folder.trimEnd('/'))},\"recursive\":false,\"limit\":2000}".toRequestBody(JSON))
+                .build()
+        }
+        if (missing) return out
+        while (true) {
+            val o = Json.parseToJsonElement(body).jsonObject
+            (o["entries"] as? JsonArray)?.forEach { e ->
+                val entry = e as? JsonObject ?: return@forEach
+                if ((entry[".tag"] as? JsonPrimitive)?.content == "file") {
+                    (entry["path_display"] as? JsonPrimitive)?.content?.let { out += it.removePrefix("/") }
+                }
+            }
+            if ((o["has_more"] as? JsonPrimitive)?.content != "true") break
+            val cursor = (o["cursor"] as? JsonPrimitive)?.content ?: break
+            body = call { tok ->
+                Request.Builder().url(LIST_CONTINUE)
+                    .header("Authorization", "Bearer $tok")
+                    .post("{\"cursor\":${DropboxAuth.jsonString(cursor)}}".toRequestBody(JSON))
+                    .build()
+            }
+        }
+        return out
+    }
+
     override suspend fun delete(path: String) {
         call(okCodes = setOf(409)) { tok ->
             Request.Builder().url(DropboxAuth.DELETE)
@@ -209,6 +255,7 @@ class DropboxTarget(private val appKey: String, private val refreshToken: String
     private suspend fun call(
         okCodes: Set<Int> = emptySet(),
         client: OkHttpClient = Http.client,
+        onCode: (Int) -> Unit = {},
         build: (String) -> Request,
     ): String = withContext(Dispatchers.IO) {
         var refreshed = false
@@ -218,7 +265,7 @@ class DropboxTarget(private val appKey: String, private val refreshToken: String
             val resp = client.newCall(build(token())).execute()
             resp.use {
                 when {
-                    it.isSuccessful || it.code in okCodes -> result = it.body.string()
+                    it.isSuccessful || it.code in okCodes -> { onCode(it.code); result = it.body.string() }
                     it.code == 401 && !refreshed -> { refreshed = true; token(force = true) }
                     it.code == 429 && !waited -> {
                         waited = true
@@ -234,6 +281,10 @@ class DropboxTarget(private val appKey: String, private val refreshToken: String
     companion object {
         private const val CHUNK = 8 * 1024 * 1024
         private val OCTETS = "application/octet-stream".toMediaType()
+        private val JSON = "application/json".toMediaType()
+        private const val DOWNLOAD = "https://content.dropboxapi.com/2/files/download"
+        private const val LIST = "https://api.dropboxapi.com/2/files/list_folder"
+        private const val LIST_CONTINUE = "https://api.dropboxapi.com/2/files/list_folder/continue"
 
         /** Swaps the code the user pasted for a long-lived refresh token. */
         suspend fun exchange(appKey: String, code: String, verifier: String): String =

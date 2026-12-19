@@ -273,6 +273,7 @@ object Exports {
     /** Once a day, first run around 3 AM. Cancelled when export is off. */
     fun schedule(context: Context, s: ExportSettings) {
         AudioBackups.schedule(context, s)
+        PcHelper.schedule(context, s)
         val wm = WorkManager.getInstance(context)
         if (!s.ready) {
             wm.cancelUniqueWork(NIGHTLY)
@@ -292,6 +293,7 @@ object Exports {
 
     fun runNow(context: Context, s: ExportSettings, everything: Boolean = false) {
         AudioBackups.runNow(context, s)
+        if (PcHelper.enabled(s)) PcHelper.runNow(context)
         val req = OneTimeWorkRequestBuilder<ExportWorker>()
             .setConstraints(constraints(s, nightly = false))
             .setInputData(androidx.work.workDataOf(ExportWorker.KEY_EVERYTHING to everything))
