@@ -68,6 +68,9 @@ interface PodcastDao {
     )
     suspend fun setFeedInfo(id: Long, title: String, author: String?, description: String?, imageUrl: String?, link: String?, feedUrl: String, at: Long)
 
+    @Query("UPDATE podcasts SET autoAddToUpNext = :on WHERE feedUrl = :feedUrl")
+    suspend fun setAutoAdd(feedUrl: String, on: Boolean)
+
     @Query("UPDATE podcasts SET lastRefreshedAt = :at, lastRefreshError = NULL WHERE id = :id")
     suspend fun setRefreshed(id: Long, at: Long)
 

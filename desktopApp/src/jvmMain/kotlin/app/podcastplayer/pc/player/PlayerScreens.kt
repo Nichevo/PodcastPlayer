@@ -118,7 +118,12 @@ class EpisodeActions(
             if (video != null) add(ContextMenuItem("Watch video") { videoServer.open(e, if (e.played) 0 else e.positionMs) })
             if (videos.isListed(e.key)) add(ContextMenuItem("Remove from Videos") { videos.remove(e.key) })
             else add(ContextMenuItem(if (video != null) "Add to Videos (save it)" else "Find the video") { videos.add(e) })
-            add(ContextMenuItem("Go to ${e.podcastTitle.ifBlank { "the show" }}") { openShow(e.feedUrl) })
+            val show = e.podcastTitle.ifBlank { "this show" }
+            if (d.podcasts.any { it.feedUrl == e.feedUrl }) {
+                if (lib.autoAdd(e.feedUrl)) add(ContextMenuItem("Stop adding new $show episodes to Up Next") { lib.setAutoAdd(e.feedUrl, false); done() })
+                else add(ContextMenuItem("Always add new $show episodes to Up Next") { lib.setAutoAdd(e.feedUrl, true); done() })
+            }
+            add(ContextMenuItem("Go to $show") { openShow(e.feedUrl) })
             if (e.audioUrl.isNotBlank()) add(ContextMenuItem("Copy audio link") {
                 Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(e.audioUrl), null)
             })
@@ -510,6 +515,10 @@ private fun PodcastPage(p: SyncPodcast, lib: Library, now: NowPlaying, onBack: (
             Column {
                 Text(p.title, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 p.author?.let { Text(it, color = Quiet) }
+                val auto = data.podcasts.firstOrNull { it.feedUrl == p.feedUrl }?.autoAdd == true
+                TextButton(onClick = { lib.setAutoAdd(p.feedUrl, !auto); sync.soon() }) {
+                    Text(if (auto) "✓ New episodes go to Up Next (turn off)" else "Always add new episodes to Up Next")
+                }
             }
         }
         Spacer(Modifier.height(12.dp))

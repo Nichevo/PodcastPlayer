@@ -3,6 +3,7 @@ package app.podcastplayer.pc.player
 import app.podcastplayer.core.feed.ParsedEpisode
 import app.podcastplayer.core.pc.PcFiles
 import app.podcastplayer.core.sync.PlayerSync
+import app.podcastplayer.core.sync.PodcastChange
 import app.podcastplayer.core.sync.SyncEpisode
 import app.podcastplayer.core.sync.SyncEvent
 import app.podcastplayer.core.sync.SyncFiles
@@ -31,8 +32,13 @@ data class LibraryData(
     val publishedAt: Long = 0,
     val publishedHash: Int = 0,
     val nowPlaying: String? = null,
+    /** Show settings changed here, until the phone's snapshot shows them. */
+    val podcastChanges: List<PodcastChange> = emptyList(),
 ) {
-    val podcasts: List<SyncPodcast> get() = phone?.podcasts.orEmpty()
+    /** The phone's shows, with settings changed here and not yet confirmed by the phone. */
+    val podcasts: List<SyncPodcast> get() = phone?.podcasts.orEmpty().map { p ->
+        podcastChanges.lastOrNull { it.feedUrl == p.feedUrl }?.let { p.copy(autoAdd = it.autoAdd) } ?: p
+    }
     fun queue(): List<SyncEpisode> = upNext.mapNotNull { episodes[it] }
 }
 
@@ -77,6 +83,13 @@ class Library(private val file: File = File(AppFiles.dir, "library.json")) {
 
     /** Adds an episode the library doesn't know yet (played from New, a show page or the stats). */
     fun remember(e: SyncEpisode) = change { d -> if (d.episodes.containsKey(e.key)) d else d.copy(episodes = d.episodes + (e.key to e)) }
+
+    /** Turns "always add new episodes to Up Next" on or off for a show; the phone applies it. */
+    fun setAutoAdd(feedUrl: String, on: Boolean) = change { d ->
+        d.copy(podcastChanges = d.podcastChanges.filter { it.feedUrl != feedUrl } + PodcastChange(feedUrl, on, System.currentTimeMillis()))
+    }
+
+    fun autoAdd(feedUrl: String): Boolean = _data.value.podcasts.firstOrNull { it.feedUrl == feedUrl }?.autoAdd ?: false
 
     fun setNowPlaying(key: String?) = change { it.copy(nowPlaying = key) }
 
@@ -143,7 +156,12 @@ class Library(private val file: File = File(AppFiles.dir, "library.json")) {
                     meta.copy(positionMs = r.positionMs, played = r.played, updatedAt = r.updatedAt) else meta
             }
             val takeUp = PlayerSync.takeUpNext(phone, d.upNextUpdatedAt)
+            // A change the phone now shows (and older than its snapshot) is done.
+            val pending = d.podcastChanges.filterNot { c ->
+                phone.writtenAt > c.at && phone.podcasts.any { it.feedUrl == c.feedUrl && it.autoAdd == c.autoAdd }
+            }
             d.copy(
+                podcastChanges = pending,
                 phone = phone.copy(episodes = emptyList()),
                 episodes = eps,
                 upNext = if (takeUp) phone.upNext.filter { it in eps } else d.upNext,
@@ -156,6 +174,7 @@ class Library(private val file: File = File(AppFiles.dir, "library.json")) {
         val snapshot = SyncSnapshot(
             device = SyncFiles.DEVICE_PC, writtenAt = now, upNext = d.upNext, upNextUpdatedAt = d.upNextUpdatedAt,
             episodes = PlayerSync.pickEpisodes(mine, d.upNext), events = d.events, nowPlaying = playing,
+            podcastChanges = d.podcastChanges,
         )
         val hash = snapshot.copy(writtenAt = 0).hashCode()
         if (hash != d.publishedHash) {

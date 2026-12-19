@@ -39,7 +39,13 @@ data class SyncPodcast(
     val artworkUrl: String? = null,
     /** The podcast's own speed; null = the default. */
     val speed: Float? = null,
+    /** New episodes go into Up Next by themselves (the phone adds them when it refreshes feeds). */
+    val autoAdd: Boolean = false,
 )
+
+/** A show setting changed on the PC, for the phone to apply (newest [at] wins). */
+@Serializable
+data class PodcastChange(val feedUrl: String, val autoAdd: Boolean, val at: Long)
 
 @Serializable
 data class SyncEpisode(
@@ -93,6 +99,8 @@ data class SyncSnapshot(
     val defaultSpeed: Float? = null,
     /** The episode loaded in the player, if any. */
     val nowPlaying: String? = null,
+    /** Show settings changed on the PC (the phone leaves this empty). */
+    val podcastChanges: List<PodcastChange> = emptyList(),
 ) {
     fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)
 
