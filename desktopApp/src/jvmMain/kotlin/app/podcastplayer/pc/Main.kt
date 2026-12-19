@@ -98,24 +98,29 @@ fun main() = application {
     val now by player.now.collectAsState()
     val icon = remember { AppIcon() }
 
+    val windowState = rememberWindowState(size = DpSize(1360.dp, 860.dp))
+    fun show() { visible = true; windowState.isMinimized = false }
+
     Tray(
         icon = icon,
         tooltip = "PodcastPlayer",
-        onAction = { visible = true },
+        onAction = { show() },
         menu = {
-            Item("Open", onClick = { visible = true })
+            Item("Open", onClick = { show() })
+            Item("Hide to tray", onClick = { visible = false })
             if (now.episode != null) Item(if (now.playing) "Pause" else "Play", onClick = { player.toggle() })
             Item(if (ui.config.paused) "Resume processing" else "Pause processing", onClick = { engine.setConfig { it.copy(paused = !it.paused) } })
             Item("Quit", onClick = { player.close(); engine.stopAll(); exitApplication() })
         },
     )
-    // Closing the window keeps processing (and any playing episode) going in the tray.
+    // Closing the window keeps processing (and any playing episode) going: it minimises to the
+    // taskbar, or hides to the tray if that's chosen. Quit from the tray menu ends the app.
     Window(
-        onCloseRequest = { visible = false },
+        onCloseRequest = { if (ui.config.closeToTray) visible = false else windowState.isMinimized = true },
         visible = visible,
         title = "PodcastPlayer",
         icon = icon,
-        state = rememberWindowState(size = DpSize(1360.dp, 860.dp)),
+        state = windowState,
     ) {
         MaterialTheme(colorScheme = colors) {
             val label = when {
@@ -150,6 +155,10 @@ private fun HelperScreen(engine: Engine, ui: HelperUi) {
         ModelCard(engine, ui)
         LlmCard(engine, ui)
         if (ui.config.dropboxConnected) QueueCard(ui)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(ui.config.closeToTray, onCheckedChange = { v -> engine.setConfig { it.copy(closeToTray = v) } })
+            Text("Close button hides to the tray (off: it minimises to the taskbar). Quit from the tray icon.", fontSize = 13.sp)
+        }
         Text("Settings, logs and Forge's pause file live in ${AppFiles.dir}", color = Quiet, fontSize = 12.sp)
     }
 }

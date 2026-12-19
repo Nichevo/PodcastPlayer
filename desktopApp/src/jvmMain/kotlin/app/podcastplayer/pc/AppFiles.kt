@@ -70,6 +70,8 @@ data class HelperConfig(
     /** The Ollama model to use; null picks the best one installed. */
     val llmModel: String? = null,
     val ollamaUrl: String = Ollama.DEFAULT_URL,
+    /** The window's close button hides the app to the tray instead of minimising it to the taskbar. */
+    val closeToTray: Boolean = false,
 ) {
     val dropboxConnected: Boolean get() = dropboxAppKey.isNotBlank() && dropboxRefreshToken.isNotBlank()
 
