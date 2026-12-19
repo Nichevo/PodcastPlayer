@@ -30,7 +30,8 @@ class LlmStopped : Exception("Stopped for a pause")
  * else's.
  */
 class Ollama(private val baseUrl: String) {
-    private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build()
+    @Volatile private var http = newClient()
+    private fun newClient() = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build()
     private val loaded = HashSet<String>()
     @Volatile private var inFlight: CompletableFuture<*>? = null
     /** Models that refused the think option (not a thinking model): don't send it again. */
@@ -40,9 +41,19 @@ class Ollama(private val baseUrl: String) {
 
     /** Installed models and their sizes in bytes, sorted by name, or null when Ollama isn't running. */
     fun models(): Map<String, Long>? = runCatching {
-        val r = http.send(HttpRequest.newBuilder(uri("/api/tags")).timeout(Duration.ofSeconds(5)).GET().build(), HttpResponse.BodyHandlers.ofString())
-        if (r.statusCode() !in 200..299) return null
-        val arr = AppJson.parseToJsonElement(r.body()).jsonObject["models"] as? JsonArray ?: return emptyMap()
+        // A one-off connection, closed straight away: a kept-alive idle connection looks to GPU
+        // monitors like the app is still using Ollama.
+        val conn = uri("/api/tags").toURL().openConnection() as java.net.HttpURLConnection
+        val body = try {
+            conn.connectTimeout = 3_000
+            conn.readTimeout = 5_000
+            conn.setRequestProperty("Connection", "close")
+            if (conn.responseCode !in 200..299) return null
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+        val arr = AppJson.parseToJsonElement(body).jsonObject["models"] as? JsonArray ?: return emptyMap()
         arr.mapNotNull { e ->
             val o = e as? JsonObject ?: return@mapNotNull null
             val name = o["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
@@ -112,12 +123,26 @@ class Ollama(private val baseUrl: String) {
     fun unloadOurs() {
         val models = synchronized(loaded) { loaded.toList().also { loaded.clear() } }
         for (m in models) runCatching {
-            val body = buildJsonObject { put("model", m); put("keep_alive", 0) }
-            http.send(
-                HttpRequest.newBuilder(uri("/api/generate")).timeout(Duration.ofSeconds(30))
-                    .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body.toString())).build(),
-                HttpResponse.BodyHandlers.discarding(),
-            )
+            val body = buildJsonObject { put("model", m); put("keep_alive", 0) }.toString().toByteArray()
+            val conn = uri("/api/generate").toURL().openConnection() as java.net.HttpURLConnection
+            try {
+                conn.connectTimeout = 3_000
+                conn.readTimeout = 30_000
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.setRequestProperty("Connection", "close")
+                conn.outputStream.use { it.write(body) }
+                conn.responseCode
+            } finally {
+                conn.disconnect()
+            }
+        }
+        // Drop the chat connection too, rather than leaving it open (and looking busy) for minutes.
+        if (inFlight == null) {
+            val old = http
+            http = newClient()
+            runCatching { (old as? AutoCloseable)?.close() }
         }
     }
 

@@ -228,7 +228,6 @@ class Engine {
     private var ollamaUrlInUse = config.ollamaUrl
 
     private fun refresh(dropbox: Dropbox) {
-        if (System.currentTimeMillis() - lastOllamaCheck > OLLAMA_CHECK_MS) refreshOllama()
         wanted = PcWanted.parse(dropbox.readText(PcFiles.WANTED))
         remoteDone = dropbox.list(PcFiles.RESULTS).mapNotNull { PcFiles.keyOf(it.path) }.toSet()
         lastRefresh = System.currentTimeMillis()
@@ -279,6 +278,9 @@ class Engine {
             val merged = Transcripts.merge(Transcripts.normalize(segments.map { TranscriptSegment(it.startMs, it.endMs, it.text) }, durationMs))
             // Second pass: a local language model reads the transcript. Optional: without Ollama the
             // transcript still goes to the phone, which finds ads with its own rules.
+            // Ask Ollama which models it has only now, when there's something to read: a regular
+            // check while idle shows up in GPU monitors as the app using the models.
+            if (config.llmEnabled && System.currentTimeMillis() - lastOllamaCheck > OLLAMA_CHECK_MS) refreshOllama()
             val llm = _ui.value.llmModel?.takeIf { config.llmEnabled }
             val insights = if (llm == null) null else try {
                 readWithLlm(job, merged, durationMs, llm)
