@@ -75,6 +75,10 @@ data class VideoData(
     val watched: Set<String> = emptySet(),
     /** Per video: transcribe it (true) or just save it (false); missing = the Settings default. */
     val transcribe: Map<String, Boolean> = emptyMap(),
+    /** Videos whose file is kept for good (never deleted by the PC). */
+    val kept: Set<String> = emptySet(),
+    /** Videos whose file you deleted: not saved again (they stream instead). */
+    val noSave: Set<String> = emptySet(),
     /** Sittings with YouTube videos, oldest first (the last 2000). */
     val watchLog: List<VideoWatch> = emptyList(),
 )
@@ -179,7 +183,7 @@ class Videos(private val lib: Library) {
             // 2. Save the ones found.
             val save = todo.firstOrNull { e ->
                 val en = entry(e.key)
-                en?.source != null && saved(e.key) == null && now - en.failedAt > RETRY_MS
+                en?.source != null && saved(e.key) == null && now - en.failedAt > RETRY_MS && e.key !in _data.value.noSave
             }
             if (save != null) {
                 val en = entry(save.key)!!
@@ -203,6 +207,39 @@ class Videos(private val lib: Library) {
         transcriptFile(key).exists() -> "Transcribed"
         !wantsTranscript(key) -> "Not transcribing"
         else -> "Waiting to transcribe"
+    }
+
+    /** Watched to the end: a YouTube-only video, or a podcast episode marked played. */
+    private fun watchedAll(key: String): Boolean = key in _data.value.watched || lib.episode(key)?.played == true
+
+    fun isKept(key: String) = key in _data.value.kept
+
+    /** Keep a video's file for good, or let the PC tidy it up again. */
+    fun keep(key: String, on: Boolean) = change { d -> d.copy(kept = if (on) d.kept + key else d.kept - key, noSave = if (on) d.noSave - key else d.noSave) }
+
+    /** Deletes a video's file but keeps its transcript; it streams from now on. With [again], it's saved again. */
+    fun deleteFile(key: String) {
+        folder.listFiles { f -> f.name.substringBefore('.') == key }?.forEach { it.delete() }
+        change { d -> d.copy(entries = d.entries.mapValues { (k, v) -> if (k == key) v.copy(file = null) else v }, noSave = d.noSave + key, kept = d.kept - key) }
+    }
+
+    fun saveAgain(key: String) {
+        change { d -> d.copy(noSave = d.noSave - key) }
+        soon()
+    }
+
+    fun isNoSave(key: String) = key in _data.value.noSave
+
+    /** Space used by saved videos. */
+    fun storageBytes(): Long = folder.listFiles().orEmpty().sumOf { it.length() }
+
+    /** Deletes every saved video file that isn't kept (transcripts stay). Returns how many. */
+    fun freeUpSpace(): Int {
+        val d = _data.value
+        val busy = _working.value?.first
+        val keys = folder.listFiles().orEmpty().map { it.name.substringBefore('.') }.filter { it !in d.kept && it != busy }.toSet()
+        keys.forEach { deleteFile(it) }
+        return keys.size
     }
 
     fun wantsTranscript(key: String): Boolean = _data.value.transcribe[key] ?: Prefs.value.videoTranscribe
@@ -388,11 +425,15 @@ class Videos(private val lib: Library) {
 
     /** Deletes saved videos that are no longer wanted and were last touched over two days ago. */
     private fun prune() {
+        val d0 = _data.value
         val keep = wanted().map { it.key }.toSet() + lib.data.value.upNext.take(UP_NEXT_KEEP)
         val cutoff = System.currentTimeMillis() - 2 * 24 * 60 * 60_000L
         folder.listFiles().orEmpty().forEach { f ->
             val key = f.name.substringBefore('.')
-            if (key !in keep && f.lastModified() < cutoff) f.delete()
+            if (key in d0.kept || f.name.endsWith(".part")) return@forEach
+            // Watched (and transcribed if wanted): the file goes, the transcript stays.
+            val done = Prefs.value.videoDeleteWatched && watchedAll(key) && (transcriptFile(key).exists() || !wantsTranscript(key))
+            if (done || (key !in keep && f.lastModified() < cutoff)) f.delete()
         }
         change { d -> d.copy(entries = d.entries.mapValues { (k, v) -> if (v.file != null && !File(folder, v.file).exists()) v.copy(file = null) else v }) }
     }

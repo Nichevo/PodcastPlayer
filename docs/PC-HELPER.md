@@ -170,7 +170,10 @@ one. Audio plays through the bundled ffmpeg, which keeps voices natural at any s
   into `video-results\`. *Watch* opens the video in its own window (Edge's app mode, served from
   127.0.0.1 with a random token) with a read-along transcript; it plays from the saved file, or
   streams from YouTube when not saved yet. Where you are, play/pause and the end are logged, so the
-  phone and the stats keep up. Saved videos are deleted two days after they're no longer wanted.
+  phone and the stats keep up. Saved videos are deleted two days after they're no longer wanted, and (by default) as
+  soon as they've been watched and transcribed. *Keep* protects a video's file; *Delete video* removes
+  the file and it streams from then on. *Free up space* deletes every file not kept. Transcripts are
+  never deleted.
 - The Videos page shows a grid of 16:9 thumbnails (YouTube's own where there is one) with the length
   and how far you got, or a list; the thumbnail size is adjustable (Small to Extra large).
 - The video window: show or hide the transcript (T), drag its edge to resize it, bigger or smaller

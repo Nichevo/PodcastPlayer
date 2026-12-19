@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -128,9 +130,7 @@ private fun GridCard(c: VideoCard) {
         Text(c.title, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Text(c.line, color = Quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         c.status?.let { Text(it, color = Quiet, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-        if (c.actions.isNotEmpty()) Row {
-            c.actions.take(3).forEach { (l, a) -> TextButton(onClick = a) { Text(l, fontSize = 12.sp) } }
-        }
+        if (c.actions.isNotEmpty()) Actions(c, shown = 1)
     }
 }
 
@@ -149,7 +149,23 @@ private fun ListRow(c: VideoCard, thumbWidth: Int) {
             c.status?.let { Text(it, color = Quiet, fontSize = 12.sp) }
             SavingBar(c)
         }
-        c.actions.forEach { (l, a) -> TextButton(onClick = a) { Text(l) } }
+        Actions(c, shown = 2)
+    }
+}
+
+/** The first [shown] actions as buttons, the rest under ⋯. */
+@Composable
+private fun Actions(c: VideoCard, shown: Int) {
+    var open by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        c.actions.take(shown).forEach { (l, a) -> TextButton(onClick = a) { Text(l, fontSize = 12.sp) } }
+        val rest = c.actions.drop(shown)
+        if (rest.isNotEmpty()) Box {
+            TextButton(onClick = { open = true }) { Text("⋯ More", fontSize = 12.sp, color = Quiet) }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                rest.forEach { (l, a) -> DropdownMenuItem(text = { Text(l) }, onClick = { open = false; a() }) }
+            }
+        }
     }
 }
 
