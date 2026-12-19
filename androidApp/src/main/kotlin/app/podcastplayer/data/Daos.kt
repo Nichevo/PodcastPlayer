@@ -142,6 +142,15 @@ interface EpisodeDao {
     @Query("SELECT * FROM episodes WHERE id IN (:ids)")
     suspend fun getAll(ids: List<Long>): List<EpisodeEntity>
 
+    /** Episodes played or started since [since], for sharing with the PC player. */
+    @Query(
+        """SELECT $EP, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
+           FROM episodes e JOIN podcasts p ON p.id = e.podcastId
+           WHERE e.lastPlayedAt > :since OR e.playedAt > :since
+           ORDER BY MAX(IFNULL(e.lastPlayedAt, 0), IFNULL(e.playedAt, 0)) DESC LIMIT :limit"""
+    )
+    suspend fun touchedSince(since: Long, limit: Int): List<EpisodeWithPodcast>
+
     @Query("SELECT id FROM episodes WHERE favourite = 1 ORDER BY id")
     suspend fun favouriteIds(): List<Long>
 

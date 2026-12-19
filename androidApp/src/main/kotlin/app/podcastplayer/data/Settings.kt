@@ -99,6 +99,8 @@ data class ExportSettings(
     val lastAudioMessage: String = "",
     /** Leave transcription of Up Next and usual shows to the PC helper while it's running. */
     val pcHelper: Boolean = false,
+    /** Share Up Next, positions and played state with the PC player. */
+    val pcSync: Boolean = false,
 ) {
     val dropboxConnected: Boolean get() = dropboxAppKey.isNotBlank() && dropboxRefreshToken.isNotBlank()
     val ready: Boolean get() = when (target) {
@@ -142,6 +144,7 @@ class SettingsStore(private val context: Context) {
         val exportTranscripts = booleanPreferencesKey("export_transcripts")
         val exportAudio = stringPreferencesKey("export_audio")
         val pcHelper = booleanPreferencesKey("pc_helper")
+        val pcSync = booleanPreferencesKey("pc_sync")
         val lastAudioAt = longPreferencesKey("export_audio_last_at")
         val lastAudioMessage = stringPreferencesKey("export_audio_last_message")
         val lastExportAt = longPreferencesKey("last_export_at")
@@ -206,6 +209,7 @@ class SettingsStore(private val context: Context) {
                 lastExportMessage = this[K.lastExportMessage] ?: "",
                 audio = this[K.exportAudio] ?: "OFF",
                 pcHelper = this[K.pcHelper] ?: false,
+                pcSync = this[K.pcSync] ?: false,
                 lastAudioAt = this[K.lastAudioAt] ?: 0,
                 lastAudioMessage = this[K.lastAudioMessage] ?: "",
             ),
@@ -267,6 +271,7 @@ class SettingsStore(private val context: Context) {
             p[K.lastExportMessage] = s.export.lastExportMessage
             p[K.exportAudio] = s.export.audio
             p[K.pcHelper] = s.export.pcHelper
+            p[K.pcSync] = s.export.pcSync
             p[K.lastAudioAt] = s.export.lastAudioAt
             p[K.lastAudioMessage] = s.export.lastAudioMessage
             p[K.recentSort] = s.recent.sort.name

@@ -269,6 +269,7 @@ class Engine {
             )
             _ui.update { it.copy(workingStep = "Sending to the phone") }
             dropbox.write(PcFiles.result(job.key), out.toJson())
+            runCatching { AppFiles.writeAtomic(File(AppFiles.results, "${job.key}.json"), out.toJson()) }
             Done.add(job.key, out.fromBackup)
             remoteDone = remoteDone + job.key
             partialFile.delete()

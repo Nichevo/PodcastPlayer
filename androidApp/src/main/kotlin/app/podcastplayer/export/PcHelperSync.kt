@@ -61,7 +61,7 @@ object PcHelper {
 
     fun schedule(context: Context, s: ExportSettings) {
         val wm = WorkManager.getInstance(context)
-        if (!enabled(s)) {
+        if (!enabled(s) && !PhoneSync.enabled(s)) {
             wm.cancelUniqueWork(PERIODIC)
             return
         }
@@ -214,6 +214,8 @@ class PcHelperWorker(context: Context, params: WorkerParameters) : CoroutineWork
     override suspend fun doWork(): Result = CrashLog.during("pc-helper") {
         try {
             PcHelper.sync(applicationContext)
+            val s = (applicationContext as PodcastApp).repository.settings.current().export
+            if (PhoneSync.enabled(s)) PhoneSync.sync(applicationContext, DropboxTarget(s.dropboxAppKey, s.dropboxRefreshToken))
             Result.success()
         } catch (e: Exception) {
             if (runAttemptCount < 2) Result.retry() else Result.failure()

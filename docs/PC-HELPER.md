@@ -134,3 +134,23 @@ do {
 
 Remove-Item $pause -ErrorAction SilentlyContinue
 ```
+
+## Listening on the PC
+
+The helper is also a player. Its window has Up Next, Podcasts and Processing pages, a player bar
+and an episode pane with the transcript (follows along, click a line to jump), summary and chapters
+for episodes the PC processed. Audio streams from the publisher through the bundled ffmpeg, which
+keeps voices natural at any speed.
+
+To share one listening life with the phone, turn on **Sync with the PC player** on the phone
+(Settings › Export, needs the Dropbox export). Then:
+
+| File | Written by | What it holds |
+|---|---|---|
+| `sync/phone.json` | phone | Subscriptions, Up Next, and the state of Up Next and recently played episodes |
+| `sync/pc.json` | PC | The PC's Up Next, episode states, and its listening events |
+
+Each episode state and the Up Next list carry the time they last changed on that device; the newer
+one wins. Listening on the PC is copied into the phone's history, so stats include it. The phone
+syncs when playback pauses, when the app opens and every half hour; the PC every minute and a few
+seconds after a pause or an Up Next change. Either works alone when the other is off.

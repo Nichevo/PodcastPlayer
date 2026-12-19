@@ -1,0 +1,153 @@
+package app.podcastplayer.pc.player
+
+import app.podcastplayer.core.sync.SyncEpisode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/** What the player bar shows. */
+data class NowPlaying(
+    val episode: SyncEpisode? = null,
+    val playing: Boolean = false,
+    val positionMs: Long = 0,
+    val durationMs: Long = 0,
+    val speed: Float = 1f,
+    val error: String? = null,
+)
+
+/**
+ * The PC player: plays episodes through [AudioEngine], keeps the position in the [Library]
+ * (every 10 seconds and on pause), logs listening for the phone's stats, and moves on through
+ * Up Next when an episode ends. [onPause] is asked to sync, so the phone hears soon.
+ */
+class Player(private val lib: Library, private val scope: CoroutineScope, private val onPause: () -> Unit) {
+    private val audio = AudioEngine()
+    private val _now = MutableStateFlow(NowPlaying())
+    val now: StateFlow<NowPlaying> = _now
+    private var lastSaved = 0L
+    private var handledEnd = false
+
+    init {
+        // Load (paused) what was playing last time.
+        lib.data.value.nowPlaying?.let { lib.episode(it) }?.let { e ->
+            audio.load(e.audioUrl, e.positionMs, lib.speedFor(e), play = false)
+            publish(e)
+        }
+        scope.launch { tick() }
+    }
+
+    val playingKey: String? get() = _now.value.episode?.key?.takeIf { _now.value.playing }
+
+    fun play(e: SyncEpisode) {
+        val cur = _now.value.episode
+        if (cur?.key == e.key) { toggle(); return }
+        if (cur != null) stopCurrent()
+        val fresh = lib.episode(e.key) ?: e
+        val start = if (fresh.played) 0 else fresh.positionMs
+        val speed = lib.speedFor(fresh)
+        handledEnd = false
+        audio.load(fresh.audioUrl, start, speed, play = true)
+        lib.setNowPlaying(fresh.key)
+        lib.pinToTop(fresh.key)
+        lib.log(fresh.key, "PLAY", start, speed = speed)
+        publish(fresh)
+    }
+
+    fun toggle() {
+        val e = _now.value.episode ?: return
+        if (audio.state.value.playing) {
+            audio.pause()
+            val pos = audio.position()
+            lib.savePosition(e.key, pos)
+            lib.log(e.key, "PAUSE", pos, speed = audio.state.value.speed)
+            onPause()
+        } else {
+            handledEnd = false
+            audio.play()
+            lib.log(e.key, "PLAY", audio.position(), speed = audio.state.value.speed)
+        }
+        publish(e)
+    }
+
+    fun seekTo(ms: Long) {
+        val e = _now.value.episode ?: return
+        val from = audio.position()
+        val d = duration(e)
+        val to = if (d > 1000) ms.coerceIn(0, d - 1000) else ms.coerceAtLeast(0)
+        audio.seek(to)
+        lib.log(e.key, "SEEK", from, to, audio.state.value.speed)
+        lib.savePosition(e.key, to)
+        publish(e)
+    }
+
+    fun skip(deltaMs: Long) = seekTo(audio.position() + deltaMs)
+
+    fun setSpeed(speed: Float) {
+        val e = _now.value.episode ?: return
+        val s = speed.coerceIn(0.5f, 4f)
+        audio.setSpeed(s)
+        lib.log(e.key, "SPEED_CHANGE", audio.position(), speed = s)
+        publish(e)
+    }
+
+    fun markPlayedAndNext() {
+        val e = _now.value.episode ?: return
+        finish(e, completed = false)
+    }
+
+    fun close() {
+        _now.value.episode?.let { stopCurrent() }
+        audio.close()
+    }
+
+    private fun stopCurrent() {
+        val e = _now.value.episode ?: return
+        val wasPlaying = audio.state.value.playing
+        val pos = audio.position()
+        audio.pause()
+        lib.savePosition(e.key, pos)
+        if (wasPlaying) lib.log(e.key, "PAUSE", pos, speed = audio.state.value.speed)
+    }
+
+    private fun finish(e: SyncEpisode, completed: Boolean) {
+        val pos = audio.position()
+        audio.close()
+        lib.log(e.key, if (completed) "COMPLETED" else "MARKED_PLAYED", pos, speed = _now.value.speed)
+        lib.markPlayed(e.key, true)
+        lib.setNowPlaying(null)
+        _now.value = NowPlaying()
+        onPause()
+        // On to the next in Up Next.
+        lib.data.value.queue().firstOrNull { it.key != e.key && !it.played }?.let { play(it) }
+    }
+
+    private fun duration(e: SyncEpisode): Long = e.durationMs ?: 0
+
+    private fun publish(e: SyncEpisode) {
+        val s = audio.state.value
+        val fresh = lib.episode(e.key) ?: e
+        _now.value = NowPlaying(fresh, s.playing, audio.position(), duration(fresh), s.speed, s.error)
+    }
+
+    private suspend fun tick() {
+        while (scope.isActive) {
+            delay(500)
+            val e = _now.value.episode ?: continue
+            val s = audio.state.value
+            if (s.ended && !handledEnd) {
+                handledEnd = true
+                finish(e, completed = true)
+                continue
+            }
+            publish(e)
+            val now = System.currentTimeMillis()
+            if (s.playing && now - lastSaved > 10_000) {
+                lastSaved = now
+                lib.savePosition(e.key, audio.position())
+            }
+        }
+    }
+}

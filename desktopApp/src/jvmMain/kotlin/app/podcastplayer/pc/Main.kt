@@ -50,7 +50,13 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import app.podcastplayer.core.export.DropboxAuth
 import app.podcastplayer.core.pc.LlmPass
+import app.podcastplayer.pc.player.Library
+import app.podcastplayer.pc.player.Player
+import app.podcastplayer.pc.player.PlayerApp
+import app.podcastplayer.pc.player.SyncLoop
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
 import java.awt.Desktop
@@ -80,29 +86,45 @@ private val colors = lightColorScheme(
 
 fun main() = application {
     val engine = remember { Engine().also { it.start() } }
+    val scope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
+    val library = remember { Library() }
+    val syncRef = remember { arrayOfNulls<SyncLoop>(1) }
+    val player = remember { Player(library, scope) { syncRef[0]?.soon() } }
+    val sync = remember {
+        SyncLoop(library, { engine.ui.value.config }, { player.playingKey }).also { syncRef[0] = it; it.start(scope) }
+    }
     var visible by remember { mutableStateOf(true) }
     val ui by engine.ui.collectAsState()
+    val now by player.now.collectAsState()
     val icon = remember { AppIcon() }
 
     Tray(
         icon = icon,
-        tooltip = "PodcastPlayer helper",
+        tooltip = "PodcastPlayer",
         onAction = { visible = true },
         menu = {
             Item("Open", onClick = { visible = true })
-            Item(if (ui.config.paused) "Resume" else "Pause", onClick = { engine.setConfig { it.copy(paused = !it.paused) } })
-            Item("Quit", onClick = { engine.stopAll(); exitApplication() })
+            if (now.episode != null) Item(if (now.playing) "Pause" else "Play", onClick = { player.toggle() })
+            Item(if (ui.config.paused) "Resume processing" else "Pause processing", onClick = { engine.setConfig { it.copy(paused = !it.paused) } })
+            Item("Quit", onClick = { player.close(); engine.stopAll(); exitApplication() })
         },
     )
-    // Closing the window keeps the helper working in the tray.
+    // Closing the window keeps processing (and any playing episode) going in the tray.
     Window(
         onCloseRequest = { visible = false },
         visible = visible,
-        title = "PodcastPlayer helper",
+        title = "PodcastPlayer",
         icon = icon,
-        state = rememberWindowState(size = DpSize(760.dp, 820.dp)),
+        state = rememberWindowState(size = DpSize(1360.dp, 860.dp)),
     ) {
-        MaterialTheme(colorScheme = colors) { HelperScreen(engine, ui) }
+        MaterialTheme(colorScheme = colors) {
+            val label = when {
+                ui.workingTitle != null -> "working"
+                ui.queue.isNotEmpty() -> "${ui.queue.size} waiting"
+                else -> null
+            }
+            PlayerApp(library, player, sync, label) { HelperScreen(engine, ui) }
+        }
     }
 }
 

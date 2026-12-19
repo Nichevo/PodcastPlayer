@@ -96,7 +96,7 @@ class WhisperServer(private val modelFile: File) {
 
 /** ffmpeg and ffprobe, shipped next to the Whisper server. */
 object Ffmpeg {
-    private fun tool(name: String): String =
+    fun tool(name: String): String =
         File(AppFiles.tools, AppFiles.exe(name)).takeIf { it.exists() }?.absolutePath ?: name
 
     /** The audio's length in ms, or null if ffprobe can't tell. */
