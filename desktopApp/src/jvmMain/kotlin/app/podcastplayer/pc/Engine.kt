@@ -228,7 +228,6 @@ class Engine {
     private var ollamaUrlInUse = config.ollamaUrl
 
     private fun refresh(dropbox: Dropbox) {
-        if (System.currentTimeMillis() - lastOllamaCheck > OLLAMA_CHECK_MS) refreshOllama()
         wanted = PcWanted.parse(dropbox.readText(PcFiles.WANTED))
         remoteDone = dropbox.list(PcFiles.RESULTS).mapNotNull { PcFiles.keyOf(it.path) }.toSet()
         lastRefresh = System.currentTimeMillis()
@@ -243,6 +242,8 @@ class Engine {
         val title = job.title.ifBlank { "Untitled episode" }
         _ui.update { it.copy(workingTitle = title, workingProgress = 0f, workingStep = "Getting the audio") }
         publishStatus(dropbox, working = job, force = true)
+        if (own == null && sendLocal(dropbox, job, title)) return
+        redoReason(job, own)?.let { log("Doing again: $title ($it)") }
         try {
             val audio = if (own != null) own.audio.takeIf { it.exists() } ?: throw IOException("The file is gone") else audioFor(dropbox, job)
             val bytes = audio.length()
@@ -277,6 +278,9 @@ class Engine {
             val merged = Transcripts.merge(Transcripts.normalize(segments.map { TranscriptSegment(it.startMs, it.endMs, it.text) }, durationMs))
             // Second pass: a local language model reads the transcript. Optional: without Ollama the
             // transcript still goes to the phone, which finds ads with its own rules.
+            // Ask Ollama which models it has only now, when there's something to read: a regular
+            // check while idle shows up in GPU monitors as the app using the models.
+            if (config.llmEnabled && System.currentTimeMillis() - lastOllamaCheck > OLLAMA_CHECK_MS) refreshOllama()
             val llm = _ui.value.llmModel?.takeIf { config.llmEnabled }
             val insights = if (llm == null) null else try {
                 readWithLlm(job, merged, durationMs, llm)
@@ -315,6 +319,38 @@ class Engine {
         }
     }
 
+    /**
+     * The PC already transcribed this episode for itself from the publisher's file, and the phone
+     * has no copy of its own to offer: that's the same audio, so send the result instead of redoing it.
+     */
+    private fun sendLocal(dropbox: Dropbox, job: PcJob, title: String): Boolean {
+        if (job.backupPath != null) return false
+        val local = File(AppFiles.results, "${job.key}.json").takeIf { it.exists() } ?: return false
+        val result = runCatching { PcResult.parse(local.readText()) }.getOrNull() ?: return false
+        if (result.fromBackup || result.segments.isEmpty()) return false
+        return try {
+            _ui.update { it.copy(workingStep = "Sending to the phone") }
+            dropbox.write(PcFiles.result(job.key), result.toJson())
+            Done.add(job.key, false)
+            remoteDone = remoteDone + job.key
+            log("Sent the PC's own transcript of $title (no second run)")
+            true
+        } catch (e: Exception) {
+            false
+        } finally {
+            _ui.update { it.copy(workingTitle = null, workingStep = null, workingProgress = 0f) }
+        }
+    }
+
+    /** Why an episode that was finished before is being done again, so the log can say. */
+    private fun redoReason(job: PcJob, own: OwnJob?): String? = when {
+        own != null -> null
+        Done.has(job.key) && job.backupPath != null -> "the phone's own copy arrived, so the ad times will match what it plays"
+        Done.has(job.key) -> "the phone asked for it again"
+        File(AppFiles.results, "${job.key}.json").exists() -> "the phone asked for it after the PC did it for itself"
+        else -> null
+    }
+
     private class Insights(val model: String, val ads: List<PcAd>, val chapters: List<AutoChapter>, val summary: String?)
 
     /**
@@ -339,6 +375,8 @@ class Engine {
         val summary = notes.filterNotNull().takeIf { it.isNotEmpty() }
             ?.let { LlmPass.parseSummary(ask(model, LlmPass.summaryAsk(it, job.podcastTitle, job.title))) }
         log("Read with $model: ${ads.size} ad breaks, ${chunks.size} chapters in ${(System.currentTimeMillis() - started) / 1000} s")
+        // Give the graphics memory back now rather than holding the model for minutes after the last ask.
+        ollama.unloadOurs()
         return Insights(model, ads, LlmPass.chapters(chunks, notes), summary)
     }
 
@@ -452,7 +490,7 @@ class Engine {
         _ui.update { it.copy(problem = message) }
     }
 
-    private fun log(line: String) {
+    fun log(line: String) {
         runCatching {
             val f = AppFiles.logFile
             if (f.length() > 2_000_000) f.delete()
@@ -474,6 +512,9 @@ class Engine {
             val offeredBackup = jobs.filter { it.backupPath != null }.map { it.key }.toSet()
             return map.filter { (k, fromBackup) -> fromBackup || k !in offeredBackup }.keys
         }
+
+        @Synchronized
+        fun has(key: String): Boolean = key in map
 
         @Synchronized
         fun add(key: String, fromBackup: Boolean) {

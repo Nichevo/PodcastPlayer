@@ -20,7 +20,13 @@ is off or paused, the phone transcribes by itself as before.
    `ollama pull qwen3:14b`). The helper then has the model read each transcript: it checks for ads,
    names chapters and writes a short summary. The helper picks the best installed model by itself,
    or choose one under "Ads, chapters and summaries". Without Ollama, transcripts still go to the
-   phone, which finds ads with its own rules.
+   phone, which finds ads with its own rules. The model is unloaded as soon as an episode has been
+   read, so it doesn't hold graphics memory in between.
+
+The helper avoids running the models twice for the same episode: a saved video reuses the
+transcript of its podcast audio (and the other way round) when both are the same length, and an
+episode the PC already did for itself is sent to the phone as it is. When an episode is done again
+(for example once the phone's own copy arrives, so ad times match), the log says why.
 
 Closing the window keeps the helper working in the system tray. Use the tray icon to open it again,
 pause it or quit.

@@ -142,9 +142,14 @@ fun main() = application {
             val audio = library.data.value.queue().take(Offline.KEEP).mapNotNull { e ->
                 val f = Offline.file(e.key) ?: return@mapNotNull null
                 val out = File(AppFiles.results, "${e.key}.json")
-                if (out.exists()) null else Engine.OwnJob(job(e), f, out)
+                // Already transcribed from its saved video, at the same length: use that.
+                if (TranscriptReuse.tryReuse(videos.transcriptFile(e.key), f, out, engine::log)) null
+                else Engine.OwnJob(job(e), f, out)
             }
-            audio + videos.transcribeJobs().map { (e, f, out) -> Engine.OwnJob(job(e), f, out) }
+            audio + videos.transcribeJobs()
+                // Already transcribed from its podcast audio, at the same length: use that.
+                .filterNot { (e, f, out) -> TranscriptReuse.tryReuse(File(AppFiles.results, "${e.key}.json"), f, out, engine::log) }
+                .map { (e, f, out) -> Engine.OwnJob(job(e), f, out) }
         }
         Offline.start(library, scope) { player.now.value.episode?.key }
     }
