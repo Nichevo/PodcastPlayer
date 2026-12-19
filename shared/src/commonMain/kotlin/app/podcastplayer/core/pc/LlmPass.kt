@@ -251,24 +251,37 @@ object LlmPass {
 
     // ---------- Picking a model ----------
 
-    /** Good instruction-following models for this, best first, matched by name prefix. */
+    /** Good general chat models for this, best first, matched by name prefix. */
     private val preferred = listOf(
-        "qwen3:14b", "qwen3:30b", "gpt-oss:20b", "qwen3:32b", "gemma3:12b", "gemma3:27b", "mistral-small",
-        "qwen2.5:14b", "phi4", "qwen3", "gemma3", "llama3.1", "llama3.2", "qwen2.5", "mistral",
+        "qwen3.8", "qwen3.6", "gemma4", "qwen3:14b", "qwen3:30b", "gpt-oss:20b", "qwen3:32b", "gemma3:12b", "gemma3:27b",
+        "mistral-small", "qwen2.5:14b", "phi4", "qwen3", "gemma3", "llama3.1", "llama3.2", "qwen2.5", "mistral",
     )
 
-    /** Ollama models that only make embeddings or read images can't do this. */
+    /** Models that only make embeddings or read images can't do this at all. */
     fun usable(name: String): Boolean {
         val n = name.lowercase()
         return listOf("embed", "bge-", "minilm", "rerank", "llava", "moondream", "whisper").none { it in n }
     }
 
-    /** The configured model when it's installed, else the best installed one, else null. */
-    fun pickModel(installed: List<String>, configured: String?): String? {
+    /** Coding and long-reasoning models work but are slow or off-topic here: only used when chosen by hand. */
+    private fun goodDefault(name: String): Boolean {
+        val n = name.lowercase()
+        return listOf("coder", "devstral", "deepseek-r1", "codellama", "starcoder").none { it in n }
+    }
+
+    /** Larger models don't fit on a 32 GB card next to Whisper and would crawl from system memory. */
+    const val MAX_AUTO_BYTES = 24_000_000_000L
+
+    /**
+     * The configured model when it's installed, else the best installed one that suits the job
+     * and fits ([sizes] in bytes, when known), else any usable one, else null.
+     */
+    fun pickModel(installed: List<String>, configured: String?, sizes: Map<String, Long> = emptyMap()): String? {
         val ok = installed.filter(::usable)
         if (configured != null && configured in ok) return configured
-        for (p in preferred) ok.firstOrNull { it.lowercase().startsWith(p) }?.let { return it }
-        return ok.firstOrNull()
+        val good = ok.filter { goodDefault(it) && (sizes[it] ?: 0L) <= MAX_AUTO_BYTES }
+        for (p in preferred) good.firstOrNull { it.lowercase().startsWith(p) }?.let { return it }
+        return good.firstOrNull() ?: ok.firstOrNull()
     }
 
     // ---------- Helpers ----------

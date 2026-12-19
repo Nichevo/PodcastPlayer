@@ -110,6 +110,13 @@ class LlmPassTest {
         assertEquals("qwen3:14b", LlmPass.pickModel(installed, "gone:1b"))
         assertEquals("custom:7b", LlmPass.pickModel(listOf("bge-m3", "custom:7b"), null))
         assertNull(LlmPass.pickModel(listOf("nomic-embed-text"), null))
+        // A typical big collection: skip coders, reasoners and models too big for the card.
+        val many = listOf("bonsai-2:27b", "deepseek-r1:14b", "gemma4:26b", "gpt-oss:20b", "qwen3-coder:30b", "qwen3.8:27b", "qwen4:35b-a3b")
+        val sizes = mapOf("qwen4:35b-a3b" to 37_000_000_000L, "qwen3.8:27b" to 17_700_000_000L)
+        assertEquals("qwen3.8:27b", LlmPass.pickModel(many, null, sizes))
+        assertEquals("gemma4:26b", LlmPass.pickModel(many - "qwen3.8:27b", null, sizes))
+        assertEquals("qwen3-coder:30b", LlmPass.pickModel(many, "qwen3-coder:30b", sizes))
+        assertEquals("deepseek-r1:14b", LlmPass.pickModel(listOf("deepseek-r1:14b"), null))
     }
 
     @Test

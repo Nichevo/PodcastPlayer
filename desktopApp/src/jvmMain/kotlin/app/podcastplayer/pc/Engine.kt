@@ -197,7 +197,7 @@ class Engine {
         lastOllamaCheck = now
         if (!c.ollamaUrl.equals(ollamaUrlInUse, ignoreCase = true)) { ollama = Ollama(c.ollamaUrl); ollamaUrlInUse = c.ollamaUrl }
         val models = ollama.models()
-        _ui.update { it.copy(ollamaModels = models, llmModel = models?.let { m -> LlmPass.pickModel(m, c.llmModel) }) }
+        _ui.update { it.copy(ollamaModels = models?.keys?.toList(), llmModel = models?.let { m -> LlmPass.pickModel(m.keys.toList(), c.llmModel, m) }) }
     }
     private var ollamaUrlInUse = config.ollamaUrl
 

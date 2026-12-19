@@ -7,6 +7,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -37,12 +38,16 @@ class Ollama(private val baseUrl: String) {
 
     private fun uri(path: String) = URI(baseUrl.trimEnd('/') + path)
 
-    /** Installed model names, or null when Ollama isn't running. */
-    fun models(): List<String>? = runCatching {
+    /** Installed models and their sizes in bytes, sorted by name, or null when Ollama isn't running. */
+    fun models(): Map<String, Long>? = runCatching {
         val r = http.send(HttpRequest.newBuilder(uri("/api/tags")).timeout(Duration.ofSeconds(5)).GET().build(), HttpResponse.BodyHandlers.ofString())
         if (r.statusCode() !in 200..299) return null
-        val arr = AppJson.parseToJsonElement(r.body()).jsonObject["models"] as? JsonArray ?: return emptyList()
-        arr.mapNotNull { (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull }.sorted()
+        val arr = AppJson.parseToJsonElement(r.body()).jsonObject["models"] as? JsonArray ?: return emptyMap()
+        arr.mapNotNull { e ->
+            val o = e as? JsonObject ?: return@mapNotNull null
+            val name = o["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            name to (o["size"]?.jsonPrimitive?.longOrNull ?: 0L)
+        }.sortedBy { it.first }.toMap()
     }.getOrNull()
 
     /** Sends one request and returns the model's answer text. Throws [LlmStopped] if [cancel] cut it off. */
