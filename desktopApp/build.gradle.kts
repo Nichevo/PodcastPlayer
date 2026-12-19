@@ -37,7 +37,8 @@ compose.desktop {
             packageVersion = appVersion
             description = "PodcastPlayer PC helper"
             // java.net.http for Dropbox and the Whisper server; java.desktop for the window.
-            modules("java.net.http", "jdk.crypto.ec")
+            // jdk.httpserver serves saved videos to the video window on this PC only (127.0.0.1).
+            modules("java.net.http", "jdk.crypto.ec", "jdk.httpserver")
             windows {
                 menu = true
                 shortcut = true

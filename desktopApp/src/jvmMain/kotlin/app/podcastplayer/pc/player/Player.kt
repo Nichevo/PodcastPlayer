@@ -104,6 +104,44 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
         publish(e)
     }
 
+    /** Pauses the audio if it's playing (a video started). */
+    fun pauseAudio() { if (audio.state.value.playing) toggle() }
+
+    private var videoPlaying = HashMap<String, Boolean>()
+    private var videoSaved = HashMap<String, Long>()
+
+    /**
+     * What the video window reports every couple of seconds: keeps the episode's place (the
+     * video and the audio share one timeline), logs play and pause for the stats, and marks it
+     * played at the end.
+     */
+    @Synchronized
+    fun videoState(e: SyncEpisode, positionMs: Long, playing: Boolean, ended: Boolean, rate: Float) {
+        lib.remember(e)
+        if (playing) pauseAudio()
+        val was = videoPlaying[e.key] ?: false
+        val now = System.currentTimeMillis()
+        if (ended) {
+            if (was || lib.episode(e.key)?.played == false) {
+                lib.log(e.key, "COMPLETED", positionMs, speed = rate)
+                lib.markPlayed(e.key, true)
+                onPause()
+            }
+            videoPlaying[e.key] = false
+            return
+        }
+        if (playing && !was) lib.log(e.key, "PLAY", positionMs, speed = rate)
+        if (!playing && was) lib.log(e.key, "PAUSE", positionMs, speed = rate)
+        videoPlaying[e.key] = playing
+        if (!playing || now - (videoSaved[e.key] ?: 0) > 10_000) {
+            videoSaved[e.key] = now
+            lib.savePosition(e.key, positionMs)
+            if (!playing && was) onPause()
+        }
+        // Keep the audio's place in step, so switching back carries on from here.
+        if (_now.value.episode?.key == e.key && !audio.state.value.playing) audio.load(Offline.source(e.key, e.audioUrl), positionMs, audio.state.value.speed, play = false)
+    }
+
     fun markPlayedAndNext() {
         val e = _now.value.episode ?: return
         finish(e, completed = false)

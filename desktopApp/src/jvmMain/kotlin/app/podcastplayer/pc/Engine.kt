@@ -80,7 +80,10 @@ class Engine {
      * have an offline copy but no transcript. Done from that copy (so ad times fit what the PC
      * plays) and kept on the PC only.
      */
-    @Volatile var ownJobs: () -> List<PcJob> = { emptyList() }
+    @Volatile var ownJobs: () -> List<OwnJob> = { emptyList() }
+
+    /** Work the PC does for itself: transcribe [audio] (an offline copy or a saved video) into [resultFile]. */
+    class OwnJob(val job: PcJob, val audio: File, val resultFile: File)
     val forge = ForgeGate()
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
@@ -189,9 +192,9 @@ class Engine {
         val pending = PcQueue.pending(wanted, done, failedAt, now)
         _ui.update { it.copy(queue = pending) }
         val own = if (pending.isEmpty()) runCatching { ownJobs() }.getOrDefault(emptyList())
-            .firstOrNull { j -> failedAt[j.key]?.let { now - it >= PcQueue.RETRY_MS } ?: true } else null
+            .firstOrNull { j -> failedAt[j.resultFile.path]?.let { now - it >= PcQueue.RETRY_MS } ?: true } else null
         if (own != null) {
-            process(dropbox, own, own = true)
+            process(dropbox, own.job, own = own)
             serverIdleSince = System.currentTimeMillis()
             return 0
         }
@@ -231,16 +234,16 @@ class Engine {
     @Serializable
     private data class Partial(val model: String, val audioBytes: Long, val doneMs: Long, val computeMs: Long, val segments: List<PcSegment>)
 
-    private suspend fun process(dropbox: Dropbox, job: PcJob, own: Boolean = false) {
+    private suspend fun process(dropbox: Dropbox, job: PcJob, own: OwnJob? = null) {
         val m = model()
         val title = job.title.ifBlank { "Untitled episode" }
         _ui.update { it.copy(workingTitle = title, workingProgress = 0f, workingStep = "Getting the audio") }
         publishStatus(dropbox, working = job, force = true)
         try {
-            val audio = if (own) Offline.file(job.key) ?: throw IOException("The offline copy is gone") else audioFor(dropbox, job)
+            val audio = if (own != null) own.audio.takeIf { it.exists() } ?: throw IOException("The file is gone") else audioFor(dropbox, job)
             val bytes = audio.length()
             val durationMs = Ffmpeg.durationMs(audio) ?: job.durationMs ?: throw IOException("Couldn't tell how long the episode is")
-            val partialFile = File(AppFiles.partial, "${job.key}.json")
+            val partialFile = File(AppFiles.partial, if (own != null) "${own.resultFile.parentFile.name}-${job.key}.json" else "${job.key}.json")
             val partial = runCatching { PcFiles.json.decodeFromString(Partial.serializer(), partialFile.readText()) }.getOrNull()
                 ?.takeIf { it.model == m.id && it.audioBytes == bytes }
             val segments = ArrayList(partial?.segments.orEmpty())
@@ -286,10 +289,10 @@ class Engine {
                 segments = merged.map { PcSegment(it.startMs, it.endMs, it.text) },
                 llmModel = insights?.model, ads = insights?.ads, chapters = insights?.chapters, summary = insights?.summary,
             )
-            runCatching { AppFiles.writeAtomic(File(AppFiles.results, "${job.key}.json"), out.toJson()) }
+            runCatching { AppFiles.writeAtomic(own?.resultFile ?: File(AppFiles.results, "${job.key}.json"), out.toJson()) }
             Net.resultArrived()
             partialFile.delete()
-            if (!own) {
+            if (own == null) {
                 _ui.update { it.copy(workingStep = "Sending to the phone") }
                 dropbox.write(PcFiles.result(job.key), out.toJson())
                 Done.add(job.key, out.fromBackup)
@@ -301,7 +304,7 @@ class Engine {
             log("Done: $title (${durationMs / 60_000} min in ${computeMs / 1000} s)")
             _ui.update { it.copy(recent = (listOf(title) + it.recent).take(20)) }
         } catch (e: Exception) {
-            failedAt[job.key] = System.currentTimeMillis()
+            failedAt[own?.resultFile?.path ?: job.key] = System.currentTimeMillis()
             problem("$title: ${e.message ?: e.javaClass.simpleName}")
         } finally {
             _ui.update { it.copy(workingTitle = null, workingStep = null, workingProgress = 0f) }

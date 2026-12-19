@@ -151,6 +151,15 @@ one. Audio plays through the bundled ffmpeg, which keeps voices natural at any s
   worked out on the PC from the phone's listening history. With sync on, the phone uploads
   `sync/listening-log.json.gz` (every event plus the episodes they belong to) when it changed, at
   most every 20 minutes; the PC fetches it every half hour or on *Refresh*.
+- **Videos** (PC only): many shows also publish video. The PC looks for an episode's video in the
+  feed (a video file), in its show notes (a single YouTube link), or on the show's YouTube channel
+  (its public uploads feed, matched by title and date). The top three of Up Next and anything added
+  to the Videos page are saved ahead into `video\` (YouTube through yt-dlp and Deno, fetched into
+  `video-tools\` on first use and updated weekly; H.264 up to 1080p), then transcribed like audio
+  into `video-results\`. *Watch* opens the video in its own window (Edge's app mode, served from
+  127.0.0.1 with a random token) with a read-along transcript; it plays from the saved file, or
+  streams from YouTube when not saved yet. Where you are, play/pause and the end are logged, so the
+  phone and the stats keep up. Saved videos are deleted two days after they're no longer wanted.
 - **Keys**: Space plays and pauses, ← / → go back 15 s / on 30 s, Shift+← / Shift+→ change speed.
 - Closing the window minimises it (or hides it to the tray, if chosen on the Processing page);
   *Quit* in the tray menu ends the app.
