@@ -317,6 +317,10 @@ class PlaybackService : MediaLibraryService() {
         outroSec = podcast?.trimOutroSec
         autoSkipAds = podcast?.autoSkipAds == true || settings.skipAdsEverywhere
         playingLocalFile = ep.downloadState == DownloadState.DONE && ep.downloadPath?.let { File(it).exists() } == true
+        // Measure the episode's sound (loudness, tone, voices) for the player's graph, once per download.
+        if (playingLocalFile && !repo.sound.has(episodeId)) {
+            scope.launch { runCatching { repo.sound.measure(episodeId) } }
+        }
         if (settings.detectAds && repo.db.ads().forEpisode(episodeId).isEmpty()) {
             scope.launch(Dispatchers.IO) { runCatching { repo.transcripts.detectAds(episodeId) } }
         }

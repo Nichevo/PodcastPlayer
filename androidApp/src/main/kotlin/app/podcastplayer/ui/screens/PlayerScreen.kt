@@ -118,6 +118,9 @@ fun PlayerScreen(
     /** Found ads are skipped without a tap (every podcast, or this one). */
     autoSkipAds: Boolean = false,
     onAutoSkipAds: (Boolean) -> Unit = {},
+    /** The episode's measured sound and voices, drawn above the seek bar once known. */
+    sound: app.podcastplayer.core.audio.SoundProfile? = null,
+    voices: app.podcastplayer.core.audio.VoiceSummary? = null,
 ) {
     if (state.episodeId == null) {
         EmptyState("Nothing playing", "Pick an episode from Up Next or a podcast page.")
@@ -167,8 +170,11 @@ fun PlayerScreen(
         Spacer(Modifier.height(12.dp))
 
         val dur = state.durationMs.coerceAtLeast(1)
-        // Ad breaks, marked above the progress bar.
-        if (ads.isNotEmpty()) {
+        // The episode's sound (loudness, voices, ads) above the progress bar, or just the ad breaks.
+        if (sound != null) {
+            val adModels = remember(ads) { ads.map { app.podcastplayer.core.ads.AdSegment(it.startMs, it.endMs, it.source, it.confidence) } }
+            app.podcastplayer.ui.components.SoundStrip(sound, voices, adModels, dur)
+        } else if (ads.isNotEmpty()) {
             val adColor = MaterialTheme.colorScheme.tertiary
             Canvas(Modifier.fillMaxWidth().height(4.dp).padding(horizontal = 10.dp)) {
                 ads.forEach { a ->

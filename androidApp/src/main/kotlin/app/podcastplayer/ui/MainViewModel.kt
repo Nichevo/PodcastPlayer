@@ -345,6 +345,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun transcript(episodeId: Long) = repo.db.transcripts().observe(episodeId)
     fun transcriptLines(episodeId: Long) = repo.db.transcripts().observeSegments(episodeId)
     fun ads(episodeId: Long) = repo.db.ads().observe(episodeId)
+
+    /** The episode's measured sound, loading a saved one first; null until measured. */
+    fun sound(episodeId: Long): kotlinx.coroutines.flow.Flow<app.podcastplayer.core.audio.SoundProfile?> {
+        scope.launch { repo.sound.load(episodeId) }
+        return repo.sound.observe(episodeId)
+    }
+
+    val soundWork = repo.sound.work
+
+    /** Measures a downloaded episode's sound now (the player also does this when it starts playing). */
+    fun measureSound(episodeId: Long) {
+        scope.launch { runCatching { repo.sound.measure(episodeId) } }
+    }
     val transcribedCount = repo.db.transcripts().observeDoneCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
     /** Transcript state (TranscriptStatus) by episode id, for list badges and the "Has transcript" filter. */
     val transcriptStatus = repo.db.transcripts().observeStatuses().map { rows -> rows.associate { it.episodeId to it.status } }

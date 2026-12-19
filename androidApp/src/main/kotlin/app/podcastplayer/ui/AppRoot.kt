@@ -763,6 +763,17 @@ private fun Player(
     LaunchedEffect(episode?.id) { feedChapters = episode?.let { vm.chapters(it) } ?: emptyList() }
     LaunchedEffect(Unit) { vm.checkAi() }
     val podcastOfEpisode by remember(episode?.podcastId) { vm.podcast(episode?.podcastId ?: 0) }.collectAsStateWithLifecycle(null)
+    val sound by remember(id) { vm.sound(id) }.collectAsStateWithLifecycle(null)
+    val soundWork by vm.soundWork.collectAsStateWithLifecycle()
+    val adModels = remember(ads) { ads.map { app.podcastplayer.core.ads.AdSegment(it.startMs, it.endMs, it.source, it.confidence) } }
+    // Grouping voices takes a moment on a long episode: do it off the main thread.
+    val voices by androidx.compose.runtime.produceState<app.podcastplayer.core.audio.VoiceSummary?>(null, sound, adModels, lines) {
+        val p = sound
+        value = if (p == null) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            app.podcastplayer.core.audio.Voices.summarise(p, adModels, lines.filter { it.startMs >= 0 }.map { it.startMs to it.endMs })
+        }
+    }
+    val adReasons = remember(sound, adModels, voices) { app.podcastplayer.core.audio.Voices.adReasons(sound, adModels, voices) }
     val pager = rememberPagerState { PLAYER_PAGES.size }
     val scope = rememberCoroutineScope()
     val toPage: (Int) -> Unit = { p -> scope.launch { pager.animateScrollToPage(p) } }
@@ -812,6 +823,8 @@ private fun Player(
                 onShare = { vm.shareEpisode(id) },
                 autoSkipAds = settings.skipAdsEverywhere || podcastOfEpisode?.autoSkipAds == true,
                 onAutoSkipAds = { on -> vm.setAutoSkipAds(on, episode?.podcastId) },
+                sound = sound,
+                voices = voices,
             )
             1 -> TranscriptScreen(
                 item = item,
@@ -840,6 +853,18 @@ private fun Player(
                 onMake = { vm.makeInsights(id) },
                 onDelete = { vm.deleteInsights(id) },
                 onOpenTranscript = { toPage(1) },
+            )
+            3 -> app.podcastplayer.ui.components.SoundPage(
+                profile = sound,
+                voices = voices,
+                reasons = adReasons,
+                ads = adModels,
+                positionMs = player.positionMs,
+                durationMs = player.durationMs,
+                downloaded = episode?.downloadState == app.podcastplayer.data.DownloadState.DONE,
+                measuring = soundWork?.takeIf { it.episodeId == id }?.fraction,
+                onSeek = vm.player::seekTo,
+                onMeasure = { vm.measureSound(id) },
             )
             else -> NotesPage(episode, podcastOfEpisode?.link) { vm.playFrom(id, it, PlaybackEventType.SEEK) }
         }
