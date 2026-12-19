@@ -40,7 +40,7 @@ class VideoServer(
         val url = "http://127.0.0.1:$port/watch/${e.key}?k=$token&t=${startMs / 1000}&rate=$speed"
         val edge = YouTube.edge()
         // With the YouTube account on, the window uses its own profile (where you signed in), so videos play as you.
-        val profile = if (accountOn()) listOf("--user-data-dir=${youtube.profile.absolutePath}", "--no-first-run") else emptyList()
+        val profile = if (accountOn()) youtube.browserArgs() else emptyList()
         if (edge != null) ProcessBuilder(listOf(edge.absolutePath) + profile + listOf("--app=$url", "--window-size=1280,780")).start()
         else Desktop.getDesktop().browse(URI(url))
     }

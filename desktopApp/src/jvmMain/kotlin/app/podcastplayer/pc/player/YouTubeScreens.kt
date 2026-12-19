@@ -47,19 +47,20 @@ fun YouTubeAccount(youtube: YouTube, prefs: PlayerPrefs) {
             busy -> "Reading your lists…"
             lists.signedIn -> "Signed in. ${lists.watchLater.size} in Watch Later, ${lists.channels.size} subscribed channels seen" +
                 (if (lists.checkedAt > 0) " · checked ${ago(lists.checkedAt)}" else "")
-            else -> "1. Sign in (a browser window opens; it's the video window's own profile, separate from your usual browser). " +
-                "2. Close that window. 3. Press Read my lists."
+            else -> "Press Sign in: a browser window opens (the video window's own profile, separate from your usual browser). " +
+                "Once you've signed in there, your lists are read by themselves within a few seconds."
         },
         color = Quiet, fontSize = 13.sp,
     )
     lists.error?.let { Text(it, color = Color(0xFFB3261E), fontSize = 12.sp) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!lists.signedIn) Button(onClick = { youtube.signIn() }) { Text("Sign in to YouTube") }
+        else OutlinedButton(onClick = { youtube.signIn() }) { Text("Open YouTube window") }
         OutlinedButton(enabled = !busy, onClick = { youtube.refresh() }) { Text("Read my lists") }
         if (lists.signedIn) TextButton(onClick = { youtube.signOut() }) { Text("Sign out", color = Quiet) }
     }
     Text(
-        "Your lists are read every six hours, while the video window is closed. Subscribed channels also help match shows to their YouTube videos. Saving videos never uses your account.",
+        "Your lists are read every six hours. Subscribed channels also help match shows to their YouTube videos. Saving videos never uses your account.",
         color = Quiet, fontSize = 12.sp,
     )
 }

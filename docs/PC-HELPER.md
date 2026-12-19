@@ -173,9 +173,10 @@ one. Audio plays through the bundled ffmpeg, which keeps voices natural at any s
   phone and the stats keep up. Saved videos are deleted two days after they're no longer wanted.
 - **YouTube account** (optional): sign in once in the video window's own Edge profile (kept in
   `video-browser\`, separate from the everyday browser). Videos then play as that account, and every
-  six hours, while the video window is closed, the PC reads Watch Later and recent uploads from
-  subscriptions with yt-dlp, using that profile's cookies (read over the browser's local debugging
-  port into `youtube-cookies.txt`). Subscribed channels are also matched to shows by name to find
+  six hours (and a few seconds after signing in) the PC reads Watch Later and recent uploads from
+  subscriptions with yt-dlp, using that profile's cookies. They're read over the browser's local
+  debugging port (127.0.0.1) into `youtube-cookies.txt`: from the open window if there is one,
+  otherwise from a hidden instance started for a moment. Subscribed channels are also matched to shows by name to find
   their videos. Saving videos never uses the account. *Sign out* deletes the profile.
 - **Keys**: Space plays and pauses, ← / → skip back / forward (15 s / 30 s unless changed in
   Settings), Shift+← / Shift+→ change speed.
