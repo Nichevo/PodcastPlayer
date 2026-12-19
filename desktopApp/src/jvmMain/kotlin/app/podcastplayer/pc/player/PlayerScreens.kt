@@ -1,5 +1,7 @@
 package app.podcastplayer.pc.player
 
+import androidx.compose.foundation.ContextMenuArea
+import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +34,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -59,6 +63,8 @@ import app.podcastplayer.core.sync.SyncEpisode
 import app.podcastplayer.core.sync.SyncPodcast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
 import java.text.SimpleDateFormat
 import java.util.Date
 
@@ -74,6 +80,60 @@ private val Good = Color(0xFF1E7A4F)
 private val Tiles = listOf(Color(0xFF7A6FF0), Color(0xFFE98E5B), Color(0xFF4FAE8C), Color(0xFF5B8DEF), Color(0xFFB57AE0), Color(0xFFE06A7E))
 
 private fun tile(key: String) = Tiles[(key.hashCode() and 0x7fffffff) % Tiles.size]
+
+/** What a right-click on an episode can do; provided once by [PlayerApp] to every row. */
+class EpisodeActions(
+    val lib: Library,
+    val player: Player,
+    val videos: Videos,
+    val videoServer: VideoServer,
+    val sync: SyncLoop,
+    val select: (SyncEpisode) -> Unit,
+    val openShow: (String) -> Unit,
+) {
+    fun menu(e0: SyncEpisode): List<ContextMenuItem> {
+        val e = lib.episode(e0.key) ?: e0
+        val d = lib.data.value
+        val queued = e.key in d.upNext
+        val nowKey = player.now.value.episode?.key
+        val isPlaying = nowKey == e.key && player.now.value.playing
+        val video = videos.entry(e.key)?.source
+        fun done() = sync.soon()
+        return buildList {
+            add(ContextMenuItem(if (isPlaying) "Pause" else "Play") { if (!queued) lib.addToUpNext(e, next = true); player.play(e); done() })
+            add(ContextMenuItem("Show details") { select(e) })
+            if (!queued) {
+                add(ContextMenuItem("Play next") { lib.addToUpNext(e, next = true); done() })
+                add(ContextMenuItem("Add to end of Up Next") { lib.addToUpNext(e, next = false); done() })
+            } else {
+                if (d.upNext.firstOrNull() != e.key) add(ContextMenuItem("Move to top of Up Next") { lib.moveInUpNext(e.key, -d.upNext.size); done() })
+                if (d.upNext.lastOrNull() != e.key) add(ContextMenuItem("Move to bottom of Up Next") { lib.moveInUpNext(e.key, d.upNext.size); done() })
+                add(ContextMenuItem("Remove from Up Next") { lib.removeFromUpNext(e.key); done() })
+            }
+            if (e.played) add(ContextMenuItem("Mark unplayed") { lib.remember(e); lib.markPlayed(e.key, false); lib.log(e.key, "MARKED_UNPLAYED", 0); done() })
+            else add(ContextMenuItem("Mark played") {
+                if (nowKey == e.key) player.markPlayedAndNext()
+                else { lib.remember(e); lib.log(e.key, "MARKED_PLAYED", e.positionMs); lib.markPlayed(e.key, true); done() }
+            })
+            if (video != null) add(ContextMenuItem("Watch video") { videoServer.open(e, if (e.played) 0 else e.positionMs) })
+            if (videos.isListed(e.key)) add(ContextMenuItem("Remove from Videos") { videos.remove(e.key) })
+            else add(ContextMenuItem(if (video != null) "Add to Videos (save it)" else "Find the video") { videos.add(e) })
+            add(ContextMenuItem("Go to ${e.podcastTitle.ifBlank { "the show" }}") { openShow(e.feedUrl) })
+            if (e.audioUrl.isNotBlank()) add(ContextMenuItem("Copy audio link") {
+                Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(e.audioUrl), null)
+            })
+        }
+    }
+}
+
+val LocalEpisodeActions = staticCompositionLocalOf<EpisodeActions?> { null }
+
+/** Gives [content] the episode right-click menu. */
+@Composable
+fun EpisodeMenu(e: SyncEpisode, content: @Composable () -> Unit) {
+    val actions = LocalEpisodeActions.current
+    if (actions == null) content() else ContextMenuArea(items = { actions.menu(e) }, content = content)
+}
 
 enum class Tab(val label: String) { UP_NEXT("Up Next"), NEW("New"), VIDEOS("Videos"), PODCASTS("Podcasts"), STATS("Stats"), PROCESSING("Processing") }
 
@@ -121,6 +181,11 @@ fun PlayerApp(
         if (opened?.key == o.key) opened = o.copy(audioUrl = fe.audioUrl, artworkUrl = o.artworkUrl ?: fe.imageUrl)
     }
 
+    val actions = remember(lib, player, videos, videoServer, sync) {
+        EpisodeActions(lib, player, videos, videoServer, sync, select = { selected = it.key },
+            openShow = { feed -> lib.data.value.podcasts.firstOrNull { it.feedUrl == feed }?.let { podcast = it; tab = Tab.PODCASTS } })
+    }
+    CompositionLocalProvider(LocalEpisodeActions provides actions) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(Modifier.weight(1f).fillMaxWidth()) {
             Nav(tab, data, newState, processingLabel, syncStatus) {
@@ -159,6 +224,7 @@ fun PlayerApp(
             }
         }
         PlayerBar(now, player)
+    }
     }
 }
 
@@ -244,6 +310,7 @@ private fun EpisodeRow(e: SyncEpisode, now: NowPlaying, onClick: () -> Unit, onP
     val result by produceState<PcResult?>(null, e.key, changed) { value = withContext(Dispatchers.IO) { Net.result(e.key) } }
     val offline by Offline.have.collectAsState()
     val downloading by Offline.downloading.collectAsState()
+    EpisodeMenu(e) {
     Row(
         Modifier.fillMaxWidth().background(if (playing) Soft else Color.Transparent, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick).padding(10.dp),
@@ -282,6 +349,7 @@ private fun EpisodeRow(e: SyncEpisode, now: NowPlaying, onClick: () -> Unit, onP
                 actions.forEach { (label, act) -> TextButton(onClick = act) { Text(label, color = Quiet) } }
             }
         }
+    }
     }
 }
 
@@ -382,6 +450,7 @@ private fun VideosPage(videos: Videos, now: NowPlaying, onSelect: (SyncEpisode) 
             items(list, key = { it.key }) { e ->
                 val en = data.entries[e.key]
                 val listed = e.key in data.list
+                EpisodeMenu(e) {
                 Row(
                     Modifier.fillMaxWidth().background(if (now.episode?.key == e.key) Soft else Color.Transparent, RoundedCornerShape(10.dp))
                         .clickable { onSelect(e) }.padding(10.dp),
@@ -397,6 +466,7 @@ private fun VideosPage(videos: Videos, now: NowPlaying, onSelect: (SyncEpisode) 
                     if (en?.source != null) TextButton(onClick = { onWatch(e) }) { Text("▶ Watch") }
                     if (en?.error != null || (en != null && en.source == null)) TextButton(onClick = { videos.retry(e.key) }) { Text("Try again") }
                     if (listed) TextButton(onClick = { videos.remove(e.key) }) { Text("✕", color = Quiet) }
+                }
                 }
             }
         }
