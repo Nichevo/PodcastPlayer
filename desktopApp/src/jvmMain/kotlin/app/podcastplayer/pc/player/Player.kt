@@ -23,6 +23,8 @@ data class NowPlaying(
  * (every 10 seconds and on pause), logs listening for the phone's stats, and moves on through
  * Up Next when an episode ends. [onPause] is asked to sync, so the phone hears soon.
  */
+val SPEEDS = listOf(0.8f, 1f, 1.2f, 1.5f, 1.7f, 1.8f, 1.9f, 2f, 2.1f, 2.2f, 2.3f, 2.5f, 2.75f, 3f)
+
 class Player(private val lib: Library, private val scope: CoroutineScope, private val onPause: () -> Unit) {
     private val audio = AudioEngine()
     private val _now = MutableStateFlow(NowPlaying())
@@ -33,7 +35,7 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
     init {
         // Load (paused) what was playing last time.
         lib.data.value.nowPlaying?.let { lib.episode(it) }?.let { e ->
-            audio.load(e.audioUrl, e.positionMs, lib.speedFor(e), play = false)
+            audio.load(Offline.source(e.key, e.audioUrl), e.positionMs, lib.speedFor(e), play = false)
             publish(e)
         }
         scope.launch { tick() }
@@ -44,12 +46,14 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
     fun play(e: SyncEpisode) {
         val cur = _now.value.episode
         if (cur?.key == e.key) { toggle(); return }
+        if (e.audioUrl.isBlank() && lib.episode(e.key)?.audioUrl.isNullOrBlank()) return
         if (cur != null) stopCurrent()
+        lib.remember(e)
         val fresh = lib.episode(e.key) ?: e
         val start = if (fresh.played) 0 else fresh.positionMs
         val speed = lib.speedFor(fresh)
         handledEnd = false
-        audio.load(fresh.audioUrl, start, speed, play = true)
+        audio.load(Offline.source(fresh.key, fresh.audioUrl), start, speed, play = true)
         lib.setNowPlaying(fresh.key)
         lib.pinToTop(fresh.key)
         lib.log(fresh.key, "PLAY", start, speed = speed)
@@ -84,6 +88,13 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
     }
 
     fun skip(deltaMs: Long) = seekTo(audio.position() + deltaMs)
+
+    /** Speed one step up or down the speed list (keyboard shortcuts). */
+    fun nudgeSpeed(up: Boolean) {
+        val cur = audio.state.value.speed
+        val next = if (up) SPEEDS.firstOrNull { it > cur + 0.01f } else SPEEDS.lastOrNull { it < cur - 0.01f }
+        next?.let { setSpeed(it) }
+    }
 
     fun setSpeed(speed: Float) {
         val e = _now.value.episode ?: return

@@ -275,7 +275,10 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         ticker.cancel()
         when {
             aborted || isStopped || preempted -> {
-                if (!upgrade) db.transcripts().upsert(TranscriptEntity(id, TranscriptStatus.QUEUED, TranscriptSource.ON_DEVICE, model.id, progress = progress))
+                // A transcript that arrived meanwhile (from the PC, say) is kept; this run resumes later if still needed.
+                if (!upgrade && db.transcripts().get(id)?.status != TranscriptStatus.DONE) {
+                    db.transcripts().upsert(TranscriptEntity(id, TranscriptStatus.QUEUED, TranscriptSource.ON_DEVICE, model.id, progress = progress))
+                }
                 if (preempted) Outcome.PREEMPTED else Outcome.STOPPED
             }
             segments.isEmpty() -> {

@@ -75,6 +75,9 @@ class Library(private val file: File = File(AppFiles.dir, "library.json")) {
         else d.copy(episodes = eps)
     }
 
+    /** Adds an episode the library doesn't know yet (played from New, a show page or the stats). */
+    fun remember(e: SyncEpisode) = change { d -> if (d.episodes.containsKey(e.key)) d else d.copy(episodes = d.episodes + (e.key to e)) }
+
     fun setNowPlaying(key: String?) = change { it.copy(nowPlaying = key) }
 
     /** Adds to Up Next: at the top (after the playing one) or the end. */

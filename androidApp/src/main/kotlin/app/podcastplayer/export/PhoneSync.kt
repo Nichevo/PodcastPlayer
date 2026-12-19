@@ -3,23 +3,29 @@ package app.podcastplayer.export
 import android.content.Context
 import app.podcastplayer.PodcastApp
 import app.podcastplayer.core.playback.AudioOutput
+import app.podcastplayer.core.sync.ListeningLog
+import app.podcastplayer.core.sync.LogEpisode
 import app.podcastplayer.core.sync.PlayerSync
 import app.podcastplayer.core.sync.SyncEpisode
 import app.podcastplayer.core.sync.SyncFiles
 import app.podcastplayer.core.sync.SyncPodcast
 import app.podcastplayer.core.sync.SyncSnapshot
+import app.podcastplayer.data.AppDatabase
 import app.podcastplayer.data.EpisodeEntity
 import app.podcastplayer.data.ExportSettings
 import app.podcastplayer.data.ExportTargetKind
 import app.podcastplayer.data.PlaybackEventEntity
 import app.podcastplayer.data.PodcastEntity
 import app.podcastplayer.data.isSubscribed
+import app.podcastplayer.data.toModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.util.zip.GZIPOutputStream
 
 /**
  * The phone's side of sharing one listening life with the PC player (see core/sync/PlayerSync):
@@ -162,8 +168,30 @@ object PhoneSync {
             p.edit().putString("published", snapshot.toJson()).apply()
             lastSync.value = now
             p.edit().putLong("last_sync", now).apply()
+
+            // 5. The whole listening history, so the PC can show the stats pages.
+            runCatching { publishLog(target, db, p, now) }
             Outcome(applied, fresh.size, upNextTaken)
         }
+    }
+
+    /** Uploads sync/listening-log.json.gz when the history changed, at most every 20 minutes. */
+    private suspend fun publishLog(target: DropboxTarget, db: AppDatabase, p: android.content.SharedPreferences, now: Long) {
+        if (now - p.getLong("log_at", 0) < ListeningLog.MIN_INTERVAL_MS) return
+        val events = db.events().all().mapNotNull { it.toModel() }
+        val episodes = db.stats().episodes()
+        val sig = ListeningLog.signature(events, episodes.size)
+        if (sig == p.getString("log_sig", null)) return
+        val log = ListeningLog(
+            writtenAt = now,
+            episodes = episodes.map { r ->
+                LogEpisode(r.id, r.podcastId, r.podcastTitle, r.title, r.durationSec?.let { it * 1000 }, r.publishedAt, r.played, r.favourite, r.guid, r.feedUrl)
+            },
+            events = events,
+        )
+        val zipped = ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(log.toJson().toByteArray()) } }.toByteArray()
+        target.write(ListeningLog.PATH, zipped)
+        p.edit().putLong("log_at", now).putString("log_sig", sig).apply()
     }
 
     fun lastSyncAt(context: Context): Long = lastSync.value.takeIf { it > 0 } ?: prefs(context).getLong("last_sync", 0)

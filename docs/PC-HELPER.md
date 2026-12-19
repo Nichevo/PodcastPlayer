@@ -137,10 +137,23 @@ Remove-Item $pause -ErrorAction SilentlyContinue
 
 ## Listening on the PC
 
-The helper is also a player. Its window has Up Next, Podcasts and Processing pages, a player bar
-and an episode pane with the transcript (follows along, click a line to jump), summary and chapters
-for episodes the PC processed. Audio streams from the publisher through the bundled ffmpeg, which
-keeps voices natural at any speed.
+The helper is also a player. Its window has Up Next, New, Podcasts and Processing pages, a player
+bar and an episode pane with the transcript (follows along, click a line to jump), summary, chapters
+and show notes. Episodes the PC hasn't processed show the publisher's transcript when the feed links
+one. Audio plays through the bundled ffmpeg, which keeps voices natural at any speed.
+
+- **New** lists the last two weeks of episodes from the phone's subscriptions, read from the feeds
+  every three hours (or with *Check now*).
+- **Offline copies**: the top five of Up Next are kept on disk in `offline\` (an episode the helper
+  has just transcribed keeps that very file, so its ad times match). Copies are deleted once an
+  episode drops below eighth place.
+- **Stats**: the phone's stats pages (Overview, Rhythm, Shows, Habits and the yearly recaps),
+  worked out on the PC from the phone's listening history. With sync on, the phone uploads
+  `sync/listening-log.json.gz` (every event plus the episodes they belong to) when it changed, at
+  most every 20 minutes; the PC fetches it every half hour or on *Refresh*.
+- **Keys**: Space plays and pauses, ← / → go back 15 s / on 30 s, Shift+← / Shift+→ change speed.
+- Closing the window minimises it (or hides it to the tray, if chosen on the Processing page);
+  *Quit* in the tray menu ends the app.
 
 To share one listening life with the phone, turn on **Sync with the PC player** on the phone
 (Settings › Export, needs the Dropbox export). Then:
@@ -149,6 +162,7 @@ To share one listening life with the phone, turn on **Sync with the PC player** 
 |---|---|---|
 | `sync/phone.json` | phone | Subscriptions, Up Next, and the state of Up Next and recently played episodes |
 | `sync/pc.json` | PC | The PC's Up Next, episode states, and its listening events |
+| `sync/listening-log.json.gz` | phone | The whole listening history, for the PC's stats pages |
 
 Each episode state and the Up Next list carry the time they last changed on that device; the newer
 one wins. Listening on the PC is copied into the phone's history, so stats include it. The phone
