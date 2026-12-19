@@ -40,6 +40,8 @@ data class PlayerPrefs(
     val videoWindowHeight: Int = 780,
     /** Use the YouTube account signed in to in the video window (Watch Later, subscriptions). */
     val youtubeAccount: Boolean = true,
+    /** Skip ad breaks by themselves (only in offline copies: the ads were found in that very file). */
+    val autoSkipAds: Boolean = true,
 )
 
 object Prefs {

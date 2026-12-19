@@ -735,7 +735,7 @@ private fun PodcastPage(p: SyncPodcast, lib: Library, now: NowPlaying, onBack: (
 
 // ---------- Episode pane ----------
 
-private enum class PaneTab { TRANSCRIPT, SUMMARY, CHAPTERS, NOTES }
+private enum class PaneTab { TRANSCRIPT, SUMMARY, CHAPTERS, SOUND, NOTES }
 
 @Composable
 private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player, videos: Videos, videoServer: VideoServer) {
@@ -816,6 +816,7 @@ private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player, videos:
                 val feedChapters = feedEp?.getOrNull()?.inlineChapters.orEmpty().map { AutoChapter((it.startSeconds * 1000).toLong(), it.title) }
                 Chapters(r?.chapters?.takeIf { it.isNotEmpty() } ?: feedChapters, pos, ::jump)
             }
+            PaneTab.SOUND -> EpisodeSound(e.key, r, pos, (e.durationMs ?: 0), ::jump)
             PaneTab.NOTES -> Notes(feedEp)
         }
     }
@@ -919,6 +920,8 @@ private fun PlayerBar(now: NowPlaying, player: Player) {
                 Text(e.title, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val dur = now.durationMs.coerceAtLeast(1)
                 val pos = dragging?.let { (it * dur).toLong() } ?: now.positionMs
+                val sound = rememberSound(e.key, result)
+                sound.profile?.let { SoundStrip(it, sound.voices, sound.ads, now.durationMs, Modifier.padding(top = 4.dp)) }
                 Slider(
                     value = (pos.toFloat() / dur).coerceIn(0f, 1f),
                     onValueChange = { dragging = it },
@@ -929,10 +932,24 @@ private fun PlayerBar(now: NowPlaying, player: Player) {
                 Row {
                     Text(clock(pos), color = Quiet, fontSize = 12.sp)
                     Spacer(Modifier.weight(1f))
-                    val ad = result?.ads?.firstOrNull { pos >= it.startMs && pos < it.endMs - 2_000 }
-                    if (ad != null) Text(
+                    // The whole break of back-to-back ads, so one click skips them all.
+                    val ad = player.adBreakAt(pos)?.takeIf { pos < it.endMs - 2_000 }
+                        ?: result?.ads?.firstOrNull { pos >= it.startMs && pos < it.endMs - 2_000 }?.let { app.podcastplayer.core.ads.AdSegment(it.startMs, it.endMs, "ai", it.confidence) }
+                    val skipped by player.skipped.collectAsState()
+                    val undoable = skipped?.takeIf { System.currentTimeMillis() - it.second < 15_000 && now.positionMs - it.first.endMs < 20_000 }
+                    if (undoable != null) Text(
+                        "Skipped ${hm(undoable.first.endMs - undoable.first.startMs)} · Undo", color = AdText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.background(AdTint, RoundedCornerShape(6.dp)).clickable { player.undoAdSkip() }.padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) else if (ad != null) Text(
                         "Skip ad (${hm(ad.endMs - pos)})", color = AdText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.background(AdTint, RoundedCornerShape(6.dp)).clickable { player.seekTo(ad.endMs) }.padding(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.background(AdTint, RoundedCornerShape(6.dp)).clickable { if (player.adBreakAt(pos) != null) player.skipAd() else player.seekTo(ad.endMs) }.padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        (if (prefs.autoSkipAds) "✓ " else "") + "Auto-skip ads", fontSize = 12.sp,
+                        color = if (prefs.autoSkipAds) Indigo else Quiet,
+                        modifier = Modifier.background(if (prefs.autoSkipAds) Soft else Color.Transparent, RoundedCornerShape(6.dp))
+                            .clickable { Prefs.change { it.copy(autoSkipAds = !it.autoSkipAds) } }.padding(horizontal = 8.dp, vertical = 2.dp),
                     )
                     now.error?.let { Text(it, color = Color(0xFFB3261E), fontSize = 12.sp) }
                     Spacer(Modifier.weight(1f))

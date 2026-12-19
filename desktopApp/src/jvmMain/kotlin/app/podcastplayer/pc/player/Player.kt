@@ -1,7 +1,11 @@
 package app.podcastplayer.pc.player
 
+import app.podcastplayer.core.ads.AdSegment
+import app.podcastplayer.core.ads.AdSkipState
+import app.podcastplayer.core.pc.LlmPass
 import app.podcastplayer.core.sync.SyncEpisode
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +46,62 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
     }
 
     val playingKey: String? get() = _now.value.episode?.key?.takeIf { _now.value.playing }
+
+    // ---------- Ads ----------
+
+    /** The playing episode's ads, when its offline copy is the file they were found in. */
+    @Volatile private var ads: Pair<String, AdSkipState>? = null
+    @Volatile private var adsVersion = -1
+    private val _skipped = MutableStateFlow<Pair<AdSegment, Long>?>(null)
+    /** The ad break just skipped by itself, and when: the player bar offers Undo for a while. */
+    val skipped: StateFlow<Pair<AdSegment, Long>?> = _skipped
+
+    private fun loadAds(key: String) {
+        val version = Net.resultsChanged.value
+        if (ads?.first == key && adsVersion == version) return
+        adsVersion = version
+        val found = if (Offline.file(key) != null) Net.result(key)?.ads.orEmpty() else emptyList()
+        ads = key to AdSkipState(LlmPass.toAdSegments(found), autoSkip = Prefs.value.autoSkipAds)
+        // Measure the episode's sound for the graph while it plays, once.
+        if (Offline.file(key) != null) scope.launch(Dispatchers.IO) { runCatching { Sound.measure(key) } }
+    }
+
+    /** The ad break playing at [positionMs] (the whole run of back-to-back ads), if any. */
+    fun adBreakAt(positionMs: Long): AdSegment? = ads?.takeIf { it.first == _now.value.episode?.key }?.second?.breakAt(positionMs)
+
+    /** Jumps past the ad break playing now. */
+    fun skipAd() {
+        val e = _now.value.episode ?: return
+        val ad = adBreakAt(audio.position()) ?: return
+        val from = audio.position()
+        audio.seek(ad.endMs)
+        lib.log(e.key, "SKIP_AD", from, ad.endMs, audio.state.value.speed)
+        lib.savePosition(e.key, ad.endMs)
+        publish(e)
+    }
+
+    /** Back to the start of the break that was just skipped by itself; it won't skip again. */
+    fun undoAdSkip() {
+        val e = _now.value.episode ?: return
+        val (ad, _) = _skipped.value ?: return
+        ads?.takeIf { it.first == e.key }?.second?.undo(ad)
+        lib.log(e.key, "AD_SKIP_UNDONE", audio.position(), ad.startMs, audio.state.value.speed)
+        audio.seek(ad.startMs)
+        _skipped.value = null
+        publish(e)
+    }
+
+    private fun checkAds(e: SyncEpisode) {
+        val state = ads?.takeIf { it.first == e.key }?.second ?: return
+        state.autoSkip = Prefs.value.autoSkipAds
+        val action = state.check(audio.position())
+        if (action is AdSkipState.Action.AutoSkip) {
+            val ad = action.segment
+            lib.log(e.key, "AD_AUTO_SKIPPED", audio.position(), ad.endMs, audio.state.value.speed)
+            audio.seek(ad.endMs)
+            _skipped.value = ad to System.currentTimeMillis()
+        }
+    }
 
     fun play(e: SyncEpisode) {
         val cur = _now.value.episode
@@ -191,6 +251,11 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
                 finish(e, completed = true)
                 continue
             }
+            if (ads?.first != e.key || adsVersion != Net.resultsChanged.value) {
+                val key = e.key
+                kotlinx.coroutines.withContext(Dispatchers.IO) { runCatching { loadAds(key) } }
+            }
+            if (s.playing) checkAds(e)
             publish(e)
             val now = System.currentTimeMillis()
             if (s.playing && now - lastSaved > 10_000) {
