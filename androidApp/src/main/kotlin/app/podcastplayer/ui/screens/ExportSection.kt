@@ -121,6 +121,7 @@ fun ExportSection(
         if (s.target == ExportTargetKind.DROPBOX) {
             SwitchRow("Nightly upload on Wi-Fi only", s.wifiOnly) { v -> onChange { it.copy(wifiOnly = v) } }
             if (s.dropboxConnected) PcHelperRow(s, onChange)
+            if (s.dropboxConnected) PcSyncRow(s, onChange)
         }
         if (s.lastExportAt > 0) {
             Text(
@@ -137,6 +138,20 @@ fun ExportSection(
 }
 
 /** The PC helper: transcribes on a computer's graphics card and sends the transcripts back. */
+@Composable
+private fun PcSyncRow(s: ExportSettings, onChange: ((ExportSettings) -> ExportSettings) -> Unit) {
+    val context = LocalContext.current
+    val last by app.podcastplayer.export.PhoneSync.lastSync.collectAsState(app.podcastplayer.export.PhoneSync.lastSyncAt(context))
+    SwitchRow("Sync with the PC player", s.pcSync) { v -> onChange { it.copy(pcSync = v) } }
+    Text(
+        if (!s.pcSync) "Share Up Next, where you're up to and what you've played with PodcastPlayer on your PC. Listening there counts in your stats."
+        else if (last == 0L) "Waiting for the first sync."
+        else "Last synced ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(last))}. Syncs when you pause, open the app, and every half hour.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
 @Composable
 private fun PcHelperRow(s: ExportSettings, onChange: ((ExportSettings) -> ExportSettings) -> Unit) {
     val context = LocalContext.current

@@ -524,6 +524,8 @@ class PlaybackService : MediaLibraryService() {
                 pausedAt = System.currentTimeMillis()
                 saveCurrentPosition()
                 if (reason != Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) log(PlaybackEventType.PAUSE)
+                // Let the PC player know where you stopped.
+                if (app.podcastplayer.export.PhoneSync.enabled(settings.export)) app.podcastplayer.export.PcHelper.runNow(this@PlaybackService)
             }
         }
 

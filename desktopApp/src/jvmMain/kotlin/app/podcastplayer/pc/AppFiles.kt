@@ -19,6 +19,9 @@ object AppFiles {
     val models: File get() = File(dir, "models").apply { mkdirs() }
     val work: File get() = File(dir, "work").apply { mkdirs() }
     val partial: File get() = File(dir, "partial").apply { mkdirs() }
+    /** Copies of what the helper sent the phone, for the player's transcript pane. */
+    val results: File get() = File(dir, "results").apply { mkdirs() }
+    val art: File get() = File(dir, "art").apply { mkdirs() }
     val configFile: File get() = File(dir, "config.json")
     val doneFile: File get() = File(dir, "done.json")
     val logFile: File get() = File(dir, "helper.log")

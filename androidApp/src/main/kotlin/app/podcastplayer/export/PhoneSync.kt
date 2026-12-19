@@ -1,0 +1,189 @@
+package app.podcastplayer.export
+
+import android.content.Context
+import app.podcastplayer.PodcastApp
+import app.podcastplayer.core.playback.AudioOutput
+import app.podcastplayer.core.sync.PlayerSync
+import app.podcastplayer.core.sync.SyncEpisode
+import app.podcastplayer.core.sync.SyncFiles
+import app.podcastplayer.core.sync.SyncPodcast
+import app.podcastplayer.core.sync.SyncSnapshot
+import app.podcastplayer.data.EpisodeEntity
+import app.podcastplayer.data.ExportSettings
+import app.podcastplayer.data.ExportTargetKind
+import app.podcastplayer.data.PlaybackEventEntity
+import app.podcastplayer.data.PodcastEntity
+import app.podcastplayer.data.isSubscribed
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/**
+ * The phone's side of sharing one listening life with the PC player (see core/sync/PlayerSync):
+ * takes the PC's newer positions, played marks and Up Next, copies its listening into the
+ * history, then publishes the phone's own state. Runs with the PC helper's half-hourly check,
+ * when the app opens and when playback pauses.
+ */
+object PhoneSync {
+    private const val PREFS = "player_sync"
+    private const val DEVICE = "PC"
+
+    /** When the phone last synced, for the Settings line. */
+    val lastSync = MutableStateFlow(0L)
+
+    fun enabled(s: ExportSettings): Boolean = s.pcSync && s.target == ExportTargetKind.DROPBOX && s.dropboxConnected
+
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    private val lock = Mutex()
+
+    data class Outcome(val applied: Int, val events: Int, val upNextTaken: Boolean)
+
+    suspend fun sync(context: Context, target: DropboxTarget): Outcome = lock.withLock {
+        withContext(Dispatchers.IO) {
+            val app = context.applicationContext as PodcastApp
+            val repo = app.repository
+            val db = repo.db
+            val p = prefs(context)
+            val now = System.currentTimeMillis()
+            val published = SyncSnapshot.parse(p.getString("published", null))
+            val publishedEpisodes = published?.episodes.orEmpty().associateBy { it.key }.toMutableMap()
+            val pc = SyncSnapshot.parse(target.readText(SyncFiles.PC))
+
+            val podcasts = db.podcasts().all()
+            val byFeed = podcasts.associateBy { it.feedUrl }
+            val cache = HashMap<String, EpisodeEntity?>()
+            suspend fun find(feedUrl: String, guid: String): EpisodeEntity? {
+                val k = PlayerSync.key(feedUrl, guid)
+                return cache.getOrPut(k) { byFeed[feedUrl]?.let { pod -> db.episodes().find(pod.id, guid, "\u0000") } }
+            }
+            fun local(e: EpisodeEntity, pod: PodcastEntity): SyncEpisode {
+                val k = PlayerSync.key(pod.feedUrl, e.guid)
+                val s = toSync(e, pod, pod.title, e.imageUrl ?: pod.imageUrl, 0)
+                return s.copy(updatedAt = PlayerSync.stamp(s, observed(e), publishedEpisodes[k], now))
+            }
+
+            // 1. The PC's newer episode states.
+            var applied = 0
+            if (pc != null) {
+                for (r in pc.episodes) {
+                    val e = find(r.feedUrl, r.guid) ?: continue
+                    val pod = byFeed[r.feedUrl] ?: continue
+                    val mine = local(e, pod)
+                    if (PlayerSync.toApply(listOf(r)) { mine }.isEmpty()) continue
+                    when {
+                        r.played && !e.played -> {
+                            db.episodes().setPlayed(listOf(e.id), true, r.updatedAt)
+                            repo.finished(listOf(e.id))
+                        }
+                        !r.played && e.played -> {
+                            db.episodes().setPlayed(listOf(e.id), false, null)
+                            db.episodes().savePosition(e.id, r.positionMs, r.updatedAt)
+                        }
+                        else -> db.episodes().savePosition(e.id, r.positionMs, r.updatedAt)
+                    }
+                    // Recorded as already published, so it isn't sent back as the phone's own change.
+                    publishedEpisodes[r.key] = mine.copy(positionMs = r.positionMs, played = r.played, updatedAt = r.updatedAt)
+                    cache.remove(r.key)
+                    applied++
+                }
+            }
+
+            // 2. Up Next: the newer list wins.
+            val queued = db.queue().observe().first()
+            val keyOf = HashMap<Long, String>()
+            queued.forEach { q -> byFeed.values.firstOrNull { it.id == q.episode.podcastId }?.let { keyOf[q.episode.id] = PlayerSync.key(it.feedUrl, q.episode.guid) } }
+            var upKeys = queued.mapNotNull { keyOf[it.episode.id] }
+            var upStamp = PlayerSync.upNextStamp(upKeys, published?.upNext, published?.upNextUpdatedAt ?: 0, now)
+            var upNextTaken = false
+            if (pc != null && PlayerSync.takeUpNext(pc, upStamp)) {
+                val ids = pc.upNext.mapNotNull { k ->
+                    val ep = pc.episode(k) ?: return@mapNotNull null
+                    find(ep.feedUrl, ep.guid)?.takeIf { !it.played }?.id
+                }.distinct()
+                repo.setUpNextOrder(ids)
+                upKeys = pc.upNext.filter { k -> pc.episode(k)?.let { find(it.feedUrl, it.guid) } != null }
+                upStamp = pc.upNextUpdatedAt
+                upNextTaken = true
+            }
+
+            // 3. Listening on the PC goes into the phone's history (and so its stats).
+            val takenAt = p.getLong("events_taken_at", 0)
+            val fresh = PlayerSync.newEvents(pc, takenAt)
+            if (fresh.isNotEmpty()) {
+                val byKey = pc?.episodes.orEmpty().associateBy { it.key }
+                val rows = fresh.mapNotNull { ev ->
+                    val ep = byKey[ev.key] ?: return@mapNotNull null
+                    val e = find(ep.feedUrl, ep.guid) ?: return@mapNotNull null
+                    PlaybackEventEntity(
+                        episodeId = e.id, type = ev.type, atMillis = ev.atMillis, positionMs = ev.positionMs,
+                        toPositionMs = ev.toPositionMs, speed = ev.speed, output = AudioOutput.UNKNOWN.name, device = DEVICE,
+                    )
+                }
+                if (rows.isNotEmpty()) db.events().insertAll(rows)
+                p.edit().putLong("events_taken_at", fresh.last().atMillis).apply()
+            }
+
+            // 4. Publish the phone's state.
+            val settings = repo.settings.current()
+            val queuedNow = if (upNextTaken) db.queue().observe().first() else queued
+            val recent = db.episodes().touchedSince(now - PlayerSync.RECENT_MS, PlayerSync.MAX_EPISODES)
+            val podById = podcasts.associateBy { it.id }
+            val all = ArrayList<SyncEpisode>()
+            val keyById = HashMap<Long, String>()
+            for (q in queuedNow) {
+                val pod = podById[q.episode.podcastId] ?: continue
+                val current = db.episodes().get(q.episode.id) ?: q.episode
+                all += local(current, pod).copy(artworkUrl = q.artworkUrl, podcastTitle = q.podcastTitle)
+                keyById[q.episode.id] = all.last().key
+            }
+            for (r in recent) {
+                val pod = podById[r.episode.podcastId] ?: continue
+                all += local(r.episode, pod).copy(artworkUrl = r.artworkUrl, podcastTitle = r.podcastTitle)
+                keyById[r.episode.id] = all.last().key
+            }
+            val upNow = queuedNow.mapNotNull { q -> podById[q.episode.podcastId]?.let { PlayerSync.key(it.feedUrl, q.episode.guid) } }
+            val snapshot = SyncSnapshot(
+                device = SyncFiles.DEVICE_PHONE,
+                writtenAt = now,
+                podcasts = podcasts.filter { it.isSubscribed }.sortedBy { it.title.lowercase() }
+                    .map { SyncPodcast(it.feedUrl, it.title, it.author, it.imageUrl, it.speed) },
+                upNext = upNow,
+                upNextUpdatedAt = if (upNow == upKeys) upStamp else now,
+                episodes = PlayerSync.pickEpisodes(all, upNow),
+                defaultSpeed = settings.defaultSpeed,
+                nowPlaying = repo.nowPlayingId?.let { id -> keyById[id] },
+            )
+            val same = published != null && published.copy(writtenAt = 0, nowPlaying = null) == snapshot.copy(writtenAt = 0, nowPlaying = null)
+            if (!same) target.write(SyncFiles.PHONE, snapshot.toJson().toByteArray())
+            p.edit().putString("published", snapshot.toJson()).apply()
+            lastSync.value = now
+            p.edit().putLong("last_sync", now).apply()
+            Outcome(applied, fresh.size, upNextTaken)
+        }
+    }
+
+    fun lastSyncAt(context: Context): Long = lastSync.value.takeIf { it > 0 } ?: prefs(context).getLong("last_sync", 0)
+
+    /** The phone's own time for the episode's last change. */
+    private fun observed(e: EpisodeEntity): Long = maxOf(e.lastPlayedAt ?: 0, e.playedAt ?: 0)
+
+    private fun toSync(e: EpisodeEntity, pod: PodcastEntity, podcastTitle: String, artwork: String?, updatedAt: Long) = SyncEpisode(
+        key = PlayerSync.key(pod.feedUrl, e.guid),
+        feedUrl = pod.feedUrl,
+        guid = e.guid,
+        title = e.title,
+        podcastTitle = podcastTitle,
+        audioUrl = e.audioUrl,
+        artworkUrl = artwork,
+        publishedAt = e.publishedAt,
+        durationMs = e.durationSec?.let { it * 1000 },
+        positionMs = if (e.played) 0 else e.positionMs,
+        played = e.played,
+        favourite = e.favourite,
+        updatedAt = updatedAt,
+    )
+}

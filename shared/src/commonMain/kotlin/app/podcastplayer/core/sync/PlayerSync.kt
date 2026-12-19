@@ -1,0 +1,157 @@
+package app.podcastplayer.core.sync
+
+import app.podcastplayer.core.pc.PcFiles
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/**
+ * The phone and the PC player keep one listening life between them through two files in the
+ * Dropbox app folder. Each device writes only its own snapshot and reads the other's:
+ *
+ * - `sync/phone.json`: the phone's subscriptions, Up Next, recent episode states.
+ * - `sync/pc.json`: the PC's Up Next, episode states and listening events.
+ *
+ * Every episode state and the Up Next list carry the time they last changed on that device,
+ * and the newer one wins. Listening events from the PC are copied into the phone's history,
+ * so stats count PC listening too. Episodes are matched by [PcFiles.key] (feed URL + guid).
+ */
+object SyncFiles {
+    const val FOLDER = "sync/"
+    const val PHONE = FOLDER + "phone.json"
+    const val PC = FOLDER + "pc.json"
+
+    const val DEVICE_PHONE = "phone"
+    const val DEVICE_PC = "pc"
+
+    val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
+}
+
+@Serializable
+data class SyncPodcast(
+    val feedUrl: String,
+    val title: String,
+    val author: String? = null,
+    val artworkUrl: String? = null,
+    /** The podcast's own speed; null = the default. */
+    val speed: Float? = null,
+)
+
+@Serializable
+data class SyncEpisode(
+    val key: String,
+    val feedUrl: String,
+    val guid: String,
+    val title: String,
+    val podcastTitle: String = "",
+    val audioUrl: String = "",
+    val artworkUrl: String? = null,
+    val publishedAt: Long = 0,
+    val durationMs: Long? = null,
+    val positionMs: Long = 0,
+    val played: Boolean = false,
+    val favourite: Boolean = false,
+    /** When this device last changed the position or played state. */
+    val updatedAt: Long = 0,
+) {
+    fun sameState(other: SyncEpisode?): Boolean =
+        other != null && other.positionMs == positionMs && other.played == played
+}
+
+/** A listening event (play, pause, seek...) on the PC, to add to the phone's history. */
+@Serializable
+data class SyncEvent(
+    val key: String,
+    /** A PlaybackEventType name. */
+    val type: String,
+    val atMillis: Long,
+    val positionMs: Long,
+    val toPositionMs: Long? = null,
+    val speed: Float = 1f,
+)
+
+@Serializable
+data class SyncSnapshot(
+    val format: String = "podcastplayer-sync",
+    val v: Int = 1,
+    val device: String,
+    val writtenAt: Long,
+    /** Subscriptions (the phone's; the PC leaves this empty). */
+    val podcasts: List<SyncPodcast> = emptyList(),
+    /** Up Next in order, as episode keys. */
+    val upNext: List<String> = emptyList(),
+    /** When Up Next last changed on this device; 0 = never set here. */
+    val upNextUpdatedAt: Long = 0,
+    /** Up Next episodes plus recently played ones. */
+    val episodes: List<SyncEpisode> = emptyList(),
+    /** Listening events, oldest first (the PC's; the phone leaves this empty). */
+    val events: List<SyncEvent> = emptyList(),
+    val defaultSpeed: Float? = null,
+    /** The episode loaded in the player, if any. */
+    val nowPlaying: String? = null,
+) {
+    fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)
+
+    fun episode(key: String): SyncEpisode? = episodes.firstOrNull { it.key == key }
+
+    companion object {
+        fun parse(text: String?): SyncSnapshot? =
+            text?.let { runCatching { SyncFiles.json.decodeFromString(serializer(), it) }.getOrNull() }
+    }
+}
+
+/** The pure rules both devices follow. */
+object PlayerSync {
+    /** Episodes played or started within this long are shared, besides Up Next. */
+    const val RECENT_MS = 30L * 24 * 60 * 60 * 1000
+
+    /** At most this many episodes in a snapshot, Up Next first. */
+    const val MAX_EPISODES = 600
+
+    /** The PC keeps this many events in its snapshot; the phone imports each once. */
+    const val MAX_EVENTS = 3000
+
+    /**
+     * When a state changed: the device's own record of it ([observed], e.g. when it was last
+     * played) unless the state is different from what was last published and that time hasn't
+     * moved on (marking unplayed leaves no time behind), in which case it changed just now.
+     */
+    fun stamp(current: SyncEpisode, observed: Long, lastPublished: SyncEpisode?, now: Long): Long = when {
+        lastPublished == null -> observed
+        current.sameState(lastPublished) -> maxOf(observed, lastPublished.updatedAt)
+        observed > lastPublished.updatedAt -> observed
+        else -> now
+    }
+
+    /** Same for Up Next: a list that differs from the last published one changed now. */
+    fun upNextStamp(current: List<String>, lastPublished: List<String>?, lastStamp: Long, now: Long): Long =
+        if (lastPublished == null || current != lastPublished) now else lastStamp
+
+    /** Remote states to take: newer than ours and actually different. [local] maps key to our state. */
+    fun toApply(remote: List<SyncEpisode>, local: (String) -> SyncEpisode?): List<SyncEpisode> =
+        remote.filter { r ->
+            val l = local(r.key)
+            l == null || (r.updatedAt > l.updatedAt && !r.sameState(l))
+        }
+
+    /** True when the other device's Up Next is newer than ours. */
+    fun takeUpNext(remote: SyncSnapshot?, localStamp: Long): Boolean =
+        remote != null && remote.upNextUpdatedAt > localStamp
+
+    /** Events not yet copied: newer than the last one taken. */
+    fun newEvents(remote: SyncSnapshot?, lastTakenAt: Long): List<SyncEvent> =
+        remote?.events.orEmpty().filter { it.atMillis > lastTakenAt }.sortedBy { it.atMillis }
+
+    /** Keeps a snapshot's events to the newest [MAX_EVENTS]. */
+    fun trimEvents(events: List<SyncEvent>): List<SyncEvent> =
+        events.sortedBy { it.atMillis }.takeLast(MAX_EVENTS)
+
+    /** Order for a snapshot's episode list: Up Next first, then most recently changed. */
+    fun pickEpisodes(all: List<SyncEpisode>, upNext: List<String>): List<SyncEpisode> {
+        val byKey = all.associateBy { it.key }
+        val queued = upNext.mapNotNull { byKey[it] }
+        val rest = all.filter { it.key !in upNext.toSet() }.sortedByDescending { it.updatedAt }
+        return (queued + rest).distinctBy { it.key }.take(MAX_EPISODES)
+    }
+
+    fun key(feedUrl: String, guid: String): String = PcFiles.key(feedUrl, guid)
+}

@@ -1,0 +1,76 @@
+package app.podcastplayer.core.sync
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+class PlayerSyncTest {
+    private fun ep(key: String, pos: Long = 0, played: Boolean = false, at: Long = 0) =
+        SyncEpisode(key = key, feedUrl = "f", guid = key, title = key, positionMs = pos, played = played, updatedAt = at)
+
+    @Test
+    fun stampUsesDeviceTimeUnlessStateChangedWithoutIt() {
+        val published = ep("a", pos = 1000, at = 500)
+        // First time: the device's own time.
+        assertEquals(300, PlayerSync.stamp(ep("a", 10), 300, null, 9999))
+        // Same state: keeps the published time.
+        assertEquals(500, PlayerSync.stamp(ep("a", 1000), 100, published, 9999))
+        // Played further: the device's newer time.
+        assertEquals(800, PlayerSync.stamp(ep("a", 5000), 800, published, 9999))
+        // Marked unplayed (state changed, no newer time): now.
+        assertEquals(9999, PlayerSync.stamp(ep("a", 0), 400, published, 9999))
+    }
+
+    @Test
+    fun upNextStamp() {
+        assertEquals(50, PlayerSync.upNextStamp(listOf("a"), null, 0, 50))
+        assertEquals(10, PlayerSync.upNextStamp(listOf("a", "b"), listOf("a", "b"), 10, 50))
+        assertEquals(50, PlayerSync.upNextStamp(listOf("b", "a"), listOf("a", "b"), 10, 50))
+    }
+
+    @Test
+    fun appliesOnlyNewerDifferentStates() {
+        val local = mapOf("a" to ep("a", 100, at = 10), "b" to ep("b", 100, at = 30), "c" to ep("c", 100, at = 10))
+        val remote = listOf(
+            ep("a", 900, at = 20), // newer and different: take
+            ep("b", 900, at = 20), // older: keep ours
+            ep("c", 100, at = 40), // newer but same: nothing to do
+            ep("d", 50, at = 5), // unknown here: take
+        )
+        assertEquals(listOf("a", "d"), PlayerSync.toApply(remote) { local[it] }.map { it.key })
+    }
+
+    @Test
+    fun upNextAndEvents() {
+        val remote = SyncSnapshot(
+            device = SyncFiles.DEVICE_PC, writtenAt = 1, upNextUpdatedAt = 100,
+            events = listOf(SyncEvent("a", "PAUSE", 30, 0), SyncEvent("a", "PLAY", 10, 0), SyncEvent("a", "SEEK", 20, 0)),
+        )
+        assertTrue(PlayerSync.takeUpNext(remote, 50))
+        assertFalse(PlayerSync.takeUpNext(remote, 100))
+        assertFalse(PlayerSync.takeUpNext(null, 0))
+        assertEquals(listOf(20L, 30L), PlayerSync.newEvents(remote, 10).map { it.atMillis })
+        val many = List(PlayerSync.MAX_EVENTS + 5) { SyncEvent("a", "PLAY", it.toLong(), 0) }
+        assertEquals(5L, PlayerSync.trimEvents(many).first().atMillis)
+    }
+
+    @Test
+    fun episodesUpNextFirstThenRecent() {
+        val all = listOf(ep("x", at = 5), ep("q2", at = 1), ep("y", at = 9), ep("q1", at = 2))
+        assertEquals(listOf("q1", "q2", "y", "x"), PlayerSync.pickEpisodes(all, listOf("q1", "q2", "missing")).map { it.key })
+    }
+
+    @Test
+    fun snapshotRoundTrip() {
+        val s = SyncSnapshot(
+            device = SyncFiles.DEVICE_PHONE, writtenAt = 7, podcasts = listOf(SyncPodcast("f", "Show", speed = 2f)),
+            upNext = listOf("a"), upNextUpdatedAt = 3, episodes = listOf(ep("a", 10, at = 2)), defaultSpeed = 2f,
+        )
+        val back = SyncSnapshot.parse(s.toJson())
+        assertNotNull(back)
+        assertEquals(s, back)
+        assertEquals(null, SyncSnapshot.parse("nonsense"))
+    }
+}
