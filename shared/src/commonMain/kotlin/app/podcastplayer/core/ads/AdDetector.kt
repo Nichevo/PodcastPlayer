@@ -8,7 +8,7 @@ import kotlinx.serialization.Serializable
 data class AdSegment(
     val startMs: Long,
     val endMs: Long,
-    /** "transcript" or "chapter". */
+    /** "transcript", "chapter" or "ai" (found by the PC helper's language model). */
     val source: String,
     /** 0..1; how sure the detector is. Automatic skipping only uses confident ones. */
     val confidence: Float,
@@ -30,6 +30,8 @@ data class AdSegment(
 object AdDetector {
     const val SOURCE_TRANSCRIPT = "transcript"
     const val SOURCE_CHAPTER = "chapter"
+    /** Found by a language model on the PC reading the whole transcript (see core/pc/LlmPass). */
+    const val SOURCE_AI = "ai"
 
     /** Phrases that on their own say "this is an ad". */
     private val strong = listOf(

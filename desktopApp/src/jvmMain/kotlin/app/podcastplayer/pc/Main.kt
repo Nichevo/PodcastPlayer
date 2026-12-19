@@ -18,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -48,6 +49,7 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import app.podcastplayer.core.export.DropboxAuth
+import app.podcastplayer.core.pc.LlmPass
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
@@ -124,6 +126,7 @@ private fun HelperScreen(engine: Engine, ui: HelperUi) {
 
         if (!ui.config.dropboxConnected) DropboxCard(engine, ui.config) else StatusCard(engine, ui)
         ModelCard(engine, ui)
+        LlmCard(engine, ui)
         if (ui.config.dropboxConnected) QueueCard(ui)
         Text("Settings, logs and Forge's pause file live in ${AppFiles.dir}", color = Quiet, fontSize = 12.sp)
     }
@@ -231,6 +234,41 @@ private fun ModelCard(engine: Engine, ui: HelperUi) {
             !ui.modelInstalled -> Button(onClick = { engine.downloadModel() }) { Text("Download model") }
             else -> Text("Installed", color = Quiet, fontSize = 13.sp)
         }
+    }
+}
+
+@Composable
+private fun LlmCard(engine: Engine, ui: HelperUi) {
+    Section("Ads, chapters and summaries (Ollama)") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(ui.config.llmEnabled, onCheckedChange = { v -> engine.setConfig { it.copy(llmEnabled = v) } })
+            Text("After transcribing, have a local model check for ads and write chapters and a summary")
+        }
+        val models = ui.ollamaModels
+        val usable = models.orEmpty().filter(LlmPass::usable)
+        Text(
+            when {
+                models == null -> "Ollama isn't answering at ${ui.config.ollamaUrl}. Transcripts still go to the phone, which finds ads with its own rules."
+                usable.isEmpty() -> "Ollama is running but has no chat model. Pull one, for example: ollama pull qwen3:14b"
+                ui.config.llmModel == null -> "Using ${ui.llmModel} (picked automatically). Forge can pause it like Whisper."
+                else -> "Using ${ui.llmModel}. Forge can pause it like Whisper."
+            },
+            color = Quiet,
+            fontSize = 13.sp,
+        )
+        if (usable.isNotEmpty() && ui.config.llmEnabled) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = ui.config.llmModel == null, onClick = { engine.setConfig { it.copy(llmModel = null) } })
+                Text("Automatic")
+            }
+            usable.forEach { m ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = ui.config.llmModel == m, onClick = { engine.setConfig { it.copy(llmModel = m) } })
+                    Text(m)
+                }
+            }
+        }
+        OutlinedButton(onClick = { GlobalScope.launch(Dispatchers.IO) { engine.refreshOllama() } }) { Text("Look again") }
     }
 }
 

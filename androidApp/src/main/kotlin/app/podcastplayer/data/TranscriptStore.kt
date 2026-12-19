@@ -3,6 +3,7 @@ package app.podcastplayer.data
 import androidx.sqlite.db.SimpleSQLiteQuery
 import app.podcastplayer.core.ads.AdDetector
 import app.podcastplayer.core.ads.AdSegment
+import app.podcastplayer.core.pc.PcAiAds
 import app.podcastplayer.core.feed.TranscriptLink
 import app.podcastplayer.core.transcript.TranscriptParsers
 import app.podcastplayer.core.transcript.TranscriptSearch
@@ -115,13 +116,32 @@ class TranscriptStore(private val db: AppDatabase, private val repo: Repository)
         val e = db.episodes().get(episodeId) ?: return@withContext
         if (!settings.detectAds) { db.ads().clear(episodeId); return@withContext }
         val t = db.transcripts().get(episodeId)
-        val fromTranscript = if (t?.status == TranscriptStatus.DONE && TranscriptSource.matchesFile(t.source)) {
-            AdDetector.detect(segments(episodeId))
-        } else emptyList()
         val fromChapters = AdDetector.fromChapters(repo.chapters(e), e.durationSec?.times(1000))
-        val all = AdDetector.combine(fromTranscript, fromChapters)
-        db.ads().replace(episodeId, all.map { AdSegmentEntity(0, episodeId, it.startMs, it.endMs, it.source, it.confidence) })
+        val fileTranscript = t?.status == TranscriptStatus.DONE && TranscriptSource.matchesFile(t.source)
+        if (fileTranscript && PcAiAds.checked(t?.detail)) {
+            // The PC's language model already read this transcript: keep its ads over the rules.
+            val ai = db.ads().forEpisode(episodeId).filter { it.source == AdDetector.SOURCE_AI }
+                .map { AdSegment(it.startMs, it.endMs, it.source, it.confidence) }
+            return@withContext writeAds(episodeId, withChapterAds(ai, fromChapters))
+        }
+        val fromTranscript = if (fileTranscript) AdDetector.detect(segments(episodeId)) else emptyList()
+        writeAds(episodeId, AdDetector.combine(fromTranscript, fromChapters))
     }
+
+    /** Ads found by the PC's language model (the transcript must be saved with PcAiAds.detail first). */
+    suspend fun saveAiAds(episodeId: Long, ai: List<AdSegment>) = withContext(Dispatchers.Default) {
+        val settings = repo.settings.current()
+        val e = db.episodes().get(episodeId) ?: return@withContext
+        if (!settings.detectAds) return@withContext
+        writeAds(episodeId, withChapterAds(ai, AdDetector.fromChapters(repo.chapters(e), e.durationSec?.times(1000))))
+    }
+
+    /** AI ads stay separate rows (so they're still known as AI next time), plus chapter ads they don't cover. */
+    private fun withChapterAds(ai: List<AdSegment>, chapters: List<AdSegment>): List<AdSegment> =
+        (ai + chapters.filter { c -> ai.none { it.startMs < c.endMs && c.startMs < it.endMs } }).sortedBy { it.startMs }
+
+    private suspend fun writeAds(episodeId: Long, all: List<AdSegment>) =
+        db.ads().replace(episodeId, all.map { AdSegmentEntity(0, episodeId, it.startMs, it.endMs, it.source, it.confidence) })
 
     suspend fun ads(episodeId: Long): List<AdSegment> =
         db.ads().forEpisode(episodeId).map { AdSegment(it.startMs, it.endMs, it.source, it.confidence) }

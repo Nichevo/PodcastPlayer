@@ -11,6 +11,9 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.podcastplayer.PodcastApp
+import app.podcastplayer.core.insights.AutoChapters
+import app.podcastplayer.core.pc.LlmPass
+import app.podcastplayer.core.pc.PcAiAds
 import app.podcastplayer.core.pc.PcFiles
 import app.podcastplayer.core.pc.PcImport
 import app.podcastplayer.core.pc.PcJob
@@ -24,6 +27,7 @@ import app.podcastplayer.core.transcript.TranscribePlan.Tier
 import app.podcastplayer.core.transcript.TranscriptSegment
 import app.podcastplayer.core.transcript.TranscriptSource
 import app.podcastplayer.data.DownloadState
+import app.podcastplayer.data.EpisodeInsightEntity
 import app.podcastplayer.data.ExportSettings
 import app.podcastplayer.data.ExportTargetKind
 import app.podcastplayer.data.TranscriptStatus
@@ -178,15 +182,31 @@ object PcHelper {
         val bytes = e.downloadPath?.let(::File)?.takeIf { e.downloadState == DownloadState.DONE && it.exists() }?.length()
         val segments = r.segments.map { TranscriptSegment(it.startMs, it.endMs, it.text) }
         if (segments.isEmpty()) return false
+        val store = app.repository.transcripts
         return when (PcImport.match(r, bytes)) {
-            PcMatch.EXACT -> { app.repository.transcripts.save(e.id, segments, TranscriptSource.PC, r.model); true }
+            PcMatch.EXACT -> {
+                val ads = r.ads
+                store.save(e.id, segments, TranscriptSource.PC, PcAiAds.detail(r.model, r.llmModel.takeIf { ads != null }))
+                if (ads != null) store.saveAiAds(e.id, LlmPass.toAdSegments(ads))
+                saveInsights(app, e.id, r, withChapters = true)
+                true
+            }
             PcMatch.OTHER_COPY -> {
                 // Readable either way; a publisher transcript is kept if there is one.
-                if (have?.status != TranscriptStatus.DONE) app.repository.transcripts.save(e.id, segments, TranscriptSource.PC_TEXT, r.model)
+                if (have?.status != TranscriptStatus.DONE) store.save(e.id, segments, TranscriptSource.PC_TEXT, r.model)
+                // The summary holds for any copy; chapter times would be off by the other copy's ads.
+                saveInsights(app, e.id, r, withChapters = false)
                 true
             }
             PcMatch.WAIT -> null
         }
+    }
+
+    /** The PC model's summary and chapters, shown where the phone's own (Gemini Nano) ones go. */
+    private suspend fun saveInsights(app: PodcastApp, episodeId: Long, r: PcResult, withChapters: Boolean) {
+        val chapters = if (withChapters) r.chapters.orEmpty() else emptyList()
+        if (r.summary == null && chapters.isEmpty()) return
+        app.repository.db.insights().save(EpisodeInsightEntity(episodeId, r.summary, AutoChapters.encode(chapters)))
     }
 }
 

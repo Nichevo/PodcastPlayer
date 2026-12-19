@@ -159,7 +159,7 @@ private fun PcHelperRow(s: ExportSettings, onChange: ((ExportSettings) -> Export
             st.working != null -> "PC is transcribing ${st.workingTitle ?: "an episode"} (${(st.workingProgress * 100).toInt()}%)" +
                 (if (st.queued > 1) ", ${st.queued - 1} more waiting" else "") + "."
             else -> "PC is online and caught up" + (st.timesRealTime?.let { ", about ${it.toInt()}x real time" } ?: "") + "."
-        },
+        } + (if (s.pcHelper && st?.online(now) == true && st.llmModel != null) " Ads, chapters and summaries by ${st.llmModel}." else ""),
         style = MaterialTheme.typography.bodySmall,
         color = if (s.pcHelper && st?.problem != null) MaterialTheme.colorScheme.error else muted,
     )

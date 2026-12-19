@@ -1,6 +1,12 @@
 package app.podcastplayer.pc
 
+import app.podcastplayer.core.ads.AdDetector
+import app.podcastplayer.core.insights.AutoChapter
+import app.podcastplayer.core.insights.AutoChapters
 import app.podcastplayer.core.pc.GpuPause
+import app.podcastplayer.core.pc.LlmAsk
+import app.podcastplayer.core.pc.LlmPass
+import app.podcastplayer.core.pc.PcAd
 import app.podcastplayer.core.pc.PcFiles
 import app.podcastplayer.core.pc.PcJob
 import app.podcastplayer.core.pc.PcQueue
@@ -48,6 +54,10 @@ data class HelperUi(
     val timesRealTime: Float? = null,
     val lastCheck: Long = 0,
     val problem: String? = null,
+    /** Models Ollama has installed; null when Ollama isn't answering. */
+    val ollamaModels: List<String>? = null,
+    /** The Ollama model that will read transcripts, or null when there's none to use. */
+    val llmModel: String? = null,
 )
 
 /**
@@ -74,8 +84,12 @@ class Engine {
     private val config get() = _ui.value.config
     private fun model() = PcModels.byId(config.model)
 
+    private var ollama = Ollama(config.ollamaUrl)
+    private var lastOllamaCheck = 0L
+
     fun start() {
         refreshModelState()
+        scope.launch { refreshOllama() }
         forge.start(scope) { p -> onForgePause(p) }
         scope.launch { forge.pause.collect { p -> _ui.update { it.copy(forgePause = p) }; wake.trySend(Unit) } }
         scope.launch { loop() }
@@ -83,6 +97,8 @@ class Engine {
 
     fun stopAll() {
         server?.stop()
+        ollama.cancel()
+        ollama.unloadOurs()
         forge.idle()
     }
 
@@ -90,8 +106,9 @@ class Engine {
         val c = change(config)
         HelperConfig.save(c)
         _ui.update { it.copy(config = c) }
-        if (c.paused) server?.stop()
+        if (c.paused) { server?.stop(); ollama.cancel() }
         refreshModelState()
+        scope.launch { refreshOllama() }
         wake.trySend(Unit)
     }
 
@@ -103,7 +120,8 @@ class Engine {
     private fun onForgePause(p: GpuPause) {
         log("Paused by ${p.by}" + (p.reason?.let { ": $it" } ?: ""))
         // Stopping the server ends the running piece and frees the GPU's memory straight away.
-        if (p.now) server?.stop()
+        if (p.now) { server?.stop(); ollama.cancel() }
+        if (p.unload) scope.launch { ollama.unloadOurs() }
         wake.trySend(Unit)
     }
 
@@ -149,7 +167,7 @@ class Engine {
         val dropbox = Dropbox(c.dropboxAppKey, c.dropboxRefreshToken)
         val pause = forge.pausedNow(now)
         if (c.paused || pause != null) {
-            if (c.paused || pause?.unload == true) server?.stop()
+            if (c.paused || pause?.unload == true) { server?.stop(); ollama.unloadOurs() }
             _ui.update { it.copy(workingTitle = null, workingStep = null) }
             publishStatus(dropbox, paused = true, pausedBy = if (c.paused) "you" else pause?.by, pausedUntil = pause?.untilMs)
             return 2_000
@@ -172,7 +190,19 @@ class Engine {
 
     private fun wantedJobs(): List<PcJob> = wanted?.jobs.orEmpty()
 
+    /** Asks Ollama which models it has and picks the one to use. */
+    fun refreshOllama() {
+        val c = config
+        val now = System.currentTimeMillis()
+        lastOllamaCheck = now
+        if (!c.ollamaUrl.equals(ollamaUrlInUse, ignoreCase = true)) { ollama = Ollama(c.ollamaUrl); ollamaUrlInUse = c.ollamaUrl }
+        val models = ollama.models()
+        _ui.update { it.copy(ollamaModels = models?.keys?.toList(), llmModel = models?.let { m -> LlmPass.pickModel(m.keys.toList(), c.llmModel, m) }) }
+    }
+    private var ollamaUrlInUse = config.ollamaUrl
+
     private fun refresh(dropbox: Dropbox) {
+        if (System.currentTimeMillis() - lastOllamaCheck > OLLAMA_CHECK_MS) refreshOllama()
         wanted = PcWanted.parse(dropbox.readText(PcFiles.WANTED))
         remoteDone = dropbox.list(PcFiles.RESULTS).mapNotNull { PcFiles.keyOf(it.path) }.toSet()
         lastRefresh = System.currentTimeMillis()
@@ -219,11 +249,23 @@ class Engine {
             wav.delete()
             if (segments.isEmpty()) throw IOException("No speech found")
             val merged = Transcripts.merge(Transcripts.normalize(segments.map { TranscriptSegment(it.startMs, it.endMs, it.text) }, durationMs))
+            // Second pass: a local language model reads the transcript. Optional: without Ollama the
+            // transcript still goes to the phone, which finds ads with its own rules.
+            val llm = _ui.value.llmModel?.takeIf { config.llmEnabled }
+            val insights = if (llm == null) null else try {
+                readWithLlm(job, merged, durationMs, llm)
+            } catch (e: LlmStopped) {
+                return // Paused: the transcript is saved, so this resumes at the reading step.
+            } catch (e: IOException) {
+                log("Ollama: ${e.message}; sending the transcript without its reading")
+                null
+            }
             val out = PcResult(
                 key = job.key, feedUrl = job.feedUrl, guid = job.guid, audioBytes = bytes,
                 fromBackup = job.backupPath != null, model = m.id, createdAt = System.currentTimeMillis(),
                 computeMs = computeMs, audioMs = durationMs,
                 segments = merged.map { PcSegment(it.startMs, it.endMs, it.text) },
+                llmModel = insights?.model, ads = insights?.ads, chapters = insights?.chapters, summary = insights?.summary,
             )
             _ui.update { it.copy(workingStep = "Sending to the phone") }
             dropbox.write(PcFiles.result(job.key), out.toJson())
@@ -238,6 +280,44 @@ class Engine {
             problem("$title: ${e.message ?: e.javaClass.simpleName}")
         } finally {
             _ui.update { it.copy(workingTitle = null, workingStep = null, workingProgress = 0f) }
+        }
+    }
+
+    private class Insights(val model: String, val ads: List<PcAd>, val chapters: List<AutoChapter>, val summary: String?)
+
+    /**
+     * Has the Ollama model read the transcript: ad breaks first (the chapters keep clear of them),
+     * then a title for each chapter, then a short summary from the chapter notes.
+     */
+    private fun readWithLlm(job: PcJob, lines: List<TranscriptSegment>, durationMs: Long, model: String): Insights {
+        val started = System.currentTimeMillis()
+        val windows = LlmPass.adWindows(lines)
+        val found = ArrayList<PcAd>()
+        windows.forEachIndexed { i, w ->
+            _ui.update { it.copy(workingStep = "Checking for ads ($model)", workingProgress = i.toFloat() / windows.size) }
+            found += LlmPass.parseAds(ask(model, LlmPass.adAsk(w, job.podcastTitle, job.title)), w, lines)
+        }
+        val ads = LlmPass.mergeAds(found, AdDetector.detect(lines))
+        val chunks = AutoChapters.chunks(lines, LlmPass.adsForChapters(ads), durationMs)
+        val notes = chunks.mapIndexed { i, c ->
+            _ui.update { it.copy(workingStep = "Naming chapters ($model)", workingProgress = i.toFloat() / chunks.size) }
+            if (c.ad) null else LlmPass.parseChapter(ask(model, LlmPass.chapterAsk(c, job.podcastTitle, job.title)))
+        }
+        _ui.update { it.copy(workingStep = "Writing a summary ($model)", workingProgress = 1f) }
+        val summary = notes.filterNotNull().takeIf { it.isNotEmpty() }
+            ?.let { LlmPass.parseSummary(ask(model, LlmPass.summaryAsk(it, job.podcastTitle, job.title))) }
+        log("Read with $model: ${ads.size} ad breaks, ${chunks.size} chapters in ${(System.currentTimeMillis() - started) / 1000} s")
+        return Insights(model, ads, LlmPass.chapters(chunks, notes), summary)
+    }
+
+    /** One request to Ollama, marked busy for Forge; stops before starting if a pause is on. */
+    private fun ask(model: String, a: LlmAsk): String {
+        if (config.paused || forge.pausedNow() != null) throw LlmStopped()
+        forge.busy("ollama", model)
+        try {
+            return ollama.chat(model, a)
+        } finally {
+            forge.idle()
         }
     }
 
@@ -326,7 +406,7 @@ class Engine {
             app = AppFiles.appVersion, ts = now, paused = paused, pausedBy = pausedBy, pausedUntil = pausedUntil,
             working = working?.key, workingTitle = working?.title, workingProgress = progress,
             queued = _ui.value.queue.size, timesRealTime = _ui.value.timesRealTime, model = model().id,
-            problem = _ui.value.problem,
+            llmModel = _ui.value.llmModel?.takeIf { config.llmEnabled }, problem = _ui.value.problem,
         )
         val prev = lastStatus
         val same = prev != null && prev.copy(ts = 0, workingProgress = 0f) == s.copy(ts = 0, workingProgress = 0f)
@@ -384,5 +464,6 @@ class Engine {
         const val REFRESH_MS = 60_000L
         const val STATUS_EVERY_MS = 5 * 60_000L
         const val IDLE_UNLOAD_MS = 10 * 60_000L
+        const val OLLAMA_CHECK_MS = 5 * 60_000L
     }
 }
