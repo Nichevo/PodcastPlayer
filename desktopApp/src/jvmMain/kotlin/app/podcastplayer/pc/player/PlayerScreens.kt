@@ -27,6 +27,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -337,11 +338,18 @@ private fun VideoRow(e: SyncEpisode, positionMs: Long, videos: Videos, server: V
     val working by videos.working.collectAsState()
     val en = data.entries[e.key]
     val listed = e.key in data.list
+    var pasting by remember(e.key) { mutableStateOf(false) }
+    var link by remember(e.key) { mutableStateOf("") }
     Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(videoStatus(en, working?.takeIf { it.first == e.key }?.second, videos.saved(e.key) != null, listed), color = Quiet, fontSize = 12.sp, modifier = Modifier.weight(1f))
         if (en?.source != null) TextButton(onClick = { server.open(e, positionMs) }) { Text("▶ Watch video") }
         else if (!listed) TextButton(onClick = { videos.add(e) }) { Text("Find video") }
         if (en?.source != null && !listed) TextButton(onClick = { videos.add(e) }) { Text("+ Videos") }
+        TextButton(onClick = { pasting = !pasting }) { Text(if (en?.source == null) "Paste link" else "Change", color = Quiet) }
+    }
+    if (pasting) Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(link, { link = it }, singleLine = true, placeholder = { Text("YouTube link or video file address") }, modifier = Modifier.weight(1f))
+        TextButton(enabled = link.isNotBlank(), onClick = { videos.setLink(e, link); pasting = false; link = "" }) { Text("Use") }
     }
 }
 
@@ -349,9 +357,12 @@ private fun videoStatus(en: VideoEntry?, working: String?, saved: Boolean, liste
     working != null -> "$working…"
     saved -> "Video saved on this PC"
     en == null -> if (listed) "Looking for a video soon" else "Video: not looked for yet"
-    en.source == null -> "No video found for this episode"
+    en.source == null -> "No video found" + (en.error?.let { " ($it)" } ?: "") + ". Paste a link to set it."
     en.error != null -> "Video found; saving failed: ${en.error}"
-    else -> "Video found (" + when (en.source.foundBy) { "feed" -> "in the feed"; "notes" -> "linked in the notes"; else -> "on the show's YouTube channel" } + "); saving soon"
+    else -> "Video found (" + when (en.source.foundBy) {
+        "feed" -> "in the feed"; "notes" -> "linked in the notes"; "channel" -> "on the show's YouTube channel"
+        "search" -> "by a YouTube search"; else -> "set by you"
+    } + "); saving soon"
 }
 
 @Composable

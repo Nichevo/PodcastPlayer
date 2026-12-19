@@ -43,4 +43,15 @@ class VideoFinderTest {
         assertEquals(listOf("@allin"), VideoFinder.handles("https://youtube.com/@allin"))
         assertEquals("UCabcdefghijklmnopqrstuv", VideoFinder.channelIdFromPage("""..."externalId":"UCabcdefghijklmnopqrstuv",..."""))
     }
+
+    @Test
+    fun searchMatchUsesTitleAndLength() {
+        val r = listOf(
+            SearchResult("AAAAAAAAAAA", "Lutnick Testifies, Market Rallies | All-In Podcast", 4_000_000),
+            SearchResult("BBBBBBBBBBB", "Lutnick Testifies, Market Rallies (short clip)", 300_000),
+            SearchResult("CCCCCCCCCCC", "Something else", 4_000_000),
+        )
+        assertEquals("AAAAAAAAAAA", VideoFinder.matchSearch("Lutnick Testifies, Market Rallies, RSI Potential", 4_680_000, r)?.id)
+        assertNull(VideoFinder.matchSearch("Totally different episode", 4_000_000, r))
+    }
 }

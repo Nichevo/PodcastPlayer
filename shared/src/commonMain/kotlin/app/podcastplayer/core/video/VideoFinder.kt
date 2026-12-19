@@ -26,6 +26,9 @@ data class VideoSource(
     }
 }
 
+/** One result of a YouTube search. */
+data class SearchResult(val id: String, val title: String, val durationMs: Long?, val channel: String? = null)
+
 /** One entry of a YouTube channel's feed (youtube.com/feeds/videos.xml?channel_id=...). */
 data class ChannelVideo(val id: String, val title: String, val publishedAt: Long)
 
@@ -92,6 +95,21 @@ object VideoFinder {
         return videos
             .filter { abs(it.publishedAt - published) <= MAX_DAYS * DAY_MS }
             .map { v -> v to similarity(want, words(v.title)) }
+            .filter { it.second >= MIN_SIMILARITY }
+            .maxByOrNull { it.second }?.first
+    }
+
+    /**
+     * The best of a YouTube search's results for this episode: a title sharing enough words and,
+     * when both lengths are known, a length within a quarter of the episode's (the video often
+     * lacks the audio's ads, or has its own).
+     */
+    fun matchSearch(title: String, durationMs: Long?, results: List<SearchResult>): SearchResult? {
+        val want = words(title)
+        if (want.isEmpty()) return null
+        return results
+            .filter { r -> durationMs == null || r.durationMs == null || abs(r.durationMs - durationMs) <= durationMs / 4 }
+            .map { it to similarity(want, words(it.title)) }
             .filter { it.second >= MIN_SIMILARITY }
             .maxByOrNull { it.second }?.first
     }

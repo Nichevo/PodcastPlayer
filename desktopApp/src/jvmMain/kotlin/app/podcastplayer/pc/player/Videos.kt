@@ -3,6 +3,7 @@ package app.podcastplayer.pc.player
 import app.podcastplayer.core.feed.ParsedPodcast
 import app.podcastplayer.core.sync.SyncEpisode
 import app.podcastplayer.core.sync.SyncFiles
+import app.podcastplayer.core.video.SearchResult
 import app.podcastplayer.core.video.VideoFinder
 import app.podcastplayer.core.video.VideoSource
 import app.podcastplayer.pc.AppFiles
@@ -18,6 +19,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.io.IOException
 
@@ -32,6 +39,8 @@ data class VideoEntry(
     val file: String? = null,
     val error: String? = null,
     val failedAt: Long = 0,
+    /** Which version of the lookup checked it: older lookups are redone at once. */
+    val v: Int = 0,
 )
 
 /** A show's YouTube channel, once looked for (null id: none found). */
@@ -133,11 +142,13 @@ class Videos(private val lib: Library) {
             val now = System.currentTimeMillis()
             val todo = wanted()
             // 1. Look for videos not looked for lately.
-            val look = todo.firstOrNull { e -> entry(e.key)?.let { now - it.checkedAt > RECHECK_MS && it.source == null } ?: true }
+            val look = todo.firstOrNull { e -> entry(e.key)?.let { it.source == null && (it.v < LOOKUP_VERSION || now - it.checkedAt > RECHECK_MS) } ?: true }
             if (look != null) {
                 _working.value = look.key to "Looking for the video"
-                val src = runCatching { find(look) }.getOrNull()
-                change { d -> d.copy(entries = d.entries + (look.key to (d.entries[look.key] ?: VideoEntry(look.key)).copy(source = src, checkedAt = now))) }
+                val found = runCatching { find(look) }
+                val src = found.getOrNull()
+                val why = found.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
+                change { d -> d.copy(entries = d.entries + (look.key to (d.entries[look.key] ?: VideoEntry(look.key)).copy(source = src, checkedAt = now, error = why, v = LOOKUP_VERSION))) }
                 _working.value = null
                 continue
             }
@@ -162,18 +173,56 @@ class Videos(private val lib: Library) {
         }
     }
 
-    /** The episode's video: in the feed, linked in the notes, or on the show's YouTube channel. */
+    /** Sets the video by hand: a YouTube link or a video file's address. */
+    fun setLink(e: SyncEpisode, link: String) {
+        val url = link.trim()
+        val src = VideoFinder.youtubeIds(url).firstOrNull()?.let { VideoSource.youtube(it, e.title, "you") }
+            ?: url.takeIf { it.startsWith("http") }?.let { VideoSource(VideoSource.KIND_FILE, it, title = e.title, foundBy = "you") }
+            ?: return
+        change { d ->
+            val en = (d.entries[e.key] ?: VideoEntry(e.key)).copy(source = src, checkedAt = System.currentTimeMillis(), file = null, error = null, failedAt = 0)
+            d.copy(entries = d.entries + (e.key to en), list = if (e.key in d.list) d.list else d.list + e.key, episodes = d.episodes + (e.key to e))
+        }
+        soon()
+    }
+
+    /** The episode's video: in the feed, linked in the notes, on the show's YouTube channel, or by a YouTube search. */
     private fun find(e: SyncEpisode): VideoSource? {
-        val feed = runCatching { Net.feed(e.feedUrl) }.getOrNull() ?: return null
-        val fe = feed.episodes.firstOrNull { it.guid == e.guid } ?: return null
-        VideoFinder.fromFeed(fe)?.let { return it }
-        VideoFinder.fromNotes(fe)?.let { return it }
-        val channel = channelOf(e.feedUrl, feed) ?: return null
-        val now = System.currentTimeMillis()
-        val uploads = channelFeeds[channel]?.takeIf { now - it.first < 60 * 60_000 }?.second
-            ?: VideoFinder.parseChannelFeed(Net.bytes(VideoFinder.channelFeedUrl(channel)).toString(Charsets.UTF_8))
-                .also { channelFeeds[channel] = now to it }
-        return VideoFinder.match(fe, uploads)?.let { VideoSource.youtube(it.id, it.title, "channel") }
+        val feed = Net.feed(e.feedUrl)
+        val fe = feed.episodes.firstOrNull { it.guid == e.guid }
+        if (fe != null) {
+            VideoFinder.fromFeed(fe)?.let { return it }
+            VideoFinder.fromNotes(fe)?.let { return it }
+            val channel = runCatching { channelOf(e.feedUrl, feed) }.getOrNull()
+            if (channel != null) {
+                val now = System.currentTimeMillis()
+                val uploads = runCatching {
+                    channelFeeds[channel]?.takeIf { now - it.first < 60 * 60_000 }?.second
+                        ?: VideoFinder.parseChannelFeed(Net.bytes(VideoFinder.channelFeedUrl(channel)).toString(Charsets.UTF_8))
+                            .also { channelFeeds[channel] = now to it }
+                }.getOrDefault(emptyList())
+                VideoFinder.match(fe, uploads)?.let { return VideoSource.youtube(it.id, it.title, "channel") }
+            }
+        }
+        return search(e)
+    }
+
+    /** Last resort: a YouTube search for the show and episode title, checked by title and length. */
+    private fun search(e: SyncEpisode): VideoSource? {
+        VideoTools.ensure()
+        val query = "ytsearch8:${e.podcastTitle} ${e.title}".take(200)
+        val out = VideoTools.run(VideoTools.baseArgs() + listOf("--flat-playlist", "-J", query), 120)
+        val root = Json.parseToJsonElement(out.substring(out.indexOf('{'))).jsonObject
+        val results = root["entries"]?.jsonArray.orEmpty().mapNotNull { el ->
+            val o = el.jsonObject
+            val id = o["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.length == 11 } ?: return@mapNotNull null
+            SearchResult(
+                id, o["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                o["duration"]?.jsonPrimitive?.doubleOrNull?.let { (it * 1000).toLong() },
+                o["channel"]?.jsonPrimitive?.contentOrNull,
+            )
+        }
+        return VideoFinder.matchSearch(e.title, e.durationMs, results)?.let { VideoSource.youtube(it.id, it.title, "search") }
     }
 
     /** The show's YouTube channel, from links in the feed; looked up once a week. */
@@ -233,6 +282,7 @@ class Videos(private val lib: Library) {
     companion object {
         /** How many at the top of Up Next get their video saved ahead. */
         const val UP_NEXT_SAVE = 3
+        private const val LOOKUP_VERSION = 2
         private const val UP_NEXT_KEEP = 6
         private const val RECHECK_MS = 6 * 60 * 60_000L
         private const val CHANNEL_RECHECK_MS = 7 * 24 * 60 * 60_000L
