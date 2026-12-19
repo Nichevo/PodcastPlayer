@@ -171,6 +171,8 @@ one. Audio plays through the bundled ffmpeg, which keeps voices natural at any s
   127.0.0.1 with a random token) with a read-along transcript; it plays from the saved file, or
   streams from YouTube when not saved yet. Where you are, play/pause and the end are logged, so the
   phone and the stats keep up. Saved videos are deleted two days after they're no longer wanted.
+- The Videos page shows a grid of 16:9 thumbnails (YouTube's own where there is one) with the length
+  and how far you got, or a list; the thumbnail size is adjustable (Small to Extra large).
 - **YouTube account** (optional): sign in once in the video window's own Edge profile (kept in
   `video-browser\`, separate from the everyday browser). Videos then play as that account, and every
   six hours (and a few seconds after signing in) the PC reads Watch Later, recent uploads from

@@ -91,28 +91,28 @@ fun YouTubeList(youtube: YouTube, videos: Videos, all: List<YtVideo>, onWatch: (
             Toggle("Hide ones I've watched", hideWatched) { hideWatched = !hideWatched }
         }
     }
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        items(items, key = { it.id }) { v ->
-            val e = YouTube.episode(v)
-            val listed = e.key in data.list
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onWatch(videos.addYouTube(v, keep = false)) }.padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ArtworkBox(e.artworkUrl, 52.dp, Lavender)
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(v.title, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        listOfNotNull(v.channel.ifBlank { null }, v.durationMs?.let { hm(it) },
-                            if (videos.isWatched(e.key) || (!isHistory && v.id in watched)) "watched" else videos.positionOf(e.key).takeIf { it > 0 }?.let { "stopped at ${clock(it)}" }).joinToString(" · "),
-                        color = Quiet, fontSize = 12.sp,
-                    )
-                }
-                TextButton(onClick = { onWatch(videos.addYouTube(v, keep = false)) }) { Text("▶ Watch") }
-                if (!listed) TextButton(onClick = { videos.addYouTube(v, keep = true) }) { Text("Save + transcribe") }
-                else Text("In My videos", color = Quiet, fontSize = 12.sp, modifier = Modifier.padding(end = 8.dp))
-            }
-        }
-    }
+    Spacer(Modifier.height(8.dp))
+    VideoCards(items.distinctBy { it.id }.map { v ->
+        val e = YouTube.episode(v)
+        val listed = e.key in data.list
+        val pos = videos.positionOf(e.key)
+        VideoCard(
+            key = e.key,
+            thumb = ytThumb(v.id),
+            title = v.title,
+            line = v.channel,
+            status = when {
+                videos.isWatched(e.key) || (!isHistory && v.id in watched) -> "Watched"
+                listed -> "In My videos"
+                else -> null
+            },
+            durationMs = v.durationMs,
+            progress = v.durationMs?.takeIf { it > 0 && pos > 0 }?.let { pos.toFloat() / it },
+            onClick = { onWatch(videos.addYouTube(v, keep = false)) },
+            actions = buildList<Pair<String, () -> Unit>> {
+                add("▶ Watch" to { onWatch(videos.addYouTube(v, keep = false)) })
+                if (!listed) add("Save + transcribe" to { videos.addYouTube(v, keep = true); Unit })
+            },
+        )
+    })
 }

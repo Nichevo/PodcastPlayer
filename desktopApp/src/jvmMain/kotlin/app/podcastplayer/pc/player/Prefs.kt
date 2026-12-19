@@ -22,6 +22,9 @@ data class PlayerPrefs(
     val newDays: Int = 14,
     /** Shows in the New page's "My usual shows" filter: heard within this many days. */
     val usualDays: Int = 30,
+    /** Videos page: a grid of thumbnails (else a list), and how wide each thumbnail is. */
+    val videoGrid: Boolean = true,
+    val videoThumbWidth: Int = 280,
     /** Use the YouTube account signed in to in the video window (Watch Later, subscriptions). */
     val youtubeAccount: Boolean = true,
 )

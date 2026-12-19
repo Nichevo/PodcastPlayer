@@ -580,6 +580,8 @@ private fun VideosPage(videos: Videos, youtube: YouTube, now: NowPlaying, onSele
             Toggle("YouTube subscriptions", section == 2) { section = 2 }
             Spacer(Modifier.width(6.dp))
             Toggle("YouTube history", section == 3) { section = 3 }
+            Spacer(Modifier.weight(1f))
+            VideoLayoutSwitch()
         }
         if (section != 0) {
             YouTubeList(youtube, videos, when (section) { 1 -> yt.watchLater; 2 -> yt.subscriptions; else -> yt.history }, onWatch, isHistory = section == 3)
@@ -591,31 +593,31 @@ private fun VideosPage(videos: Videos, youtube: YouTube, now: NowPlaying, onSele
         )
         Spacer(Modifier.height(12.dp))
         if (list.isEmpty()) Text("No videos yet. Open an episode and press Find video, or wait while the PC checks the top of Up Next.", color = Quiet, fontSize = 13.sp)
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            items(list, key = { it.key }) { e ->
-                val en = data.entries[e.key]
-                val listed = e.key in data.list
-                EpisodeMenu(e) {
-                Row(
-                    Modifier.fillMaxWidth().background(if (now.episode?.key == e.key) Soft else Color.Transparent, RoundedCornerShape(10.dp))
-                        .clickable { if (YouTube.isYouTubeOnly(e)) onWatch(e) else onSelect(e) }.padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ArtworkBox(e.artworkUrl, 52.dp, tile(e.feedUrl))
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(e.title, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(listOfNotNull(e.podcastTitle.ifBlank { null }, e.durationMs?.let { hm(it) }, date(e.publishedAt)).joinToString(" · "), color = Quiet, fontSize = 12.sp)
-                        Text(videoStatus(en, working?.takeIf { it.first == e.key }?.second, videos.saved(e.key) != null, listed), color = Quiet, fontSize = 12.sp)
-                        if (YouTube.isYouTubeOnly(e)) Text("From YouTube" + (if (videos.isWatched(e.key)) " · watched" else videos.positionOf(e.key).takeIf { it > 0 }?.let { " · stopped at ${clock(it)}" } ?: ""), color = Quiet, fontSize = 12.sp)
-                    }
-                    if (en?.source != null) TextButton(onClick = { onWatch(e) }) { Text("▶ Watch") }
-                    if (en?.error != null || (en != null && en.source == null)) TextButton(onClick = { videos.retry(e.key) }) { Text("Try again") }
-                    if (listed) TextButton(onClick = { videos.remove(e.key) }) { Text("✕", color = Quiet) }
-                }
-                }
-            }
+        val cards = list.map { e ->
+            val en = data.entries[e.key]
+            val listed = e.key in data.list
+            val ytOnly = YouTube.isYouTubeOnly(e)
+            val pos = if (ytOnly) videos.positionOf(e.key) else e.positionMs
+            VideoCard(
+                key = e.key,
+                thumb = en?.source?.youtubeId?.let(::ytThumb) ?: e.artworkUrl,
+                title = e.title,
+                line = listOfNotNull(e.podcastTitle.ifBlank { null }, date(e.publishedAt)).joinToString(" · "),
+                status = if (ytOnly) "From YouTube" + (if (videos.isWatched(e.key)) " · watched" else "")
+                    else videoStatus(en, working?.takeIf { it.first == e.key }?.second, videos.saved(e.key) != null, listed),
+                durationMs = e.durationMs,
+                progress = e.durationMs?.takeIf { it > 0 }?.let { d -> if (!ytOnly && e.played) 1f else pos.toFloat() / d },
+                highlighted = now.episode?.key == e.key,
+                onClick = { if (en?.source != null) onWatch(e) else onSelect(e) },
+                actions = buildList<Pair<String, () -> Unit>> {
+                    if (en?.source != null) add("▶ Watch" to { onWatch(e) })
+                    if (!ytOnly) add("Details" to { onSelect(e) })
+                    if (en?.error != null || (en != null && en.source == null)) add("Try again" to { videos.retry(e.key) })
+                    if (listed) add("Remove" to { videos.remove(e.key) })
+                },
+            )
         }
+        VideoCards(cards)
     }
 }
 
