@@ -82,7 +82,7 @@ object PhoneSync {
             }
 
             // 1. The PC's newer episode states.
-            var changesApplied = 0
+            var applied = 0
             if (pc != null) {
                 for (r in pc.episodes) {
                     val e = find(r.feedUrl, r.guid) ?: continue
@@ -103,7 +103,7 @@ object PhoneSync {
                     // Recorded as already published, so it isn't sent back as the phone's own change.
                     publishedEpisodes[r.key] = mine.copy(positionMs = r.positionMs, played = r.played, updatedAt = r.updatedAt)
                     cache.remove(r.key)
-                    changesApplied++
+                    applied++
                 }
             }
 
