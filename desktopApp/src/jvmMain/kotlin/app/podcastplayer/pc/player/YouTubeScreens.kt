@@ -77,6 +77,8 @@ fun YouTubeList(youtube: YouTube, videos: Videos, all: List<YtVideo>, onWatch: (
     val items = if (isHistory || !hideWatched) all else all.filter { it.id !in watched && !videos.isWatched(YouTube.episode(it).key) }
     val prefs by Prefs.flow.collectAsState()
     val data by videos.data.collectAsState()
+    val working by videos.working.collectAsState()
+    val saving = remember(working) { videos.saving() }
     Spacer(Modifier.height(8.dp))
     if (!prefs.youtubeAccount || !lists.signedIn) {
         Text("Sign in to YouTube in Settings › Videos to see your Watch Later list and subscriptions here.", color = Quiet, fontSize = 13.sp)
@@ -109,9 +111,13 @@ fun YouTubeList(youtube: YouTube, videos: Videos, all: List<YtVideo>, onWatch: (
             durationMs = v.durationMs,
             progress = v.durationMs?.takeIf { it > 0 && pos > 0 }?.let { pos.toFloat() / it },
             onClick = { onWatch(videos.addYouTube(v, keep = false)) },
+            saving = saving?.takeIf { it.first == e.key }?.second,
             actions = buildList<Pair<String, () -> Unit>> {
                 add("▶ Watch" to { onWatch(videos.addYouTube(v, keep = false)) })
-                if (!listed) add("Save + transcribe" to { videos.addYouTube(v, keep = true); Unit })
+                if (!listed) {
+                    add("Save" to { videos.addYouTube(v, keep = true, transcribe = false); Unit })
+                    add("Save + transcribe" to { videos.addYouTube(v, keep = true, transcribe = true); Unit })
+                }
             },
         )
     })

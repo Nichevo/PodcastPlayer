@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -276,7 +277,13 @@ fun PlayerApp(
             }
             if (tab != Tab.PROCESSING && tab != Tab.SETTINGS && paneKey != null && ((tab != Tab.STATS && tab != Tab.HISTORY && tab != Tab.DISCOVER) || selected != null)) {
                 val ep = data.episodes[paneKey] ?: now.episode?.takeIf { it.key == paneKey } ?: opened?.takeIf { it.key == paneKey }
-                if (ep != null) EpisodePane(ep, now, player, videos, videoServer)
+                val prefs by Prefs.flow.collectAsState()
+                if (ep != null && prefs.paneHidden) {
+                    Column(
+                        Modifier.width(36.dp).fillMaxHeight().background(Color.White).clickable { Prefs.change { it.copy(paneHidden = false) } }.padding(top = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) { Text("‹", fontSize = 20.sp, color = Accent); Text("Show", fontSize = 10.sp, color = Quiet) }
+                } else if (ep != null) EpisodePane(ep, now, player, videos, videoServer)
             }
         }
         PlayerBar(now, player)
@@ -538,7 +545,11 @@ private fun VideoRow(e: SyncEpisode, positionMs: Long, videos: Videos, server: V
     var pasting by remember(e.key) { mutableStateOf(false) }
     var link by remember(e.key) { mutableStateOf("") }
     Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(videoStatus(en, working?.takeIf { it.first == e.key }?.second, videos.saved(e.key) != null, listed), color = Quiet, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Column(Modifier.weight(1f)) {
+            Text(listOfNotNull(videoStatus(en, working?.takeIf { it.first == e.key }?.second, videos.saved(e.key) != null, listed), videos.transcriptState(e.key)).joinToString(" · "), color = Quiet, fontSize = 12.sp)
+            val p = remember(working) { videos.saving() }?.takeIf { it.first == e.key }?.second
+            if (p != null) LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(5.dp), color = Accent, trackColor = Soft)
+        }
         if (en?.source != null) TextButton(onClick = { server.open(e, positionMs) }) { Text("▶ Watch video") }
         else if (!listed) TextButton(onClick = { videos.add(e) }) { Text("Find video") }
         if (en?.source != null && !listed) TextButton(onClick = { videos.add(e) }) { Text("+ Videos") }
@@ -593,6 +604,7 @@ private fun VideosPage(videos: Videos, youtube: YouTube, now: NowPlaying, onSele
         )
         Spacer(Modifier.height(12.dp))
         if (list.isEmpty()) Text("No videos yet. Open an episode and press Find video, or wait while the PC checks the top of Up Next.", color = Quiet, fontSize = 13.sp)
+        val saving = remember(working) { videos.saving() }
         val cards = list.map { e ->
             val en = data.entries[e.key]
             val listed = e.key in data.list
@@ -603,16 +615,24 @@ private fun VideosPage(videos: Videos, youtube: YouTube, now: NowPlaying, onSele
                 thumb = en?.source?.youtubeId?.let(::ytThumb) ?: e.artworkUrl,
                 title = e.title,
                 line = listOfNotNull(e.podcastTitle.ifBlank { null }, date(e.publishedAt)).joinToString(" · "),
-                status = if (ytOnly) "From YouTube" + (if (videos.isWatched(e.key)) " · watched" else "")
+                status = listOfNotNull(
+                    if (ytOnly) "From YouTube" + (if (videos.isWatched(e.key)) " · watched" else "")
                     else videoStatus(en, working?.takeIf { it.first == e.key }?.second, videos.saved(e.key) != null, listed),
+                    videos.transcriptState(e.key),
+                ).joinToString(" · "),
                 durationMs = e.durationMs,
                 progress = e.durationMs?.takeIf { it > 0 }?.let { d -> if (!ytOnly && e.played) 1f else pos.toFloat() / d },
                 highlighted = now.episode?.key == e.key,
+                saving = saving?.takeIf { it.first == e.key }?.second,
                 onClick = { if (en?.source != null) onWatch(e) else onSelect(e) },
                 actions = buildList<Pair<String, () -> Unit>> {
                     if (en?.source != null) add("▶ Watch" to { onWatch(e) })
                     if (!ytOnly) add("Details" to { onSelect(e) })
                     if (en?.error != null || (en != null && en.source == null)) add("Try again" to { videos.retry(e.key) })
+                    if (en?.source != null) {
+                        if (videos.wantsTranscript(e.key)) add("Don't transcribe" to { videos.setTranscribe(e.key, false) })
+                        else add("Transcribe" to { videos.setTranscribe(e.key, true) })
+                    }
                     if (listed) add("Remove" to { videos.remove(e.key) })
                 },
             )
@@ -718,7 +738,10 @@ private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player, videos:
     val pos = if (isCurrent) now.positionMs else e.positionMs
     fun jump(ms: Long) { if (isCurrent) player.seekTo(ms) else { player.play(e); player.seekTo(ms) } }
 
-    Column(Modifier.width(400.dp).fillMaxHeight().background(Color.White).padding(20.dp)) {
+    Column(Modifier.width(400.dp).fillMaxHeight().background(Color.White).padding(start = 20.dp, end = 20.dp, bottom = 20.dp, top = 4.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = { Prefs.change { it.copy(paneHidden = true) } }) { Text("Hide panel ›", color = Quiet, fontSize = 12.sp) }
+        }
         Row {
             ArtworkBox(e.artworkUrl, 84.dp, tile(e.feedUrl))
             Spacer(Modifier.width(14.dp))

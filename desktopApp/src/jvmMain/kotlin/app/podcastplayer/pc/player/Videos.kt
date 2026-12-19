@@ -58,6 +58,8 @@ data class VideoData(
     /** Where you got to in YouTube videos that aren't podcast episodes (those don't go to the phone). */
     val positions: Map<String, Long> = emptyMap(),
     val watched: Set<String> = emptySet(),
+    /** Per video: transcribe it (true) or just save it (false); missing = the Settings default. */
+    val transcribe: Map<String, Boolean> = emptyMap(),
 )
 
 /**
@@ -126,6 +128,7 @@ class Videos(private val lib: Library) {
     /** Saved videos without a transcript yet, for the helper: (episode, file, where the result goes). */
     fun transcribeJobs(): List<Triple<SyncEpisode, File, File>> =
         wanted().mapNotNull { e ->
+            if (!wantsTranscript(e.key)) return@mapNotNull null
             val f = saved(e.key) ?: return@mapNotNull null
             val out = transcriptFile(e.key)
             if (out.exists()) null else Triple(e, f, out)
@@ -177,8 +180,29 @@ class Videos(private val lib: Library) {
         }
     }
 
+    /** For saved videos: "Transcribed", "Waiting to transcribe" or "Not transcribing". */
+    fun transcriptState(key: String): String? = when {
+        saved(key) == null -> null
+        transcriptFile(key).exists() -> "Transcribed"
+        !wantsTranscript(key) -> "Not transcribing"
+        else -> "Waiting to transcribe"
+    }
+
+    fun wantsTranscript(key: String): Boolean = _data.value.transcribe[key] ?: Prefs.value.videoTranscribe
+
+    fun setTranscribe(key: String, on: Boolean) {
+        change { d -> d.copy(transcribe = d.transcribe + (key to on)) }
+        soon()
+    }
+
+    /** Progress of the video being saved (0..1), with its key. */
+    fun saving(): Pair<String, Float>? = _working.value?.let { (k, what) ->
+        Regex("""Saving the video (\d+)%""").find(what)?.groupValues?.get(1)?.toFloatOrNull()?.let { k to it / 100f }
+    }
+
     /** A video from the YouTube account (Watch Later, subscriptions): watch it, and with [keep] add it to the Videos list. */
-    fun addYouTube(v: YtVideo, keep: Boolean): SyncEpisode {
+    fun addYouTube(v: YtVideo, keep: Boolean, transcribe: Boolean? = null): SyncEpisode {
+        transcribe?.let { t -> change { d -> d.copy(transcribe = d.transcribe + (YouTube.episode(v).key to t)) } }
         val e = YouTube.episode(v)
         change { d ->
             val en = d.entries[e.key] ?: VideoEntry(e.key, source = YouTube.source(v), checkedAt = System.currentTimeMillis(), v = LOOKUP_VERSION)
@@ -259,7 +283,8 @@ class Videos(private val lib: Library) {
     /** Last resort: a YouTube search for the show and episode title, checked by title and length. */
     private fun search(e: SyncEpisode): VideoSource? {
         VideoTools.ensure()
-        val query = "ytsearch8:${e.podcastTitle} ${e.title}".take(200)
+        // Windows splits a program's argument at a double quote, so quotes are left out of the search.
+        val query = "ytsearch8:${e.podcastTitle} ${e.title}".replace(Regex("[\"“”]"), " ").take(200)
         val out = VideoTools.run(VideoTools.baseArgs() + listOf("--flat-playlist", "-J", query), 120)
         val root = Json.parseToJsonElement(out.substring(out.indexOf('{'))).jsonObject
         val results = root["entries"]?.jsonArray.orEmpty().mapNotNull { el ->
