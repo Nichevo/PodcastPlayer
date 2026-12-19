@@ -206,7 +206,7 @@ private fun EpisodeRow(e: SyncEpisode, now: NowPlaying, onClick: () -> Unit, onP
                 when {
                     playing && now.playing -> "playing"
                     e.played -> "played"
-                    e.positionMs > 0 && e.durationMs != null -> "${hm(e.durationMs - e.positionMs)} left"
+                    e.positionMs > 0 && (e.durationMs ?: 0) > 0 -> "${hm((e.durationMs ?: 0) - e.positionMs)} left"
                     else -> ""
                 },
                 color = Quiet, fontSize = 12.sp,
