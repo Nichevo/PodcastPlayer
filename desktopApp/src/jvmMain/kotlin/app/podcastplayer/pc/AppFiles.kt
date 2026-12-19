@@ -62,6 +62,11 @@ data class HelperConfig(
     val model: String = PcModels.default.id,
     /** The helper's own pause switch (separate from Forge's). */
     val paused: Boolean = false,
+    /** After transcribing, have a local Ollama model check ads and write chapters and a summary. */
+    val llmEnabled: Boolean = true,
+    /** The Ollama model to use; null picks the best one installed. */
+    val llmModel: String? = null,
+    val ollamaUrl: String = Ollama.DEFAULT_URL,
 ) {
     val dropboxConnected: Boolean get() = dropboxAppKey.isNotBlank() && dropboxRefreshToken.isNotBlank()
 

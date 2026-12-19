@@ -16,6 +16,12 @@ is off or paused, the phone transcribes by itself as before.
 4. In the helper, paste the same Dropbox app key as on the phone, sign in, and download a
    Whisper model (Large v3 Turbo is the default, 1.6 GB).
 
+5. Optional: run [Ollama](https://ollama.com) on the same PC with a chat model (for example
+   `ollama pull qwen3:14b`). The helper then has the model read each transcript: it checks for ads,
+   names chapters and writes a short summary. The helper picks the best installed model by itself,
+   or choose one under "Ads, chapters and summaries". Without Ollama, transcripts still go to the
+   phone, which finds ads with its own rules.
+
 Closing the window keeps the helper working in the system tray. Use the tray icon to open it again,
 pause it or quit.
 
@@ -26,12 +32,17 @@ Both use the Dropbox app folder the phone already exports to. Each side writes o
 | File | Written by | What it holds |
 |---|---|---|
 | `pc/wanted.json` | phone | Episodes it would like transcribed, most urgent first: Up Next, then the newest episodes of shows you usually play |
-| `pc/results/<key>.json` | PC | One transcript per episode, with the size of the audio file it came from |
+| `pc/results/<key>.json` | PC | One transcript per episode, with the size of the audio file it came from, and when Ollama read it: ad breaks, chapters and a summary |
 | `pc/status.json` | PC | Whether it's running, paused or working, written at least every 5 minutes |
 
 The phone checks every 30 minutes and when the app starts. It uses a transcript for ad marking only
 when the PC transcribed a file of exactly the same size as the phone's download, because ads are
-often inserted per download. Otherwise the transcript is kept for reading only.
+often inserted per download. Otherwise the transcript is kept for reading only, with its summary.
+
+When the model read the transcript, its ad breaks replace the phone's rule-based ones for that
+episode: sponsor reads and promos for other shows can be skipped automatically (where auto-skip is
+on), and the show asking for its own support is only offered as a skip. The model's chapters and
+summary show where the phone's own ones go (Player › Chapters, and the episode page).
 
 Files on the PC live in `%LOCALAPPDATA%\PodcastPlayer` (settings, models, logs and the pause file below).
 
@@ -56,8 +67,8 @@ a pause; its last-modified time is shown as the start of the pause.
 | `by` | string | `"another program"` | Who asked, shown in the helper and on the phone (max 40 characters) |
 | `reason` | string | none | Shown in the helper (max 200 characters) |
 | `until` | ISO 8601 time, or epoch seconds or milliseconds | none | When the pause ends by itself; without it, it lasts until the file is deleted |
-| `now` | boolean | `true` | `true` stops the running transcription at once (the Whisper server is stopped, which also frees its memory). `false` lets the current 10-minute piece finish, usually a few seconds |
-| `unload` | boolean | `true` | `true` frees graphics memory by stopping the Whisper server. `false` (with `now: false`) keeps the model loaded, idle, for a quick restart |
+| `now` | boolean | `true` | `true` stops the running work at once: the Whisper server is stopped (which also frees its memory) and a running Ollama request is cut off. `false` lets the current 10-minute piece or Ollama request finish, usually a few seconds |
+| `unload` | boolean | `true` | `true` frees graphics memory: stops the Whisper server and unloads the Ollama models the helper itself loaded (`keep_alive: 0`; other programs' models are left alone). `false` (with `now: false`) keeps them loaded, idle, for a quick restart |
 
 ```json
 { "by": "Render queue", "reason": "Video render", "until": "2026-12-19T18:30:00Z" }
@@ -96,8 +107,8 @@ file and a rename, so it's never read half-written.
 |---|---|
 | `v` | Format version, `1`. Fields may be added; existing ones keep their meaning unless `v` changes |
 | `app`, `pid` | Helper version and process id |
-| `busy`, `busySince` | `true` while Whisper is working on a piece |
-| `engine`, `model` | `"whisper"` and the model in use while busy, else `null` |
+| `busy`, `busySince` | `true` while Whisper is working on a piece or an Ollama request is running |
+| `engine`, `model` | `"whisper"` or `"ollama"` and the model in use while busy, else `null` |
 | `paused`, `pausedBy`, `pausedSince`, `pausedUntil` | The pause in force, from the pause file (ISO UTC; `pausedUntil` null = no end time) |
 | `pauseFileExpired` | The file is still there but its `until` has passed: delete it |
 | `ts` | When this was written. Older than about 2 minutes means the helper isn't running |

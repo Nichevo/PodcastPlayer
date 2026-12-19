@@ -1,6 +1,7 @@
 package app.podcastplayer.core.pc
 
 import app.podcastplayer.core.export.ExportManifest
+import app.podcastplayer.core.insights.AutoChapter
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -97,6 +98,14 @@ data class PcResult(
     val computeMs: Long = 0,
     val audioMs: Long = 0,
     val segments: List<PcSegment>,
+    /** The Ollama model that read the transcript, when it was read (phase 2). */
+    val llmModel: String? = null,
+    /** Ad breaks the model found; null when it didn't check (keep the phone's own detection). */
+    val ads: List<PcAd>? = null,
+    /** Chapters named by the model, in this file's times. */
+    val chapters: List<AutoChapter>? = null,
+    /** A few bullet points, one per line. */
+    val summary: String? = null,
 ) {
     fun toJson(): String = PcFiles.json.encodeToString(serializer(), this)
 
@@ -124,6 +133,8 @@ data class PcStatus(
     /** Audio minutes per minute of work, measured. */
     val timesRealTime: Float? = null,
     val model: String? = null,
+    /** The Ollama model checking ads and writing summaries, or null when that's off or Ollama isn't running. */
+    val llmModel: String? = null,
     /** The last problem, in words, or null. */
     val problem: String? = null,
 ) {
