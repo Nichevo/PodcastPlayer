@@ -39,6 +39,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.DpSize
@@ -51,6 +60,8 @@ import androidx.compose.ui.window.rememberWindowState
 import app.podcastplayer.core.export.DropboxAuth
 import app.podcastplayer.core.pc.LlmPass
 import app.podcastplayer.pc.player.Library
+import app.podcastplayer.pc.player.NewEpisodes
+import app.podcastplayer.pc.player.Offline
 import app.podcastplayer.pc.player.Player
 import app.podcastplayer.pc.player.PlayerApp
 import app.podcastplayer.pc.player.SyncLoop
@@ -93,6 +104,11 @@ fun main() = application {
     val sync = remember {
         SyncLoop(library, { engine.ui.value.config }, { player.playingKey }).also { syncRef[0] = it; it.start(scope) }
     }
+    val news = remember { NewEpisodes(library).also { it.start(scope) } }
+    remember {
+        engine.keepAudio = { key -> Offline.wanted(library, key) }
+        Offline.start(library, scope) { player.now.value.episode?.key }
+    }
     var visible by remember { mutableStateOf(true) }
     val ui by engine.ui.collectAsState()
     val now by player.now.collectAsState()
@@ -121,6 +137,7 @@ fun main() = application {
         title = "PodcastPlayer",
         icon = icon,
         state = windowState,
+        onKeyEvent = { ev -> ev.type == KeyEventType.KeyDown && shortcut(ev, player) },
     ) {
         MaterialTheme(colorScheme = colors) {
             val label = when {
@@ -128,9 +145,24 @@ fun main() = application {
                 ui.queue.isNotEmpty() -> "${ui.queue.size} waiting"
                 else -> null
             }
-            PlayerApp(library, player, sync, label) { HelperScreen(engine, ui) }
+            PlayerApp(library, player, sync, news, label) { HelperScreen(engine, ui) }
         }
     }
+}
+
+/**
+ * Player keys (when no text box has them): Space play/pause, ← / → back 15 s / on 30 s,
+ * Shift+← / Shift+→ slower / faster.
+ */
+private fun shortcut(ev: KeyEvent, player: Player): Boolean {
+    if (ev.isCtrlPressed || ev.isAltPressed || ev.isMetaPressed || player.now.value.episode == null) return false
+    when (ev.key) {
+        Key.Spacebar -> player.toggle()
+        Key.DirectionLeft -> if (ev.isShiftPressed) player.nudgeSpeed(up = false) else player.skip(-15_000)
+        Key.DirectionRight -> if (ev.isShiftPressed) player.nudgeSpeed(up = true) else player.skip(30_000)
+        else -> return false
+    }
+    return true
 }
 
 @Composable

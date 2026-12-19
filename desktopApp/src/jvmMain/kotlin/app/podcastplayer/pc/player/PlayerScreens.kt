@@ -18,6 +18,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
@@ -42,10 +45,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.podcastplayer.core.export.HtmlText
+import app.podcastplayer.core.feed.ParsedEpisode
 import app.podcastplayer.core.feed.ParsedPodcast
 import app.podcastplayer.core.insights.AutoChapter
 import app.podcastplayer.core.pc.LlmPass
+import app.podcastplayer.core.pc.PcAd
 import app.podcastplayer.core.pc.PcResult
+import app.podcastplayer.core.pc.PcSegment
 import app.podcastplayer.core.sync.SyncEpisode
 import app.podcastplayer.core.sync.SyncPodcast
 import kotlinx.coroutines.Dispatchers
@@ -66,7 +73,7 @@ private val Tiles = listOf(Color(0xFF7A6FF0), Color(0xFFE98E5B), Color(0xFF4FAE8
 
 private fun tile(key: String) = Tiles[(key.hashCode() and 0x7fffffff) % Tiles.size]
 
-enum class Tab(val label: String) { UP_NEXT("Up Next"), PODCASTS("Podcasts"), PROCESSING("Processing") }
+enum class Tab(val label: String) { UP_NEXT("Up Next"), NEW("New"), PODCASTS("Podcasts"), PROCESSING("Processing") }
 
 /** The whole player window: navigation, the page, the episode pane and the player bar. */
 @Composable
@@ -74,12 +81,14 @@ fun PlayerApp(
     lib: Library,
     player: Player,
     sync: SyncLoop,
+    news: NewEpisodes,
     processingLabel: String?,
     processing: @Composable () -> Unit,
 ) {
     val data by lib.data.collectAsState()
     val now by player.now.collectAsState()
     val syncStatus by sync.status.collectAsState()
+    val newState by news.state.collectAsState()
     var tab by remember { mutableStateOf(Tab.UP_NEXT) }
     var podcast by remember { mutableStateOf<SyncPodcast?>(null) }
     var selected by remember { mutableStateOf<String?>(null) }
@@ -87,10 +96,11 @@ fun PlayerApp(
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(Modifier.weight(1f).fillMaxWidth()) {
-            Nav(tab, data, processingLabel, syncStatus) { tab = it; if (it == Tab.PODCASTS) podcast = null }
+            Nav(tab, data, newState, processingLabel, syncStatus) { tab = it; if (it == Tab.PODCASTS) podcast = null }
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 when (tab) {
                     Tab.UP_NEXT -> UpNextPage(data, now, onSelect = { selected = it.key }, onPlay = { player.play(it) }, lib = lib, sync = sync)
+                    Tab.NEW -> NewPage(newState, lib, now, onSelect = { selected = it.key }, onPlay = { player.play(it) }, onRefresh = { news.refresh() }, sync = sync)
                     Tab.PODCASTS -> {
                         val p = podcast
                         if (p == null) PodcastsPage(data.podcasts) { podcast = it }
@@ -111,7 +121,7 @@ fun PlayerApp(
 // ---------- Navigation ----------
 
 @Composable
-private fun Nav(tab: Tab, data: LibraryData, processingLabel: String?, sync: SyncStatus, onTab: (Tab) -> Unit) {
+private fun Nav(tab: Tab, data: LibraryData, news: NewState, processingLabel: String?, sync: SyncStatus, onTab: (Tab) -> Unit) {
     Column(Modifier.width(220.dp).fillMaxHeight().background(Color(0xFFF7F6FD)).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(28.dp).background(Indigo, RoundedCornerShape(7.dp)))
@@ -122,6 +132,7 @@ private fun Nav(tab: Tab, data: LibraryData, processingLabel: String?, sync: Syn
         Tab.entries.forEach { t ->
             val count = when (t) {
                 Tab.UP_NEXT -> data.upNext.size.takeIf { it > 0 }?.toString()
+                Tab.NEW -> news.episodes.count { e -> !(data.episodes[e.key]?.played ?: e.played) && e.key !in data.upNext }.takeIf { it > 0 }?.toString()
                 Tab.PODCASTS -> data.podcasts.size.takeIf { it > 0 }?.toString()
                 Tab.PROCESSING -> processingLabel
             }
@@ -184,6 +195,8 @@ private fun UpNextPage(data: LibraryData, now: NowPlaying, onSelect: (SyncEpisod
 private fun EpisodeRow(e: SyncEpisode, now: NowPlaying, onClick: () -> Unit, onPlay: () -> Unit, actions: List<Pair<String, () -> Unit>>) {
     val playing = now.episode?.key == e.key
     val result by produceState<PcResult?>(null, e.key) { value = withContext(Dispatchers.IO) { Net.result(e.key) } }
+    val offline by Offline.have.collectAsState()
+    val downloading by Offline.downloading.collectAsState()
     Row(
         Modifier.fillMaxWidth().background(if (playing) Soft else Color.Transparent, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick).padding(10.dp),
@@ -195,10 +208,16 @@ private fun EpisodeRow(e: SyncEpisode, now: NowPlaying, onClick: () -> Unit, onP
             Text(e.title, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(listOfNotNull(e.podcastTitle.ifBlank { null }, e.durationMs?.let { hm(it) }, date(e.publishedAt)).joinToString(" · "), color = Quiet, fontSize = 12.sp)
             val r = result
-            if (r != null) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-                Chip("Transcript", Color(0xFFE3F4EC), Good)
-                r.ads?.let { if (it.isNotEmpty()) Chip("${it.size} ads", AdTint, AdText) }
-                if (r.summary != null) Chip("Summary", Soft, Indigo)
+            val saved = e.key in offline
+            val getting = downloading == e.key
+            if (r != null || saved || getting) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
+                if (r != null) {
+                    Chip("Transcript", Color(0xFFE3F4EC), Good)
+                    r.ads?.let { if (it.isNotEmpty()) Chip("${it.size} ads", AdTint, AdText) }
+                    if (r.summary != null) Chip("Summary", Soft, Indigo)
+                }
+                if (saved) Chip("On this PC", Soft, Quiet)
+                if (getting) Chip("Downloading…", Soft, Quiet)
             }
         }
         Column(horizontalAlignment = Alignment.End) {
@@ -222,6 +241,45 @@ private fun EpisodeRow(e: SyncEpisode, now: NowPlaying, onClick: () -> Unit, onP
 @Composable
 private fun Chip(text: String, bg: Color, fg: Color) {
     Text(text, fontSize = 11.sp, color = fg, modifier = Modifier.background(bg, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
+}
+
+// ---------- New ----------
+
+@Composable
+private fun NewPage(state: NewState, lib: Library, now: NowPlaying, onSelect: (SyncEpisode) -> Unit, onPlay: (SyncEpisode) -> Unit, onRefresh: () -> Unit, sync: SyncLoop) {
+    val data by lib.data.collectAsState()
+    var hidePlayed by remember { mutableStateOf(true) }
+    val list = state.episodes.map { data.episodes[it.key] ?: it }.filter { !hidePlayed || !it.played }
+    Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = 20.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("New", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { hidePlayed = !hidePlayed }) { Text(if (hidePlayed) "Show played" else "Hide played") }
+            TextButton(enabled = !state.checking, onClick = onRefresh) { Text(if (state.checking) "Checking…" else "Check now") }
+        }
+        Text(
+            when {
+                data.podcasts.isEmpty() -> "New episodes from your shows appear once the phone has synced."
+                state.checkedAt == 0L -> "Checking your shows' feeds…"
+                else -> "Last two weeks from ${data.podcasts.size} shows · checked ${ago(state.checkedAt)}" +
+                    (if (state.failed > 0) " · ${state.failed} feeds didn't load" else "")
+            },
+            color = Quiet, fontSize = 13.sp,
+        )
+        Spacer(Modifier.height(12.dp))
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            items(list, key = { it.key }) { e ->
+                val queued = e.key in data.upNext
+                EpisodeRow(
+                    e, now, onClick = { onSelect(e) }, onPlay = { lib.addToUpNext(e, next = true); onPlay(e); sync.soon() },
+                    actions = if (queued) listOf("In Up Next" to {}) else listOf(
+                        "Play next" to { lib.addToUpNext(e, next = true); sync.soon() },
+                        "+ Up Next" to { lib.addToUpNext(e, next = false); sync.soon() },
+                    ),
+                )
+            }
+        }
+    }
 }
 
 // ---------- Podcasts ----------
@@ -290,11 +348,20 @@ private fun PodcastPage(p: SyncPodcast, lib: Library, now: NowPlaying, onBack: (
 
 // ---------- Episode pane ----------
 
-private enum class PaneTab { TRANSCRIPT, SUMMARY, CHAPTERS }
+private enum class PaneTab { TRANSCRIPT, SUMMARY, CHAPTERS, NOTES }
 
 @Composable
 private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player) {
     val result by produceState<PcResult?>(null, e.key) { value = withContext(Dispatchers.IO) { Net.result(e.key) } }
+    // The feed's entry (show notes) and the publisher's transcript, for when the PC has none.
+    val feedEp by produceState<Result<ParsedEpisode?>?>(null, e.key) {
+        value = withContext(Dispatchers.IO) { runCatching { Net.feedEpisode(e.feedUrl, e.guid) } }
+    }
+    val feedTx by produceState<List<PcSegment>?>(null, e.key, result) {
+        value = if (result != null) emptyList() else withContext(Dispatchers.IO) {
+            runCatching { Net.feedTranscript(e.key, e.feedUrl, e.guid) }.getOrDefault(emptyList()).map { PcSegment(it.startMs, it.endMs, it.text) }
+        }
+    }
     var tab by remember(e.key) { mutableStateOf(PaneTab.TRANSCRIPT) }
     val isCurrent = now.episode?.key == e.key
     val pos = if (isCurrent) now.positionMs else e.positionMs
@@ -331,36 +398,72 @@ private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
         Spacer(Modifier.height(10.dp))
         val r = result
-        if (r == null) {
-            Text("No transcript on this PC for this episode yet. Episodes the helper processes from now on get one here.", color = Quiet, fontSize = 13.sp)
-            return@Column
-        }
         when (tab) {
-            PaneTab.TRANSCRIPT -> Transcript(r, pos, isCurrent && now.playing, ::jump)
-            PaneTab.SUMMARY -> Text(r.summary ?: "No summary for this episode (Ollama wasn't used when it was processed).", fontSize = 14.sp, color = if (r.summary == null) Quiet else Color.Unspecified)
-            PaneTab.CHAPTERS -> Chapters(r.chapters.orEmpty(), pos, ::jump)
+            PaneTab.TRANSCRIPT -> {
+                val publisher = feedTx
+                when {
+                    r != null -> Transcript(r.segments, r.ads.orEmpty(), pos, isCurrent && now.playing, ::jump)
+                    publisher == null -> Text("Looking for a transcript…", color = Quiet, fontSize = 13.sp)
+                    publisher.isNotEmpty() -> Column {
+                        Text("The publisher's transcript. Ads are marked once the helper has processed the episode.", color = Quiet, fontSize = 12.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Transcript(publisher, emptyList(), pos, isCurrent && now.playing, ::jump)
+                    }
+                    else -> Text("No transcript for this episode yet. Episodes the helper processes get one here.", color = Quiet, fontSize = 13.sp)
+                }
+            }
+            PaneTab.SUMMARY -> Text(
+                r?.summary ?: if (r == null) "The summary is written when the helper processes the episode." else "No summary for this episode (Ollama wasn't used when it was processed).",
+                fontSize = 14.sp, color = if (r?.summary == null) Quiet else Color.Unspecified,
+            )
+            PaneTab.CHAPTERS -> {
+                val feedChapters = feedEp?.getOrNull()?.inlineChapters.orEmpty().map { AutoChapter((it.startSeconds * 1000).toLong(), it.title) }
+                Chapters(r?.chapters?.takeIf { it.isNotEmpty() } ?: feedChapters, pos, ::jump)
+            }
+            PaneTab.NOTES -> Notes(feedEp)
         }
     }
 }
 
 @Composable
-private fun Transcript(r: PcResult, positionMs: Long, follow: Boolean, onJump: (Long) -> Unit) {
+private fun Notes(feedEp: Result<ParsedEpisode?>?) {
+    val ep = feedEp?.getOrNull()
+    val text = remember(ep) { ep?.showNotesHtml?.let { notesText(it) }.orEmpty() }
+    when {
+        feedEp == null -> Text("Loading the show notes…", color = Quiet, fontSize = 13.sp)
+        feedEp.isFailure -> Text("Couldn't load the feed: ${feedEp.exceptionOrNull()?.message}", color = Color(0xFFB3261E), fontSize = 13.sp)
+        text.isBlank() -> Text("No show notes for this episode.", color = Quiet, fontSize = 13.sp)
+        else -> SelectionContainer {
+            Text(text, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.verticalScroll(rememberScrollState()))
+        }
+    }
+}
+
+/** Show notes as plain reading text: Markdown links become "text (link)", emphasis marks go. */
+private fun notesText(html: String): String =
+    HtmlText.toMarkdown(html)
+        .replace(Regex("""\[([^\]]+)]\((\S+?)\)""")) { m -> if (m.groupValues[1] == m.groupValues[2]) m.groupValues[1] else "${m.groupValues[1]} (${m.groupValues[2]})" }
+        .replace("**", "")
+        .replace(Regex("""(?m)^- """), "• ")
+
+@Composable
+private fun Transcript(segments: List<PcSegment>, ads: List<PcAd>, positionMs: Long, follow: Boolean, onJump: (Long) -> Unit) {
     val state = rememberLazyListState()
-    val current = r.segments.indexOfLast { it.startMs <= positionMs }.coerceAtLeast(0)
-    LaunchedEffect(current, follow) { if (follow && r.segments.isNotEmpty()) state.animateScrollToItem((current - 2).coerceAtLeast(0)) }
-    val ads = r.ads.orEmpty()
+    val timed = segments.any { it.startMs > 0 }
+    val current = if (!timed) -1 else segments.indexOfLast { it.startMs <= positionMs }.coerceAtLeast(0)
+    LaunchedEffect(current, follow) { if (follow && current >= 0) state.animateScrollToItem((current - 2).coerceAtLeast(0)) }
     LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        itemsIndexed(r.segments) { i, s ->
+        itemsIndexed(segments) { i, s ->
             val ad = ads.firstOrNull { s.startMs >= it.startMs && s.startMs < it.endMs }
             val bg = when {
                 i == current -> Soft
                 ad != null -> AdTint
                 else -> Color.Transparent
             }
-            Row(Modifier.fillMaxWidth().background(bg, RoundedCornerShape(8.dp)).clickable { onJump(s.startMs) }.padding(8.dp)) {
-                Text(clock(s.startMs), color = Quiet, fontSize = 12.sp, modifier = Modifier.width(52.dp))
+            Row(Modifier.fillMaxWidth().background(bg, RoundedCornerShape(8.dp)).clickable(enabled = timed) { onJump(s.startMs) }.padding(8.dp)) {
+                if (timed) Text(clock(s.startMs), color = Quiet, fontSize = 12.sp, modifier = Modifier.width(52.dp))
                 Column {
-                    val firstOfAd = ad != null && (i == 0 || r.segments[i - 1].startMs < ad.startMs)
+                    val firstOfAd = ad != null && (i == 0 || segments[i - 1].startMs < ad.startMs)
                     if (ad != null && firstOfAd) {
                         Text("AD · ${hm(ad.endMs - ad.startMs)} · ${adKind(ad.kind)}", color = AdText, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
@@ -393,7 +496,6 @@ private fun Chapters(chapters: List<AutoChapter>, positionMs: Long, onJump: (Lon
 
 // ---------- Player bar ----------
 
-private val speeds = listOf(0.8f, 1f, 1.2f, 1.5f, 1.7f, 1.8f, 1.9f, 2f, 2.1f, 2.2f, 2.3f, 2.5f, 2.75f, 3f)
 
 @Composable
 private fun PlayerBar(now: NowPlaying, player: Player) {
@@ -444,7 +546,7 @@ private fun PlayerBar(now: NowPlaying, player: Player) {
         Box {
             OutlinedButton(enabled = e != null, onClick = { speedMenu = true }) { Text(speedLabel(now.speed)) }
             DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
-                speeds.forEach { s -> DropdownMenuItem(text = { Text(speedLabel(s)) }, onClick = { player.setSpeed(s); speedMenu = false }) }
+                SPEEDS.forEach { s -> DropdownMenuItem(text = { Text(speedLabel(s)) }, onClick = { player.setSpeed(s); speedMenu = false }) }
             }
         }
         Spacer(Modifier.width(8.dp))

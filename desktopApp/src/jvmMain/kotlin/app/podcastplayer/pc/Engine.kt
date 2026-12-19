@@ -16,6 +16,7 @@ import app.podcastplayer.core.pc.PcStatus
 import app.podcastplayer.core.pc.PcWanted
 import app.podcastplayer.core.transcript.Transcripts
 import app.podcastplayer.core.transcript.TranscriptSegment
+import app.podcastplayer.pc.player.Offline
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -69,6 +70,9 @@ class Engine {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _ui = MutableStateFlow(HelperUi(config = HelperConfig.load()))
     val ui: StateFlow<HelperUi> = _ui
+
+    /** Asked when an episode is done: true keeps its audio as the player's offline copy. */
+    @Volatile var keepAudio: (String) -> Boolean = { false }
     val forge = ForgeGate()
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
@@ -273,7 +277,9 @@ class Engine {
             Done.add(job.key, out.fromBackup)
             remoteDone = remoteDone + job.key
             partialFile.delete()
-            audio.delete()
+            // Keep the audio for listening when the episode is near the top of Up Next: it is the
+            // very file the ad times were found in.
+            if (!(keepAudio(job.key) && Offline.adopt(job.key, audio))) audio.delete()
             log("Done: $title (${durationMs / 60_000} min in ${computeMs / 1000} s)")
             _ui.update { it.copy(recent = (listOf(title) + it.recent).take(20)) }
         } catch (e: Exception) {
