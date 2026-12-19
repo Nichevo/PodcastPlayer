@@ -14,7 +14,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 data class SyncStatus(val lastAt: Long = 0, val phoneWrittenAt: Long = 0, val error: String? = null)
 
 /** Syncs with the phone every minute, and a few seconds after a pause or an Up Next change. */
-class SyncLoop(private val lib: Library, private val config: () -> HelperConfig, private val playing: () -> String?) {
+class SyncLoop(
+    private val lib: Library,
+    private val config: () -> HelperConfig,
+    private val playing: () -> String?,
+    private val stats: StatsData,
+) {
     private val _status = MutableStateFlow(SyncStatus())
     val status: StateFlow<SyncStatus> = _status
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -26,8 +31,10 @@ class SyncLoop(private val lib: Library, private val config: () -> HelperConfig,
             val c = config()
             if (c.dropboxConnected) {
                 try {
-                    lib.sync(Dropbox(c.dropboxAppKey, c.dropboxRefreshToken), playing())
+                    val dropbox = Dropbox(c.dropboxAppKey, c.dropboxRefreshToken)
+                    lib.sync(dropbox, playing())
                     _status.value = SyncStatus(System.currentTimeMillis(), lib.data.value.phone?.writtenAt ?: 0)
+                    stats.sync(dropbox)
                 } catch (e: Exception) {
                     _status.value = _status.value.copy(error = e.message ?: e.javaClass.simpleName)
                 }

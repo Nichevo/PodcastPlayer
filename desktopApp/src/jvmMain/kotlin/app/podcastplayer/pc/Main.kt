@@ -64,6 +64,7 @@ import app.podcastplayer.pc.player.NewEpisodes
 import app.podcastplayer.pc.player.Offline
 import app.podcastplayer.pc.player.Player
 import app.podcastplayer.pc.player.PlayerApp
+import app.podcastplayer.pc.player.StatsData
 import app.podcastplayer.pc.player.SyncLoop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -101,8 +102,9 @@ fun main() = application {
     val library = remember { Library() }
     val syncRef = remember { arrayOfNulls<SyncLoop>(1) }
     val player = remember { Player(library, scope) { syncRef[0]?.soon() } }
+    val statsData = remember { StatsData() }
     val sync = remember {
-        SyncLoop(library, { engine.ui.value.config }, { player.playingKey }).also { syncRef[0] = it; it.start(scope) }
+        SyncLoop(library, { engine.ui.value.config }, { player.playingKey }, statsData).also { syncRef[0] = it; it.start(scope) }
     }
     val news = remember { NewEpisodes(library).also { it.start(scope) } }
     remember {
@@ -145,7 +147,7 @@ fun main() = application {
                 ui.queue.isNotEmpty() -> "${ui.queue.size} waiting"
                 else -> null
             }
-            PlayerApp(library, player, sync, news, label) { HelperScreen(engine, ui) }
+            PlayerApp(library, player, sync, news, statsData, label) { HelperScreen(engine, ui) }
         }
     }
 }

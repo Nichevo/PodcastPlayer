@@ -51,6 +51,7 @@ import app.podcastplayer.core.feed.ParsedPodcast
 import app.podcastplayer.core.insights.AutoChapter
 import app.podcastplayer.core.pc.LlmPass
 import app.podcastplayer.core.pc.PcAd
+import app.podcastplayer.core.pc.PcFiles
 import app.podcastplayer.core.pc.PcResult
 import app.podcastplayer.core.pc.PcSegment
 import app.podcastplayer.core.sync.SyncEpisode
@@ -73,7 +74,7 @@ private val Tiles = listOf(Color(0xFF7A6FF0), Color(0xFFE98E5B), Color(0xFF4FAE8
 
 private fun tile(key: String) = Tiles[(key.hashCode() and 0x7fffffff) % Tiles.size]
 
-enum class Tab(val label: String) { UP_NEXT("Up Next"), NEW("New"), PODCASTS("Podcasts"), PROCESSING("Processing") }
+enum class Tab(val label: String) { UP_NEXT("Up Next"), NEW("New"), PODCASTS("Podcasts"), STATS("Stats"), PROCESSING("Processing") }
 
 /** The whole player window: navigation, the page, the episode pane and the player bar. */
 @Composable
@@ -82,6 +83,7 @@ fun PlayerApp(
     player: Player,
     sync: SyncLoop,
     news: NewEpisodes,
+    statsData: StatsData,
     processingLabel: String?,
     processing: @Composable () -> Unit,
 ) {
@@ -92,11 +94,37 @@ fun PlayerApp(
     var tab by remember { mutableStateOf(Tab.UP_NEXT) }
     var podcast by remember { mutableStateOf<SyncPodcast?>(null) }
     var selected by remember { mutableStateOf<String?>(null) }
+    // An episode opened from the stats that the library doesn't know (heard long ago).
+    var opened by remember { mutableStateOf<SyncEpisode?>(null) }
+    var recapYear by remember { mutableStateOf<Int?>(null) }
+    val statsState by statsData.state.collectAsState()
     val paneKey = selected ?: now.episode?.key ?: data.upNext.firstOrNull()
+    fun openFromStats(id: Long) {
+        val info = statsState.infos[id] ?: return
+        if (info.feedUrl.isBlank()) return
+        val key = PcFiles.key(info.feedUrl, info.guid)
+        opened = data.episodes[key] ?: SyncEpisode(
+            key = key, feedUrl = info.feedUrl, guid = info.guid, title = info.title, podcastTitle = info.podcastTitle,
+            publishedAt = info.publishedAt, durationMs = info.durationMs, played = info.played, favourite = info.favourite,
+            artworkUrl = data.podcasts.firstOrNull { it.feedUrl == info.feedUrl }?.artworkUrl,
+        )
+        selected = key
+    }
+    // Fill in the audio link for an episode opened from the stats, so it can be played.
+    LaunchedEffect(opened?.key) {
+        val o = opened ?: return@LaunchedEffect
+        if (o.audioUrl.isNotBlank()) return@LaunchedEffect
+        val fe = withContext(Dispatchers.IO) { runCatching { Net.feedEpisode(o.feedUrl, o.guid) }.getOrNull() } ?: return@LaunchedEffect
+        if (opened?.key == o.key) opened = o.copy(audioUrl = fe.audioUrl, artworkUrl = o.artworkUrl ?: fe.imageUrl)
+    }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(Modifier.weight(1f).fillMaxWidth()) {
-            Nav(tab, data, newState, processingLabel, syncStatus) { tab = it; if (it == Tab.PODCASTS) podcast = null }
+            Nav(tab, data, newState, processingLabel, syncStatus) {
+                tab = it
+                if (it == Tab.PODCASTS) podcast = null
+                if (it == Tab.STATS) { recapYear = null; selected = null }
+            }
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 when (tab) {
                     Tab.UP_NEXT -> UpNextPage(data, now, onSelect = { selected = it.key }, onPlay = { player.play(it) }, lib = lib, sync = sync)
@@ -106,11 +134,23 @@ fun PlayerApp(
                         if (p == null) PodcastsPage(data.podcasts) { podcast = it }
                         else PodcastPage(p, lib, now, onBack = { podcast = null }, onSelect = { selected = it.key }, onPlay = { player.play(it) }, sync = sync)
                     }
+                    Tab.STATS -> {
+                        val y = recapYear
+                        if (y != null) RecapScreen(statsState.stats, y, onBack = { recapYear = null }, onOpenEpisode = ::openFromStats)
+                        else StatsScreen(
+                            stats = statsState.stats,
+                            error = statsState.error.takeIf { statsState.stats == null },
+                            note = statsState.writtenAt.takeIf { it > 0 }?.let { "From the phone, ${ago(it)}" },
+                            onRetry = { statsData.refreshSoon(); sync.soon() },
+                            onOpenEpisode = ::openFromStats,
+                            onOpenRecap = { recapYear = it },
+                        )
+                    }
                     Tab.PROCESSING -> Column(Modifier.fillMaxSize()) { processing() }
                 }
             }
-            if (tab != Tab.PROCESSING && paneKey != null) {
-                val ep = data.episodes[paneKey] ?: now.episode?.takeIf { it.key == paneKey }
+            if (tab != Tab.PROCESSING && paneKey != null && (tab != Tab.STATS || selected != null)) {
+                val ep = data.episodes[paneKey] ?: now.episode?.takeIf { it.key == paneKey } ?: opened?.takeIf { it.key == paneKey }
                 if (ep != null) EpisodePane(ep, now, player)
             }
         }
@@ -134,6 +174,7 @@ private fun Nav(tab: Tab, data: LibraryData, news: NewState, processingLabel: St
                 Tab.UP_NEXT -> data.upNext.size.takeIf { it > 0 }?.toString()
                 Tab.NEW -> news.episodes.count { e -> !(data.episodes[e.key]?.played ?: e.played) && e.key !in data.upNext }.takeIf { it > 0 }?.toString()
                 Tab.PODCASTS -> data.podcasts.size.takeIf { it > 0 }?.toString()
+                Tab.STATS -> null
                 Tab.PROCESSING -> processingLabel
             }
             Row(

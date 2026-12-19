@@ -46,7 +46,9 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
     fun play(e: SyncEpisode) {
         val cur = _now.value.episode
         if (cur?.key == e.key) { toggle(); return }
+        if (e.audioUrl.isBlank() && lib.episode(e.key)?.audioUrl.isNullOrBlank()) return
         if (cur != null) stopCurrent()
+        lib.remember(e)
         val fresh = lib.episode(e.key) ?: e
         val start = if (fresh.played) 0 else fresh.positionMs
         val speed = lib.speedFor(fresh)
