@@ -75,12 +75,24 @@ class YouTube {
 
     fun refresh() { wake.trySend(Unit) }
 
-    /** Opens YouTube's sign-in in the video window's profile. */
+    /** Until then, the profile is checked often for a finished sign-in. */
+    @Volatile private var watchSignInUntil = 0L
+
+    /**
+     * Edge arguments for the profile. The local debugging port (127.0.0.1 only) lets the PC read
+     * the sign-in from a window that's open, so nothing has to be closed first.
+     */
+    fun browserArgs(): List<String> = listOf("--user-data-dir=${profile.absolutePath}", "--remote-debugging-port=0", "--no-first-run")
+
+    /** Opens YouTube's sign-in in the video window's profile; the lists are read once it's done. */
     fun signIn() {
         val url = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F"
         val edge = edge()
-        if (edge != null) ProcessBuilder(edge.absolutePath, "--user-data-dir=${profile.absolutePath}", "--no-first-run", url).start()
+        if (edge != null) ProcessBuilder(listOf(edge.absolutePath) + browserArgs() + url).start()
         else java.awt.Desktop.getDesktop().browse(URI(url))
+        watchSignInUntil = System.currentTimeMillis() + 15 * 60_000L
+        _lists.value = _lists.value.copy(error = null)
+        refresh()
     }
 
     /** Forgets the account: the profile (sign-in) and the lists. */
@@ -94,12 +106,18 @@ class YouTube {
     fun start(scope: CoroutineScope, videos: Videos) = scope.launch(Dispatchers.IO) {
         while (isActive) {
             val l = _lists.value
-            if (Prefs.value.youtubeAccount && File(profile, "Local State").exists() && System.currentTimeMillis() - l.checkedAt > 6 * 60 * 60_000L) check(videos)
-            if (withTimeoutOrNull(30 * 60_000L) { wake.receive() } != null && Prefs.value.youtubeAccount) check(videos)
+            val watching = System.currentTimeMillis() < watchSignInUntil
+            if (Prefs.value.youtubeAccount && File(profile, "Local State").exists() && (watching || System.currentTimeMillis() - l.checkedAt > 6 * 60 * 60_000L)) {
+                check(videos, quiet = watching)
+                if (_lists.value.signedIn) watchSignInUntil = 0
+            }
+            val wait = if (System.currentTimeMillis() < watchSignInUntil) 10_000L else 30 * 60_000L
+            if (withTimeoutOrNull(wait) { wake.receive() } != null && Prefs.value.youtubeAccount && System.currentTimeMillis() >= watchSignInUntil) check(videos)
         }
     }
 
-    private fun check(videos: Videos) {
+    /** [quiet]: while waiting for a sign-in, "not signed in yet" isn't shown as a problem. */
+    private fun check(videos: Videos, quiet: Boolean = false) {
         _busy.value = true
         try {
             val result = runCatching {
@@ -111,6 +129,7 @@ class YouTube {
                 YtLists(true, wl, subs, channels, System.currentTimeMillis())
             }
             val l = result.getOrElse { e ->
+                if (quiet && e is NotSignedIn) return
                 _lists.value.copy(checkedAt = System.currentTimeMillis(), error = e.message ?: e.javaClass.simpleName,
                     signedIn = (e as? NotSignedIn)?.let { false } ?: _lists.value.signedIn)
             }
@@ -155,8 +174,13 @@ class YouTube {
      * video window is open (the profile is in use).
      */
     private fun exportCookies() {
-        val edge = edge() ?: throw IOException("Microsoft Edge wasn't found")
         val portFile = File(profile, "DevToolsActivePort")
+        // A sign-in or video window that's open: read from it.
+        if (portFile.exists()) {
+            val open = runCatching { portFile.readLines().let { it[0].trim() to it[1].trim() } }.getOrNull()
+            if (open != null && runCatching { writeCookies("ws://127.0.0.1:${open.first}${open.second}") }.onFailure { if (it is NotSignedIn) throw it }.isSuccess) return
+        }
+        val edge = edge() ?: throw IOException("Microsoft Edge wasn't found")
         portFile.delete()
         val p = ProcessBuilder(
             edge.absolutePath, "--headless=new", "--user-data-dir=${profile.absolutePath}", "--remote-debugging-port=0",
@@ -165,11 +189,23 @@ class YouTube {
         try {
             val deadline = System.currentTimeMillis() + 20_000
             while (!portFile.exists() || portFile.readLines().size < 2) {
-                if (System.currentTimeMillis() > deadline) throw IOException("Close the video window, then try again (the browser profile is in use)")
+                if (System.currentTimeMillis() > deadline) throw IOException(
+                    "A YouTube window from an older version of the app is still open. Close it, then press Read my lists in Settings › Videos.",
+                )
                 Thread.sleep(200)
             }
             val (port, path) = portFile.readLines().let { it[0].trim() to it[1].trim() }
-            val text = cdp("ws://127.0.0.1:$port$path", """{"id":1,"method":"Storage.getCookies"}""")
+            writeCookies("ws://127.0.0.1:$port$path")
+        } finally {
+            p.descendants().forEach { it.destroyForcibly() }
+            p.destroyForcibly()
+            p.waitFor(5, TimeUnit.SECONDS)
+        }
+    }
+
+    private fun writeCookies(ws: String) {
+        run {
+            val text = cdp(ws, """{"id":1,"method":"Storage.getCookies"}""")
             val all = Json.parseToJsonElement(text).jsonObject["result"]?.jsonObject?.get("cookies")?.jsonArray.orEmpty()
             val wanted = all.map { it.jsonObject }.filter { c ->
                 val d = c.str("domain").orEmpty()
@@ -186,10 +222,6 @@ class YouTube {
                 ).joinToString("\t")
             }
             AppFiles.writeAtomic(cookies, "# Netscape HTTP Cookie File\n" + lines.joinToString("\n") + "\n")
-        } finally {
-            p.descendants().forEach { it.destroyForcibly() }
-            p.destroyForcibly()
-            p.waitFor(5, TimeUnit.SECONDS)
         }
     }
 
