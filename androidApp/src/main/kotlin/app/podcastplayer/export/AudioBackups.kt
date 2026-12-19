@@ -48,10 +48,16 @@ class AudioBackupRunner(private val context: Context, private val repo: Reposito
 
     data class Outcome(val uploaded: Int, val removed: Int, val failed: Int, val totalFiles: Int, val totalBytes: Long, val lastError: String?)
 
-    private fun manifestFile(target: ExportTarget): File {
+    internal fun manifestFile(target: ExportTarget): File {
         val name = MessageDigest.getInstance("SHA-256").digest(target.id.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
         return File(File(context.filesDir, "export").apply { mkdirs() }, "audio-$name.json")
     }
+
+    /** Episodes whose audio is already in the backup, with the file's path there. */
+    fun backedUp(target: ExportTarget): Map<Long, String> =
+        AudioManifest.parse(manifestFile(target).takeIf { it.exists() }?.readText()).files
+            .filterValues { it.unwantedSince == null }
+            .entries.associate { (path, r) -> r.episodeId to path }
 
     suspend fun candidates(mode: AudioBackupMode): List<AudioCandidate> = withContext(Dispatchers.IO) {
         if (mode == AudioBackupMode.OFF) return@withContext emptyList()

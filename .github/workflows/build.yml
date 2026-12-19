@@ -43,8 +43,8 @@ jobs:
           echo "SIGNING_STORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
           echo "available=true" >> "$GITHUB_OUTPUT"
 
-      - name: Shared tests
-        run: ./gradlew :shared:jvmTest --stacktrace
+      - name: Shared tests and PC helper compile
+        run: ./gradlew :shared:jvmTest :desktopApp:compileKotlinJvm --stacktrace
 
       - name: Android unit tests and debug build
         env:

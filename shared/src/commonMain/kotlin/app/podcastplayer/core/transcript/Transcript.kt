@@ -24,6 +24,13 @@ data class TranscriptSegment(
 object TranscriptSource {
     const val FEED = "feed"
     const val ON_DEVICE = "on-device"
+    /** Made by the PC helper from the same audio file the phone has: times match, ads can be found. */
+    const val PC = "pc"
+    /** Made by the PC helper from another copy of the episode: good to read, times may be off. */
+    const val PC_TEXT = "pc-text"
+
+    /** Transcribed from the phone's own file, so its times can be trusted for ads and clips. */
+    fun matchesFile(source: String?): Boolean = source == ON_DEVICE || source == PC
 }
 
 object Transcripts {

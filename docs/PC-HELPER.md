@@ -1,0 +1,125 @@
+# PC helper
+
+The PC helper is a small Windows app that transcribes episodes on the computer's graphics card
+and sends the transcripts back to the phone. A desktop GPU does an hour of audio in well under a
+minute, against many minutes on a phone. The phone and the PC each work on their own: when the PC
+is off or paused, the phone transcribes by itself as before.
+
+## Setting it up
+
+1. On the phone, set up the export to Dropbox (Settings › Export › Dropbox). For exact ad times,
+   also set Episode audio to "+ Up Next", so the PC can use the phone's own audio files.
+2. On the phone, turn on **Let the PC helper transcribe** under Settings › Export.
+3. On the PC, download `podcastplayer-pc-helper-windows` from the latest run of the
+   "PC helper (Windows)" workflow, unzip it anywhere and run `PodcastPlayer.exe`.
+   It needs an NVIDIA graphics card (RTX 30 series or newer) and its driver; nothing else.
+4. In the helper, paste the same Dropbox app key as on the phone, sign in, and download a
+   Whisper model (Large v3 Turbo is the default, 1.6 GB).
+
+Closing the window keeps the helper working in the system tray. Use the tray icon to open it again,
+pause it or quit.
+
+## How the phone and the PC talk
+
+Both use the Dropbox app folder the phone already exports to. Each side writes only its own files:
+
+| File | Written by | What it holds |
+|---|---|---|
+| `pc/wanted.json` | phone | Episodes it would like transcribed, most urgent first: Up Next, then the newest episodes of shows you usually play |
+| `pc/results/<key>.json` | PC | One transcript per episode, with the size of the audio file it came from |
+| `pc/status.json` | PC | Whether it's running, paused or working, written at least every 5 minutes |
+
+The phone checks every 30 minutes and when the app starts. It uses a transcript for ad marking only
+when the PC transcribed a file of exactly the same size as the phone's download, because ads are
+often inserted per download. Otherwise the transcript is kept for reading only.
+
+Files on the PC live in `%LOCALAPPDATA%\PodcastPlayer` (settings, models, logs and the pause file below).
+
+## Pausing from another program
+
+Another program that needs the graphics card (a render, an image generator, a GPU scheduler) can
+ask the helper to keep off it, with one file. There's nothing to install, no port and no password.
+Both programs must run as the same Windows user.
+
+- **Pause:** write `%LOCALAPPDATA%\PodcastPlayer\gpu-pause.json`.
+- **Resume:** delete that file, or let its `until` time pass.
+- **Status:** read `%LOCALAPPDATA%\PodcastPlayer\gpu-state.json`.
+
+### Pause file (the other program writes it)
+
+The helper is paused while the file exists. It can be empty; a file that isn't valid JSON still
+counts as a pause with the defaults. UTF-8 with or without a byte order mark. Overwrite it to change
+a pause; its last-modified time is shown as the start of the pause.
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `by` | string | `"another program"` | Who asked, shown in the helper and on the phone (max 40 characters) |
+| `reason` | string | none | Shown in the helper (max 200 characters) |
+| `until` | ISO 8601 time, or epoch seconds or milliseconds | none | When the pause ends by itself; without it, it lasts until the file is deleted |
+| `now` | boolean | `true` | `true` stops the running transcription at once (the Whisper server is stopped, which also frees its memory). `false` lets the current 10-minute piece finish, usually a few seconds |
+| `unload` | boolean | `true` | `true` frees graphics memory by stopping the Whisper server. `false` (with `now: false`) keeps the model loaded, idle, for a quick restart |
+
+```json
+{ "by": "Render queue", "reason": "Video render", "until": "2026-12-19T18:30:00Z" }
+```
+
+What happens:
+
+1. The helper checks for the file every 2 seconds.
+2. Running work stops as set by `now`. Nothing is lost: the episode resumes from the last finished
+   10-minute piece.
+3. While paused, the helper still reads the phone's list and reports its status, but runs nothing
+   on the graphics card. The phone sees the pause and transcribes by itself meanwhile.
+4. After the file goes, work restarts within about 10 seconds; the model loads again in a few seconds.
+
+The GPU can be counted as free when `gpu-state.json` shows `"paused": true` and `"busy": false`,
+or about 3 seconds after writing the file. A pause with no `until` lasts until the file is deleted,
+so a program that might crash while holding the GPU should give one, and rewrite the file with a
+later `until` to extend it. For bursts of short GPU jobs, one pause covering the burst is better
+than many.
+
+### State file (the helper writes it)
+
+Rewritten whenever its GPU use or pause state changes and at least once a minute, through a temp
+file and a rename, so it's never read half-written.
+
+```json
+{
+  "v": 1, "app": "1.0.12", "pid": 12345,
+  "busy": true, "busySince": "2026-12-19T04:18:04.120Z", "engine": "whisper", "model": "large-v3-turbo",
+  "paused": false, "pausedBy": null, "pausedSince": null, "pausedUntil": null,
+  "pauseFileExpired": false, "ts": "2026-12-19T04:18:04.121Z"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `v` | Format version, `1`. Fields may be added; existing ones keep their meaning unless `v` changes |
+| `app`, `pid` | Helper version and process id |
+| `busy`, `busySince` | `true` while Whisper is working on a piece |
+| `engine`, `model` | `"whisper"` and the model in use while busy, else `null` |
+| `paused`, `pausedBy`, `pausedSince`, `pausedUntil` | The pause in force, from the pause file (ISO UTC; `pausedUntil` null = no end time) |
+| `pauseFileExpired` | The file is still there but its `until` has passed: delete it |
+| `ts` | When this was written. Older than about 2 minutes means the helper isn't running |
+
+### Example (PowerShell)
+
+```powershell
+$dir   = Join-Path $env:LOCALAPPDATA 'PodcastPlayer'
+$pause = Join-Path $dir 'gpu-pause.json'
+$state = Join-Path $dir 'gpu-state.json'
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+
+$until = (Get-Date).ToUniversalTime().AddHours(2).ToString('o')
+@{ by = 'Render queue'; reason = 'Render job'; until = $until } | ConvertTo-Json | Set-Content -Path $pause -Encoding UTF8
+
+$deadline = (Get-Date).AddSeconds(15)
+do {
+  Start-Sleep -Milliseconds 500
+  $s = Get-Content $state -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+} until (($s.paused -and -not $s.busy) -or (Get-Date) -gt $deadline)
+
+# ... GPU work ...
+
+Remove-Item $pause -ErrorAction SilentlyContinue
+```

@@ -29,6 +29,7 @@ import app.podcastplayer.data.AppSettings
 import app.podcastplayer.data.DownloadState
 import app.podcastplayer.data.TranscriptEntity
 import app.podcastplayer.data.TranscriptStatus
+import app.podcastplayer.export.PcHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -179,7 +180,11 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val fetched = HashSet<Long>()
         while (true) {
             val entry = TranscribeQueue.build(applicationContext, settings, usual)
-                .firstOrNull { it.workable && it.episode.id !in tried && !(it.need == Need.FEED_FIRST && it.episode.id in fetched) }
+                .firstOrNull {
+                    it.workable && it.episode.id !in tried && !(it.need == Need.FEED_FIRST && it.episode.id in fetched) &&
+                        // The PC helper is running and has this one: it's much faster there.
+                        !(it.need != Need.FEED_FIRST && PcHelper.leaveToPc(applicationContext, it.episode.id))
+                }
                 ?: return null
             if (entry.need != Need.FEED_FIRST) return entry
             fetched += entry.episode.id

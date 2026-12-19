@@ -219,7 +219,11 @@ fun EpisodeScreen(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     when (transcript?.status) {
-                        TranscriptStatus.DONE -> "Transcript ready" + if (transcript!!.source == TranscriptSource.ON_DEVICE) " (made on this phone)" else ""
+                        TranscriptStatus.DONE -> "Transcript ready" + when (transcript!!.source) {
+                            TranscriptSource.ON_DEVICE -> " (made on this phone)"
+                            TranscriptSource.PC, TranscriptSource.PC_TEXT -> " (made on your PC)"
+                            else -> ""
+                        }
                         TranscriptStatus.WORKING -> "Transcribing… ${(transcript!!.progress * 100).toInt()}%"
                         TranscriptStatus.QUEUED -> "Waiting to transcribe"
                         TranscriptStatus.FAILED -> "Transcript failed: ${transcript!!.error ?: "unknown error"}"
@@ -234,7 +238,7 @@ fun EpisodeScreen(
                 }
             }
             if (adsMarked && ads != null) {
-                val onPhone = transcript?.status == TranscriptStatus.DONE && transcript?.source == TranscriptSource.ON_DEVICE
+                val onPhone = transcript?.status == TranscriptStatus.DONE && TranscriptSource.matchesFile(transcript?.source)
                 Text(
                     when {
                         ads.isNotEmpty() -> (if (ads.size == 1) "1 ad break" else "${ads.size} ad breaks") +

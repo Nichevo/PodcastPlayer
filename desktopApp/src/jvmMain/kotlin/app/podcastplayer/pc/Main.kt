@@ -1,0 +1,274 @@
+package app.podcastplayer.pc
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Tray
+import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
+import app.podcastplayer.core.export.DropboxAuth
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.launch
+import java.awt.Desktop
+import java.net.URI
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.Date
+
+private val Indigo = Color(0xFF2E2A6B)
+private val Lavender = Color(0xFF8F86FF)
+private val Accent = Color(0xFF5B52D6)
+private val Soft = Color(0xFFF1EFFD)
+private val Quiet = Color(0xFF6B6790)
+private val Warn = Color(0xFFFFF1DE)
+
+private val colors = lightColorScheme(
+    primary = Accent,
+    onPrimary = Color.White,
+    secondary = Lavender,
+    background = Color(0xFFFCFCFF),
+    surface = Color.White,
+    surfaceVariant = Soft,
+    onSurface = Color(0xFF1C1A33),
+    onSurfaceVariant = Quiet,
+)
+
+fun main() = application {
+    val engine = remember { Engine().also { it.start() } }
+    var visible by remember { mutableStateOf(true) }
+    val ui by engine.ui.collectAsState()
+    val icon = remember { AppIcon() }
+
+    Tray(
+        icon = icon,
+        tooltip = "PodcastPlayer helper",
+        onAction = { visible = true },
+        menu = {
+            Item("Open", onClick = { visible = true })
+            Item(if (ui.config.paused) "Resume" else "Pause", onClick = { engine.setConfig { it.copy(paused = !it.paused) } })
+            Item("Quit", onClick = { engine.stopAll(); exitApplication() })
+        },
+    )
+    // Closing the window keeps the helper working in the tray.
+    Window(
+        onCloseRequest = { visible = false },
+        visible = visible,
+        title = "PodcastPlayer helper",
+        icon = icon,
+        state = rememberWindowState(size = DpSize(760.dp, 820.dp)),
+    ) {
+        MaterialTheme(colorScheme = colors) { HelperScreen(engine, ui) }
+    }
+}
+
+@Composable
+private fun HelperScreen(engine: Engine, ui: HelperUi) {
+    Column(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text("Processing", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Text("Working ahead of your Up Next. Transcripts go to the phone through Dropbox.", color = Quiet)
+
+        ui.forgePause?.takeIf { it.active(System.currentTimeMillis()) }?.let { p ->
+            Banner(
+                "GPU in use by ${p.by} · waiting",
+                listOfNotNull(p.reason, "since ${time(p.sinceMs)}", p.untilMs?.let { "until ${time(it)}" }).joinToString(" · "),
+            )
+        }
+        if (ui.config.paused) Banner("Paused", "Nothing runs on the graphics card until you resume.")
+        ui.problem?.let { Banner("Problem", it) }
+
+        if (!ui.config.dropboxConnected) DropboxCard(engine, ui.config) else StatusCard(engine, ui)
+        ModelCard(engine, ui)
+        if (ui.config.dropboxConnected) QueueCard(ui)
+        Text("Settings, logs and Forge's pause file live in ${AppFiles.dir}", color = Quiet, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun Section(title: String, content: @Composable () -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold, color = Indigo)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun Banner(title: String, detail: String) {
+    Box(Modifier.fillMaxWidth().background(Warn, RoundedCornerShape(10.dp)).padding(12.dp)) {
+        Column {
+            Text(title, fontWeight = FontWeight.SemiBold, color = Color(0xFF7A4A0A))
+            Text(detail, fontSize = 13.sp, color = Color(0xFF7A4A0A))
+        }
+    }
+}
+
+@Composable
+private fun DropboxCard(engine: Engine, config: HelperConfig) {
+    var key by remember { mutableStateOf(config.dropboxAppKey) }
+    var code by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf<String?>(null) }
+    Section("Connect Dropbox") {
+        Text("Use the same Dropbox app key as the phone (Settings › Export on the phone), so both see the same folder.", color = Quiet, fontSize = 13.sp)
+        OutlinedTextField(key, { key = it.trim() }, label = { Text("App key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = key.isNotBlank(), onClick = {
+                val random = SecureRandom()
+                val verifier = DropboxAuth.verifier { random.nextInt(it) }
+                val challenge = DropboxAuth.challenge(verifier) { MessageDigest.getInstance("SHA-256").digest(it) }
+                engine.setConfig { it.copy(dropboxAppKey = key, dropboxVerifier = verifier) }
+                runCatching { Desktop.getDesktop().browse(URI(DropboxAuth.authorizeUrl(key, challenge))) }
+                    .onFailure { message = "Couldn't open the browser: ${it.message}" }
+            }) { Text("1. Open Dropbox") }
+        }
+        OutlinedTextField(code, { code = it.trim() }, label = { Text("2. Paste the code Dropbox shows") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Button(enabled = code.isNotBlank() && config.dropboxVerifier.isNotBlank(), onClick = {
+            GlobalScope.launch(Dispatchers.IO) {
+                message = try {
+                    val token = Dropbox.exchange(key, code, config.dropboxVerifier)
+                    engine.setConfig { it.copy(dropboxRefreshToken = token, dropboxVerifier = "") }
+                    engine.checkNow()
+                    null
+                } catch (e: Exception) {
+                    e.message
+                }
+            }
+        }) { Text("3. Connect") }
+        message?.let { Text(it, color = Color(0xFFB3261E), fontSize = 13.sp) }
+    }
+}
+
+@Composable
+private fun StatusCard(engine: Engine, ui: HelperUi) {
+    Section("Now") {
+        val working = ui.workingTitle
+        if (working != null) {
+            Text(working, fontWeight = FontWeight.Medium)
+            Text(ui.workingStep.orEmpty(), color = Quiet, fontSize = 13.sp)
+            LinearProgressIndicator(progress = { ui.workingProgress }, modifier = Modifier.fillMaxWidth())
+        } else {
+            Text(
+                when {
+                    !ui.modelInstalled -> "Download a model to start."
+                    ui.queue.isEmpty() -> "All caught up. Checked ${if (ui.lastCheck > 0) time(ui.lastCheck) else "not yet"}."
+                    else -> "${ui.queue.size} waiting"
+                },
+                color = Quiet,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            ui.timesRealTime?.let { Text("Speed: about ${it.toInt()}x real time", fontSize = 13.sp) }
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(onClick = { engine.checkNow() }) { Text("Check now") }
+            Button(onClick = { engine.setConfig { it.copy(paused = !it.paused) } }) { Text(if (ui.config.paused) "Resume" else "Pause") }
+        }
+        OutlinedButton(onClick = { engine.setConfig { it.copy(dropboxRefreshToken = "") } }) { Text("Disconnect Dropbox") }
+    }
+}
+
+@Composable
+private fun ModelCard(engine: Engine, ui: HelperUi) {
+    Section("Whisper model") {
+        PcModels.all.forEach { m ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = ui.config.model == m.id, onClick = { engine.setConfig { it.copy(model = m.id) } })
+                Text("${m.label} · ${m.approxMb} MB")
+            }
+        }
+        val d = ui.modelDownload
+        when {
+            d != null -> LinearProgressIndicator(progress = { d }, modifier = Modifier.fillMaxWidth())
+            !ui.modelInstalled -> Button(onClick = { engine.downloadModel() }) { Text("Download model") }
+            else -> Text("Installed", color = Quiet, fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun QueueCard(ui: HelperUi) {
+    Section("Up next for the PC") {
+        if (ui.queue.isEmpty()) Text("Nothing waiting.", color = Quiet, fontSize = 13.sp)
+        ui.queue.take(12).forEach { j ->
+            Row {
+                Column(Modifier.weight(1f)) {
+                    Text(j.title.ifBlank { "Untitled episode" }, fontSize = 14.sp)
+                    Text(j.podcastTitle, color = Quiet, fontSize = 12.sp)
+                }
+                Text(if (j.reason == "up-next") "Up Next" else "Usual show", color = Quiet, fontSize = 12.sp, modifier = Modifier.width(90.dp))
+            }
+        }
+        if (ui.recent.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text("Sent to the phone", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+            ui.recent.take(8).forEach { Text("✓ $it", fontSize = 13.sp, color = Quiet) }
+        }
+    }
+}
+
+private fun time(ms: Long): String = SimpleDateFormat("HH:mm").format(Date(ms))
+
+/** The app icon: two play triangles on indigo. */
+private class AppIcon : Painter() {
+    override val intrinsicSize = Size(64f, 64f)
+    override fun DrawScope.onDraw() {
+        drawRoundRect(Indigo, cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.width * 0.22f))
+        fun tri(x: Float, c: Color) = drawPath(Path().apply {
+            moveTo(size.width * x, size.height * 0.28f)
+            lineTo(size.width * (x + 0.3f), size.height * 0.5f)
+            lineTo(size.width * x, size.height * 0.72f)
+            close()
+        }, c)
+        tri(0.22f, Color.White)
+        tri(0.44f, Lavender)
+    }
+}

@@ -38,7 +38,7 @@ object TranscribeQueue {
         t == null -> Have.NOTHING
         t.status == TranscriptStatus.QUEUED -> Have.QUEUED
         t.status == TranscriptStatus.WORKING -> Have.WORKING
-        t.status == TranscriptStatus.DONE -> if (t.source == TranscriptSource.ON_DEVICE) Have.ON_DEVICE else Have.FEED
+        t.status == TranscriptStatus.DONE -> if (TranscriptSource.matchesFile(t.source)) Have.ON_DEVICE else Have.FEED
         t.source == TranscriptSource.FEED -> Have.FEED_FAILED
         else -> Have.ON_DEVICE_FAILED
     }
