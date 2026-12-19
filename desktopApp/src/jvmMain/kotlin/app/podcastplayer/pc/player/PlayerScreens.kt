@@ -238,7 +238,7 @@ fun PlayerApp(
                         val start = if (YouTube.isYouTubeOnly(e)) videos.positionOf(e.key) else (lib.episode(e.key) ?: e).let { if (it.played) 0 else it.positionMs }
                         videoServer.open(e, start)
                     })
-                    Tab.NEW -> NewPage(newState, lib, now, statsState, videos, onSelect = { selected = it.key }, onPlay = { player.play(it) }, onRefresh = { news.refresh() }, sync = sync)
+                    Tab.NEW -> NewPage(newState, lib, now, statsState, videos, youtube, onSelect = { selected = it.key }, onPlay = { player.play(it) }, onRefresh = { news.refresh() }, sync = sync)
                     Tab.PODCASTS -> {
                         val p = podcast
                         if (p == null) PodcastsPage(data.podcasts) { podcast = it }
@@ -423,7 +423,7 @@ private enum class Length(val label: String, val range: LongRange?) {
 private enum class Sort(val label: String) { NEWEST("Newest"), OLDEST("Oldest"), SHORTEST("Shortest"), LONGEST("Longest") }
 
 @Composable
-private fun NewPage(state: NewState, lib: Library, now: NowPlaying, stats: StatsState, videos: Videos, onSelect: (SyncEpisode) -> Unit, onPlay: (SyncEpisode) -> Unit, onRefresh: () -> Unit, sync: SyncLoop) {
+private fun NewPage(state: NewState, lib: Library, now: NowPlaying, stats: StatsState, videos: Videos, youtube: YouTube, onSelect: (SyncEpisode) -> Unit, onPlay: (SyncEpisode) -> Unit, onRefresh: () -> Unit, sync: SyncLoop) {
     val data by lib.data.collectAsState()
     val prefs by Prefs.flow.collectAsState()
     val videoData by videos.data.collectAsState()
@@ -431,6 +431,9 @@ private fun NewPage(state: NewState, lib: Library, now: NowPlaying, stats: Stats
     var hideQueued by remember { mutableStateOf(false) }
     var usualOnly by remember { mutableStateOf(false) }
     var videoOnly by remember { mutableStateOf(false) }
+    var notWatchedYt by remember { mutableStateOf(false) }
+    val yt by youtube.lists.collectAsState()
+    val ytWatched = yt.watchedIds
     var show by remember { mutableStateOf<String?>(null) }
     var whenF by remember { mutableStateOf(When.ALL) }
     var length by remember { mutableStateOf(Length.ANY) }
@@ -443,6 +446,7 @@ private fun NewPage(state: NewState, lib: Library, now: NowPlaying, stats: Stats
         (!hidePlayed || !e.played) && (!hideQueued || e.key !in data.upNext) &&
             (!usualOnly || e.feedUrl in usual) && (show == null || e.feedUrl == show) &&
             (!videoOnly || videoData.entries[e.key]?.source != null) &&
+            (!notWatchedYt || videoData.entries[e.key]?.source?.youtubeId?.let { it !in ytWatched } ?: true) &&
             (whenF.days?.let { e.publishedAt >= nowMs - it * 24 * 60 * 60_000L } ?: true) &&
             (length.range?.let { r -> e.durationMs?.let { it in r } ?: false } ?: true) &&
             (query.isBlank() || e.title.contains(query.trim(), true) || e.podcastTitle.contains(query.trim(), true))
@@ -477,6 +481,7 @@ private fun NewPage(state: NewState, lib: Library, now: NowPlaying, stats: Stats
             Toggle("Not in Up Next", hideQueued) { hideQueued = !hideQueued }
             Toggle("My usual shows", usualOnly) { usualOnly = !usualOnly }
             Toggle("Has video", videoOnly) { videoOnly = !videoOnly }
+            if (yt.history.isNotEmpty()) Toggle("Not watched on YouTube", notWatchedYt) { notWatchedYt = !notWatchedYt }
         }
         Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -485,9 +490,9 @@ private fun NewPage(state: NewState, lib: Library, now: NowPlaying, stats: Stats
             Picker(whenF.label, When.entries.map { it to it.label }) { whenF = it }
             Picker(length.label, Length.entries.map { it to it.label }) { length = it }
             Picker("Sort: ${sort.label}", Sort.entries.map { it to it.label }) { sort = it }
-            if (!hidePlayed || hideQueued || usualOnly || videoOnly || show != null || whenF != When.ALL || length != Length.ANY || query.isNotBlank()) {
+            if (!hidePlayed || hideQueued || usualOnly || videoOnly || notWatchedYt || show != null || whenF != When.ALL || length != Length.ANY || query.isNotBlank()) {
                 TextButton(onClick = {
-                    hidePlayed = true; hideQueued = false; usualOnly = false; videoOnly = false; show = null
+                    hidePlayed = true; hideQueued = false; usualOnly = false; videoOnly = false; notWatchedYt = false; show = null
                     whenF = When.ALL; length = Length.ANY; sort = Sort.NEWEST; query = ""
                 }) { Text("Clear filters", color = Quiet) }
             }
@@ -573,9 +578,11 @@ private fun VideosPage(videos: Videos, youtube: YouTube, now: NowPlaying, onSele
             Toggle("YouTube Watch Later" + (yt.watchLater.size.takeIf { it > 0 }?.let { " $it" } ?: ""), section == 1) { section = 1 }
             Spacer(Modifier.width(6.dp))
             Toggle("YouTube subscriptions", section == 2) { section = 2 }
+            Spacer(Modifier.width(6.dp))
+            Toggle("YouTube history", section == 3) { section = 3 }
         }
         if (section != 0) {
-            YouTubeList(youtube, videos, if (section == 1) yt.watchLater else yt.subscriptions, onWatch)
+            YouTubeList(youtube, videos, when (section) { 1 -> yt.watchLater; 2 -> yt.subscriptions; else -> yt.history }, onWatch, isHistory = section == 3)
             return@Column
         }
         Text(
