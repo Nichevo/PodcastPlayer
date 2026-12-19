@@ -11,6 +11,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.podcastplayer.PodcastApp
+import app.podcastplayer.core.export.AudioBackupMode
 import app.podcastplayer.core.insights.AutoChapters
 import app.podcastplayer.core.pc.LlmPass
 import app.podcastplayer.core.pc.PcAiAds
@@ -120,26 +121,37 @@ object PcHelper {
                 val key = PcFiles.keyOf(path) ?: return@forEach
                 val local = File(cache, "$key.json")
                 if (!local.exists()) target.readText(path)?.let { local.writeText(it) }
-                // Tidy the shared folder: the phone keeps its own copy until it's used.
-                target.delete(path)
+                // Tidy the shared folder once the phone has its own copy (kept until it's used).
+                if (local.exists()) target.delete(path)
             }
             var imported = 0
-            cache.listFiles().orEmpty().forEach { f ->
+            val used = File(cache, "used").apply { mkdirs() }
+            cache.listFiles().orEmpty().filter { it.isFile }.forEach { f ->
                 val r = PcResult.parse(runCatching { f.readText() }.getOrNull())
                 if (r == null) { f.delete(); return@forEach }
                 when (import(app, r)) {
-                    true -> { imported++; f.delete() }
+                    // Kept a while: if something replaces the transcript before it's final, it's put back.
+                    true -> { imported++; f.copyTo(File(used, f.name), overwrite = true); f.delete() }
                     false -> f.delete()
                     null -> if (System.currentTimeMillis() - f.lastModified() > PcImport.KEEP_MS) f.delete()
                 }
+            }
+            used.listFiles().orEmpty().forEach { f ->
+                if (System.currentTimeMillis() - f.lastModified() > PcImport.KEEP_MS) { f.delete(); return@forEach }
+                val r = PcResult.parse(runCatching { f.readText() }.getOrNull()) ?: run { f.delete(); return@forEach }
+                if (lost(app, r) && import(app, r) == true) imported++
             }
 
             // 3. What the phone wants next, in its own order.
             val usual = TranscribeQueue.usualShows(context)
             val backups = AudioBackupRunner(context, repo).backedUp(target)
             val podcasts = repo.db.podcasts().all().associateBy { it.id }
+            val waitForCopy = settings.export.audio == AudioBackupMode.KEPT_AND_UP_NEXT.name
             val jobs = TranscribeQueue.build(context, settings, usual)
                 .filter { it.need == Need.TRANSCRIBE || it.need == Need.UPGRADE }
+                // With Up Next audio backed up, the PC waits for the phone's own copy of a downloaded
+                // episode: the publisher's copy has other ads, so its ad times wouldn't fit the phone's file.
+                .filterNot { waitForCopy && it.tier == Tier.UP_NEXT && it.downloaded && it.episode.id !in backups }
                 // Already done by the PC from another copy: only worth redoing from the phone's own file.
                 .filterNot { it.transcript?.source == TranscriptSource.PC_TEXT && it.episode.id !in backups }
                 .mapNotNull { en ->
@@ -200,6 +212,14 @@ object PcHelper {
             }
             PcMatch.WAIT -> null
         }
+    }
+
+    /** True when a PC transcript the phone used is gone (replaced by an unfinished run). */
+    private suspend fun lost(app: PodcastApp, r: PcResult): Boolean {
+        val db = app.repository.db
+        val podcast = db.podcasts().byFeedUrl(r.feedUrl) ?: return false
+        val e = db.episodes().find(podcast.id, r.guid, "\u0000") ?: return false
+        return db.transcripts().get(e.id)?.status != TranscriptStatus.DONE
     }
 
     /** The PC model's summary and chapters, shown where the phone's own (Gemini Nano) ones go. */
