@@ -1,0 +1,241 @@
+package app.podcastplayer.pc.player
+
+import app.podcastplayer.core.feed.ParsedPodcast
+import app.podcastplayer.core.sync.SyncEpisode
+import app.podcastplayer.core.sync.SyncFiles
+import app.podcastplayer.core.video.VideoFinder
+import app.podcastplayer.core.video.VideoSource
+import app.podcastplayer.pc.AppFiles
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import java.io.File
+import java.io.IOException
+
+/** What the PC knows about one episode's video. */
+@Serializable
+data class VideoEntry(
+    val key: String,
+    /** Null once looked for and not found. */
+    val source: VideoSource? = null,
+    val checkedAt: Long = 0,
+    /** Name of the saved file in the video folder. */
+    val file: String? = null,
+    val error: String? = null,
+    val failedAt: Long = 0,
+)
+
+/** A show's YouTube channel, once looked for (null id: none found). */
+@Serializable
+data class ShowChannel(val channelId: String? = null, val checkedAt: Long = 0)
+
+@Serializable
+data class VideoData(
+    val entries: Map<String, VideoEntry> = emptyMap(),
+    val channels: Map<String, ShowChannel> = emptyMap(),
+    /** Episodes picked for the Videos page by hand, in order. */
+    val list: List<String> = emptyList(),
+    /** Episodes kept as SyncEpisode, for the ones picked from outside the library. */
+    val episodes: Map<String, SyncEpisode> = emptyMap(),
+)
+
+/**
+ * Video versions of episodes, PC only: finds them ([VideoFinder]), saves them ahead (the top of
+ * Up Next and the Videos list) so watching starts at once with no buffering, and hands saved ones
+ * to the helper to transcribe. Files live in `video\`; transcripts in `video-results\`.
+ */
+class Videos(private val lib: Library) {
+    private val file = File(AppFiles.dir, "videos.json")
+    private val _data = MutableStateFlow(load())
+    val data: StateFlow<VideoData> = _data
+    private val _working = MutableStateFlow<Pair<String, String>?>(null)
+    /** The episode being looked up or saved, and what's happening ("Saving 42%"). */
+    val working: StateFlow<Pair<String, String>?> = _working
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val channelFeeds = HashMap<String, Pair<Long, List<app.podcastplayer.core.video.ChannelVideo>>>()
+
+    val folder: File get() = File(AppFiles.dir, "video").apply { mkdirs() }
+    val resultsFolder: File get() = File(AppFiles.dir, "video-results").apply { mkdirs() }
+
+    private fun load(): VideoData =
+        runCatching { SyncFiles.json.decodeFromString(VideoData.serializer(), file.readText()) }.getOrDefault(VideoData())
+
+    @Synchronized
+    private fun change(block: (VideoData) -> VideoData) {
+        val next = block(_data.value)
+        if (next == _data.value) return
+        _data.value = next
+        runCatching { AppFiles.writeAtomic(file, SyncFiles.json.encodeToString(VideoData.serializer(), next)) }
+    }
+
+    fun soon() { wake.trySend(Unit) }
+
+    fun entry(key: String): VideoEntry? = _data.value.entries[key]
+
+    /** The saved video file, if there is one. */
+    fun saved(key: String): File? = entry(key)?.file?.let { File(folder, it) }?.takeIf { it.exists() && it.length() > 0 }
+
+    /** The video's own transcript (made from the saved file), if there is one. */
+    fun transcriptFile(key: String): File = File(resultsFolder, "$key.json")
+
+    /** Adds an episode to the Videos list (and saves its video soon). */
+    fun add(e: SyncEpisode) {
+        change { d -> if (e.key in d.list) d else d.copy(list = d.list + e.key, episodes = d.episodes + (e.key to e)) }
+        soon()
+    }
+
+    fun remove(key: String) = change { d -> d.copy(list = d.list - key) }
+
+    fun isListed(key: String) = key in _data.value.list
+
+    /** Looks again (and tries saving again) for an episode. */
+    fun retry(key: String) {
+        change { d -> d.copy(entries = d.entries - key) }
+        soon()
+    }
+
+    /** Episodes the Videos page shows: the hand-picked list, then Up Next episodes that have a video. */
+    fun page(): List<SyncEpisode> {
+        val d = _data.value
+        val picked = d.list.mapNotNull { lib.episode(it) ?: d.episodes[it] }
+        val upNext = lib.data.value.queue().filter { d.entries[it.key]?.source != null && it.key !in d.list }
+        return picked + upNext
+    }
+
+    /** Saved videos without a transcript yet, for the helper: (episode, file, where the result goes). */
+    fun transcribeJobs(): List<Triple<SyncEpisode, File, File>> =
+        wanted().mapNotNull { e ->
+            val f = saved(e.key) ?: return@mapNotNull null
+            val out = transcriptFile(e.key)
+            if (out.exists()) null else Triple(e, f, out)
+        }
+
+    /** What should have its video saved: the Videos list and the top of Up Next. */
+    private fun wanted(): List<SyncEpisode> {
+        val d = _data.value
+        val picked = d.list.mapNotNull { lib.episode(it) ?: d.episodes[it] }
+        return (picked + lib.data.value.queue().take(UP_NEXT_SAVE)).distinctBy { it.key }
+    }
+
+    fun start(scope: CoroutineScope) = scope.launch(Dispatchers.IO) {
+        launch { lib.data.map { it.upNext.take(UP_NEXT_SAVE) }.distinctUntilChanged().collect { soon() } }
+        while (isActive) {
+            runCatching { prune() }
+            val now = System.currentTimeMillis()
+            val todo = wanted()
+            // 1. Look for videos not looked for lately.
+            val look = todo.firstOrNull { e -> entry(e.key)?.let { now - it.checkedAt > RECHECK_MS && it.source == null } ?: true }
+            if (look != null) {
+                _working.value = look.key to "Looking for the video"
+                val src = runCatching { find(look) }.getOrNull()
+                change { d -> d.copy(entries = d.entries + (look.key to (d.entries[look.key] ?: VideoEntry(look.key)).copy(source = src, checkedAt = now))) }
+                _working.value = null
+                continue
+            }
+            // 2. Save the ones found.
+            val save = todo.firstOrNull { e ->
+                val en = entry(e.key)
+                en?.source != null && saved(e.key) == null && now - en.failedAt > RETRY_MS
+            }
+            if (save != null) {
+                val en = entry(save.key)!!
+                try {
+                    val name = download(save, en.source!!)
+                    change { d -> d.copy(entries = d.entries + (save.key to en.copy(file = name, error = null, failedAt = 0))) }
+                } catch (e: Exception) {
+                    change { d -> d.copy(entries = d.entries + (save.key to en.copy(error = e.message ?: e.javaClass.simpleName, failedAt = System.currentTimeMillis()))) }
+                } finally {
+                    _working.value = null
+                }
+                continue
+            }
+            withTimeoutOrNull(10 * 60_000L) { wake.receive() }
+        }
+    }
+
+    /** The episode's video: in the feed, linked in the notes, or on the show's YouTube channel. */
+    private fun find(e: SyncEpisode): VideoSource? {
+        val feed = runCatching { Net.feed(e.feedUrl) }.getOrNull() ?: return null
+        val fe = feed.episodes.firstOrNull { it.guid == e.guid } ?: return null
+        VideoFinder.fromFeed(fe)?.let { return it }
+        VideoFinder.fromNotes(fe)?.let { return it }
+        val channel = channelOf(e.feedUrl, feed) ?: return null
+        val now = System.currentTimeMillis()
+        val uploads = channelFeeds[channel]?.takeIf { now - it.first < 60 * 60_000 }?.second
+            ?: VideoFinder.parseChannelFeed(Net.bytes(VideoFinder.channelFeedUrl(channel)).toString(Charsets.UTF_8))
+                .also { channelFeeds[channel] = now to it }
+        return VideoFinder.match(fe, uploads)?.let { VideoSource.youtube(it.id, it.title, "channel") }
+    }
+
+    /** The show's YouTube channel, from links in the feed; looked up once a week. */
+    private fun channelOf(feedUrl: String, feed: ParsedPodcast): String? {
+        val known = _data.value.channels[feedUrl]
+        if (known != null && System.currentTimeMillis() - known.checkedAt < CHANNEL_RECHECK_MS) return known.channelId
+        val texts = listOf(feed.description, feed.link) + feed.episodes.take(10).map { it.showNotesHtml }
+        val id = VideoFinder.channelIds(*texts.toTypedArray()).firstOrNull()
+            ?: VideoFinder.handles(*texts.toTypedArray()).firstOrNull()?.let { h ->
+                runCatching { VideoFinder.channelIdFromPage(Net.bytes("https://www.youtube.com/$h", 4L * 1024 * 1024).toString(Charsets.UTF_8)) }.getOrNull()
+            }
+        change { d -> d.copy(channels = d.channels + (feedUrl to ShowChannel(id, System.currentTimeMillis()))) }
+        return id
+    }
+
+    /** Saves the video into the video folder; returns the file's name. */
+    private fun download(e: SyncEpisode, src: VideoSource): String {
+        _working.value = e.key to "Saving the video"
+        if (src.kind == VideoSource.KIND_FILE) {
+            val ext = src.url.substringBefore('?').substringAfterLast('.', "mp4").lowercase().takeIf { it.matches(Regex("[a-z0-9]{2,4}")) } ?: "mp4"
+            val name = "${e.key}.$ext"
+            Net.download(src.url, File(folder, name))
+            return name
+        }
+        VideoTools.ensure()
+        val cmd = VideoTools.baseArgs() + listOf(
+            // H.264 up to 1080p plays everywhere; anything else as a fallback.
+            "-f", "bv*[height<=1080][vcodec^=avc1]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b",
+            "--merge-output-format", "mp4",
+            "-o", File(folder, "${e.key}.%(ext)s").absolutePath,
+            src.url,
+        )
+        val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
+        var last = ""
+        p.inputStream.bufferedReader().useLines { lines ->
+            lines.forEach { line ->
+                last = line
+                Regex("""\[download]\s+([\d.]+)%""").find(line)?.let { m -> _working.value = e.key to "Saving the video ${m.groupValues[1].substringBefore('.')}%" }
+            }
+        }
+        if (p.waitFor() != 0) throw IOException(last.substringAfter("ERROR:").trim().ifBlank { "yt-dlp failed" })
+        return folder.listFiles { f -> f.nameWithoutExtension == e.key && f.extension in setOf("mp4", "webm", "mkv") }?.firstOrNull()?.name
+            ?: throw IOException("The saved video wasn't found")
+    }
+
+    /** Deletes saved videos that are no longer wanted and were last touched over two days ago. */
+    private fun prune() {
+        val keep = wanted().map { it.key }.toSet() + lib.data.value.upNext.take(UP_NEXT_KEEP)
+        val cutoff = System.currentTimeMillis() - 2 * 24 * 60 * 60_000L
+        folder.listFiles().orEmpty().forEach { f ->
+            val key = f.name.substringBefore('.')
+            if (key !in keep && f.lastModified() < cutoff) f.delete()
+        }
+        change { d -> d.copy(entries = d.entries.mapValues { (k, v) -> if (v.file != null && !File(folder, v.file).exists()) v.copy(file = null) else v }) }
+    }
+
+    companion object {
+        /** How many at the top of Up Next get their video saved ahead. */
+        const val UP_NEXT_SAVE = 3
+        private const val UP_NEXT_KEEP = 6
+        private const val RECHECK_MS = 6 * 60 * 60_000L
+        private const val CHANNEL_RECHECK_MS = 7 * 24 * 60 * 60_000L
+        private const val RETRY_MS = 60 * 60_000L
+    }
+}

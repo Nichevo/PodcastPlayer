@@ -16,6 +16,7 @@ import app.podcastplayer.core.pc.PcStatus
 import app.podcastplayer.core.pc.PcWanted
 import app.podcastplayer.core.transcript.Transcripts
 import app.podcastplayer.core.transcript.TranscriptSegment
+import app.podcastplayer.pc.player.Net
 import app.podcastplayer.pc.player.Offline
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +74,16 @@ class Engine {
 
     /** Asked when an episode is done: true keeps its audio as the player's offline copy. */
     @Volatile var keepAudio: (String) -> Boolean = { false }
+
+    /**
+     * The PC's own work when the phone wants nothing: episodes at the top of the PC's Up Next that
+     * have an offline copy but no transcript. Done from that copy (so ad times fit what the PC
+     * plays) and kept on the PC only.
+     */
+    @Volatile var ownJobs: () -> List<OwnJob> = { emptyList() }
+
+    /** Work the PC does for itself: transcribe [audio] (an offline copy or a saved video) into [resultFile]. */
+    class OwnJob(val job: PcJob, val audio: File, val resultFile: File)
     val forge = ForgeGate()
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
@@ -180,6 +191,13 @@ class Engine {
         val done = remoteDone + Done.keys(wantedJobs())
         val pending = PcQueue.pending(wanted, done, failedAt, now)
         _ui.update { it.copy(queue = pending) }
+        val own = if (pending.isEmpty()) runCatching { ownJobs() }.getOrDefault(emptyList())
+            .firstOrNull { j -> failedAt[j.resultFile.path]?.let { now - it >= PcQueue.RETRY_MS } ?: true } else null
+        if (own != null) {
+            process(dropbox, own.job, own = own)
+            serverIdleSince = System.currentTimeMillis()
+            return 0
+        }
         val job = pending.firstOrNull()
         if (job == null) {
             // Nothing to do: give the graphics memory back after a while.
@@ -216,16 +234,16 @@ class Engine {
     @Serializable
     private data class Partial(val model: String, val audioBytes: Long, val doneMs: Long, val computeMs: Long, val segments: List<PcSegment>)
 
-    private suspend fun process(dropbox: Dropbox, job: PcJob) {
+    private suspend fun process(dropbox: Dropbox, job: PcJob, own: OwnJob? = null) {
         val m = model()
         val title = job.title.ifBlank { "Untitled episode" }
         _ui.update { it.copy(workingTitle = title, workingProgress = 0f, workingStep = "Getting the audio") }
         publishStatus(dropbox, working = job, force = true)
         try {
-            val audio = audioFor(dropbox, job)
+            val audio = if (own != null) own.audio.takeIf { it.exists() } ?: throw IOException("The file is gone") else audioFor(dropbox, job)
             val bytes = audio.length()
             val durationMs = Ffmpeg.durationMs(audio) ?: job.durationMs ?: throw IOException("Couldn't tell how long the episode is")
-            val partialFile = File(AppFiles.partial, "${job.key}.json")
+            val partialFile = File(AppFiles.partial, if (own != null) "${own.resultFile.parentFile.name}-${job.key}.json" else "${job.key}.json")
             val partial = runCatching { PcFiles.json.decodeFromString(Partial.serializer(), partialFile.readText()) }.getOrNull()
                 ?.takeIf { it.model == m.id && it.audioBytes == bytes }
             val segments = ArrayList(partial?.segments.orEmpty())
@@ -271,19 +289,22 @@ class Engine {
                 segments = merged.map { PcSegment(it.startMs, it.endMs, it.text) },
                 llmModel = insights?.model, ads = insights?.ads, chapters = insights?.chapters, summary = insights?.summary,
             )
-            _ui.update { it.copy(workingStep = "Sending to the phone") }
-            dropbox.write(PcFiles.result(job.key), out.toJson())
-            runCatching { AppFiles.writeAtomic(File(AppFiles.results, "${job.key}.json"), out.toJson()) }
-            Done.add(job.key, out.fromBackup)
-            remoteDone = remoteDone + job.key
+            runCatching { AppFiles.writeAtomic(own?.resultFile ?: File(AppFiles.results, "${job.key}.json"), out.toJson()) }
+            Net.resultArrived()
             partialFile.delete()
-            // Keep the audio for listening when the episode is near the top of Up Next: it is the
-            // very file the ad times were found in.
-            if (!(keepAudio(job.key) && Offline.adopt(job.key, audio))) audio.delete()
+            if (own == null) {
+                _ui.update { it.copy(workingStep = "Sending to the phone") }
+                dropbox.write(PcFiles.result(job.key), out.toJson())
+                Done.add(job.key, out.fromBackup)
+                remoteDone = remoteDone + job.key
+                // Keep the audio for listening when the episode is near the top of Up Next: it is the
+                // very file the ad times were found in.
+                if (!(keepAudio(job.key) && Offline.adopt(job.key, audio))) audio.delete()
+            }
             log("Done: $title (${durationMs / 60_000} min in ${computeMs / 1000} s)")
             _ui.update { it.copy(recent = (listOf(title) + it.recent).take(20)) }
         } catch (e: Exception) {
-            failedAt[job.key] = System.currentTimeMillis()
+            failedAt[own?.resultFile?.path ?: job.key] = System.currentTimeMillis()
             problem("$title: ${e.message ?: e.javaClass.simpleName}")
         } finally {
             _ui.update { it.copy(workingTitle = null, workingStep = null, workingProgress = 0f) }

@@ -2,6 +2,11 @@ package app.podcastplayer.export
 
 import android.content.Context
 import app.podcastplayer.PodcastApp
+import app.podcastplayer.core.insights.AutoChapters
+import app.podcastplayer.core.pc.LlmPass
+import app.podcastplayer.core.pc.PcAd
+import app.podcastplayer.core.pc.PcResult
+import app.podcastplayer.core.pc.PcSegment
 import app.podcastplayer.core.playback.AudioOutput
 import app.podcastplayer.core.sync.ListeningLog
 import app.podcastplayer.core.sync.LogEpisode
@@ -10,12 +15,15 @@ import app.podcastplayer.core.sync.SyncEpisode
 import app.podcastplayer.core.sync.SyncFiles
 import app.podcastplayer.core.sync.SyncPodcast
 import app.podcastplayer.core.sync.SyncSnapshot
+import app.podcastplayer.core.transcript.TranscriptSource
 import app.podcastplayer.data.AppDatabase
+import app.podcastplayer.data.DownloadState
 import app.podcastplayer.data.EpisodeEntity
 import app.podcastplayer.data.ExportSettings
 import app.podcastplayer.data.ExportTargetKind
 import app.podcastplayer.data.PlaybackEventEntity
 import app.podcastplayer.data.PodcastEntity
+import app.podcastplayer.data.TranscriptStatus
 import app.podcastplayer.data.isSubscribed
 import app.podcastplayer.data.toModel
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +33,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.zip.GZIPOutputStream
 
 /**
@@ -171,8 +180,53 @@ object PhoneSync {
 
             // 5. The whole listening history, so the PC can show the stats pages.
             runCatching { publishLog(target, db, p, now) }
+
+            // 6. Transcripts of what's coming up, so the PC can show them too.
+            runCatching {
+                shareTranscripts(app, target, p, queuedNow.take(SyncFiles.SHARED_TRANSCRIPTS).mapNotNull { q ->
+                    podById[q.episode.podcastId]?.let { pod -> q.episode to pod }
+                })
+            }
             Outcome(applied, fresh.size, upNextTaken)
         }
+    }
+
+    /**
+     * Shares the phone's finished transcripts of [upNext] as sync/transcripts/<key>.json (the PC
+     * helper's result format, model "phone"), with the phone's ad marks and insights. Each is sent
+     * once per version; ones that left Up Next are removed.
+     */
+    private suspend fun shareTranscripts(app: PodcastApp, target: DropboxTarget, p: android.content.SharedPreferences, upNext: List<Pair<EpisodeEntity, PodcastEntity>>) {
+        val db = app.repository.db
+        val store = app.repository.transcripts
+        val sent = p.getString("shared_tx", "").orEmpty().split('\n').filter { it.contains('=') }
+            .associate { it.substringBefore('=') to it.substringAfter('=') }
+        val now = HashMap<String, String>()
+        for ((e, pod) in upNext) {
+            val t = db.transcripts().get(e.id)?.takeIf { it.status == TranscriptStatus.DONE } ?: continue
+            val key = PlayerSync.key(pod.feedUrl, e.guid)
+            val sig = "${t.updatedAt}:${t.segmentCount}"
+            now[key] = sig
+            if (sent[key] == sig) continue
+            val segments = store.segments(e.id)
+            if (segments.isEmpty()) continue
+            val onFile = TranscriptSource.matchesFile(t.source)
+            val insight = db.insights().observe(e.id).first()
+            val result = PcResult(
+                key = key, feedUrl = pod.feedUrl, guid = e.guid,
+                audioBytes = e.downloadPath?.let(::File)?.takeIf { e.downloadState == DownloadState.DONE }?.length() ?: 0,
+                model = "phone · " + (t.source ?: "transcript"), createdAt = t.updatedAt,
+                segments = segments.map { PcSegment(it.startMs, it.endMs, it.text) },
+                // Ad times belong to the phone's file; the PC only uses them when its copy is the same size.
+                ads = if (onFile) store.ads(e.id).map { PcAd(it.startMs, it.endMs, LlmPass.KIND_SPONSOR, it.confidence) } else null,
+                chapters = insight?.let { AutoChapters.decode(it.chaptersJson) }?.takeIf { it.isNotEmpty() && onFile },
+                summary = insight?.summary,
+            )
+            target.write(SyncFiles.transcript(key), result.toJson().toByteArray())
+            p.edit().putString("shared_tx", (sent + now).entries.joinToString("\n") { "${it.key}=${it.value}" }).apply()
+        }
+        for (gone in sent.keys - now.keys) runCatching { target.delete(SyncFiles.transcript(gone)) }
+        p.edit().putString("shared_tx", now.entries.joinToString("\n") { "${it.key}=${it.value}" }).apply()
     }
 
     /** Uploads sync/listening-log.json.gz when the history changed, at most every 20 minutes. */

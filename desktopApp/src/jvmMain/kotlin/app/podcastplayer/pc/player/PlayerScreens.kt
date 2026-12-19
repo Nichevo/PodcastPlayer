@@ -74,7 +74,7 @@ private val Tiles = listOf(Color(0xFF7A6FF0), Color(0xFFE98E5B), Color(0xFF4FAE8
 
 private fun tile(key: String) = Tiles[(key.hashCode() and 0x7fffffff) % Tiles.size]
 
-enum class Tab(val label: String) { UP_NEXT("Up Next"), NEW("New"), PODCASTS("Podcasts"), STATS("Stats"), PROCESSING("Processing") }
+enum class Tab(val label: String) { UP_NEXT("Up Next"), NEW("New"), VIDEOS("Videos"), PODCASTS("Podcasts"), STATS("Stats"), PROCESSING("Processing") }
 
 /** The whole player window: navigation, the page, the episode pane and the player bar. */
 @Composable
@@ -84,6 +84,8 @@ fun PlayerApp(
     sync: SyncLoop,
     news: NewEpisodes,
     statsData: StatsData,
+    videos: Videos,
+    videoServer: VideoServer,
     processingLabel: String?,
     processing: @Composable () -> Unit,
 ) {
@@ -128,6 +130,7 @@ fun PlayerApp(
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 when (tab) {
                     Tab.UP_NEXT -> UpNextPage(data, now, onSelect = { selected = it.key }, onPlay = { player.play(it) }, lib = lib, sync = sync)
+                    Tab.VIDEOS -> VideosPage(videos, now, onSelect = { selected = it.key }, onWatch = { e -> videoServer.open(e, (lib.episode(e.key) ?: e).let { if (it.played) 0 else it.positionMs }) })
                     Tab.NEW -> NewPage(newState, lib, now, onSelect = { selected = it.key }, onPlay = { player.play(it) }, onRefresh = { news.refresh() }, sync = sync)
                     Tab.PODCASTS -> {
                         val p = podcast
@@ -151,7 +154,7 @@ fun PlayerApp(
             }
             if (tab != Tab.PROCESSING && paneKey != null && (tab != Tab.STATS || selected != null)) {
                 val ep = data.episodes[paneKey] ?: now.episode?.takeIf { it.key == paneKey } ?: opened?.takeIf { it.key == paneKey }
-                if (ep != null) EpisodePane(ep, now, player)
+                if (ep != null) EpisodePane(ep, now, player, videos, videoServer)
             }
         }
         PlayerBar(now, player)
@@ -175,6 +178,7 @@ private fun Nav(tab: Tab, data: LibraryData, news: NewState, processingLabel: St
                 Tab.NEW -> news.episodes.count { e -> !(data.episodes[e.key]?.played ?: e.played) && e.key !in data.upNext }.takeIf { it > 0 }?.toString()
                 Tab.PODCASTS -> data.podcasts.size.takeIf { it > 0 }?.toString()
                 Tab.STATS -> null
+                Tab.VIDEOS -> null
                 Tab.PROCESSING -> processingLabel
             }
             Row(
@@ -235,7 +239,8 @@ private fun UpNextPage(data: LibraryData, now: NowPlaying, onSelect: (SyncEpisod
 @Composable
 private fun EpisodeRow(e: SyncEpisode, now: NowPlaying, onClick: () -> Unit, onPlay: () -> Unit, actions: List<Pair<String, () -> Unit>>) {
     val playing = now.episode?.key == e.key
-    val result by produceState<PcResult?>(null, e.key) { value = withContext(Dispatchers.IO) { Net.result(e.key) } }
+    val changed by Net.resultsChanged.collectAsState()
+    val result by produceState<PcResult?>(null, e.key, changed) { value = withContext(Dispatchers.IO) { Net.result(e.key) } }
     val offline by Offline.have.collectAsState()
     val downloading by Offline.downloading.collectAsState()
     Row(
@@ -323,6 +328,70 @@ private fun NewPage(state: NewState, lib: Library, now: NowPlaying, onSelect: (S
     }
 }
 
+// ---------- Videos ----------
+
+/** The video line in the episode pane: watch it, or ask the PC to find and save it. */
+@Composable
+private fun VideoRow(e: SyncEpisode, positionMs: Long, videos: Videos, server: VideoServer) {
+    val data by videos.data.collectAsState()
+    val working by videos.working.collectAsState()
+    val en = data.entries[e.key]
+    val listed = e.key in data.list
+    Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(videoStatus(en, working?.takeIf { it.first == e.key }?.second, videos.saved(e.key) != null, listed), color = Quiet, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        if (en?.source != null) TextButton(onClick = { server.open(e, positionMs) }) { Text("▶ Watch video") }
+        else if (!listed) TextButton(onClick = { videos.add(e) }) { Text("Find video") }
+        if (en?.source != null && !listed) TextButton(onClick = { videos.add(e) }) { Text("+ Videos") }
+    }
+}
+
+private fun videoStatus(en: VideoEntry?, working: String?, saved: Boolean, listed: Boolean): String = when {
+    working != null -> "$working…"
+    saved -> "Video saved on this PC"
+    en == null -> if (listed) "Looking for a video soon" else "Video: not looked for yet"
+    en.source == null -> "No video found for this episode"
+    en.error != null -> "Video found; saving failed: ${en.error}"
+    else -> "Video found (" + when (en.source.foundBy) { "feed" -> "in the feed"; "notes" -> "linked in the notes"; else -> "on the show's YouTube channel" } + "); saving soon"
+}
+
+@Composable
+private fun VideosPage(videos: Videos, now: NowPlaying, onSelect: (SyncEpisode) -> Unit, onWatch: (SyncEpisode) -> Unit) {
+    val data by videos.data.collectAsState()
+    val working by videos.working.collectAsState()
+    val list = remember(data, working) { videos.page() }
+    Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = 20.dp)) {
+        Text("Videos", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Text(
+            "Episodes with a video version: the ones you add, then Up Next. The top ${Videos.UP_NEXT_SAVE} of Up Next and everything you add are saved ahead and transcribed, so they start at once.",
+            color = Quiet, fontSize = 13.sp,
+        )
+        Spacer(Modifier.height(12.dp))
+        if (list.isEmpty()) Text("No videos yet. Open an episode and press Find video, or wait while the PC checks the top of Up Next.", color = Quiet, fontSize = 13.sp)
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            items(list, key = { it.key }) { e ->
+                val en = data.entries[e.key]
+                val listed = e.key in data.list
+                Row(
+                    Modifier.fillMaxWidth().background(if (now.episode?.key == e.key) Soft else Color.Transparent, RoundedCornerShape(10.dp))
+                        .clickable { onSelect(e) }.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ArtworkBox(e.artworkUrl, 52.dp, tile(e.feedUrl))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(e.title, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(listOfNotNull(e.podcastTitle.ifBlank { null }, e.durationMs?.let { hm(it) }, date(e.publishedAt)).joinToString(" · "), color = Quiet, fontSize = 12.sp)
+                        Text(videoStatus(en, working?.takeIf { it.first == e.key }?.second, videos.saved(e.key) != null, listed), color = Quiet, fontSize = 12.sp)
+                    }
+                    if (en?.source != null) TextButton(onClick = { onWatch(e) }) { Text("▶ Watch") }
+                    if (en?.error != null || (en != null && en.source == null)) TextButton(onClick = { videos.retry(e.key) }) { Text("Try again") }
+                    if (listed) TextButton(onClick = { videos.remove(e.key) }) { Text("✕", color = Quiet) }
+                }
+            }
+        }
+    }
+}
+
 // ---------- Podcasts ----------
 
 @Composable
@@ -392,8 +461,9 @@ private fun PodcastPage(p: SyncPodcast, lib: Library, now: NowPlaying, onBack: (
 private enum class PaneTab { TRANSCRIPT, SUMMARY, CHAPTERS, NOTES }
 
 @Composable
-private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player) {
-    val result by produceState<PcResult?>(null, e.key) { value = withContext(Dispatchers.IO) { Net.result(e.key) } }
+private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player, videos: Videos, videoServer: VideoServer) {
+    val changed by Net.resultsChanged.collectAsState()
+    val result by produceState<PcResult?>(null, e.key, changed) { value = withContext(Dispatchers.IO) { Net.result(e.key) } }
     // The feed's entry (show notes) and the publisher's transcript, for when the PC has none.
     val feedEp by produceState<Result<ParsedEpisode?>?>(null, e.key) {
         value = withContext(Dispatchers.IO) { runCatching { Net.feedEpisode(e.feedUrl, e.guid) } }
@@ -417,13 +487,14 @@ private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player) {
                 Text(listOfNotNull(e.podcastTitle.ifBlank { null }, date(e.publishedAt)).joinToString(" · "), color = Quiet, fontSize = 12.sp)
                 result?.let { r ->
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
-                        Chip("Processed on PC", Soft, Indigo)
-                        Chip(r.model, Soft, Indigo)
+                        if (r.model.startsWith("phone")) Chip("From the phone", Soft, Indigo)
+                        else { Chip("Processed on PC", Soft, Indigo); Chip(r.model, Soft, Indigo) }
                         r.llmModel?.let { Chip(it, Soft, Indigo) }
                     }
                 }
             }
         }
+        VideoRow(e, pos, videos, videoServer)
         Spacer(Modifier.height(14.dp))
         Row {
             PaneTab.entries.forEach { t ->
@@ -450,7 +521,11 @@ private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player) {
                         Spacer(Modifier.height(6.dp))
                         Transcript(publisher, emptyList(), pos, isCurrent && now.playing, ::jump)
                     }
-                    else -> Text("No transcript for this episode yet. Episodes the helper processes get one here.", color = Quiet, fontSize = 13.sp)
+                    else -> Text(
+                        "No transcript for this episode yet. The PC makes one once it has the episode offline (the top of Up Next), " +
+                            "and the phone shares the ones it has.",
+                        color = Quiet, fontSize = 13.sp,
+                    )
                 }
             }
             PaneTab.SUMMARY -> Text(
@@ -541,7 +616,8 @@ private fun Chapters(chapters: List<AutoChapter>, positionMs: Long, onJump: (Lon
 @Composable
 private fun PlayerBar(now: NowPlaying, player: Player) {
     val e = now.episode
-    val result by produceState<PcResult?>(null, e?.key) { value = e?.key?.let { withContext(Dispatchers.IO) { Net.result(it) } } }
+    val changed by Net.resultsChanged.collectAsState()
+    val result by produceState<PcResult?>(null, e?.key, changed) { value = e?.key?.let { withContext(Dispatchers.IO) { Net.result(it) } } }
     var dragging by remember { mutableStateOf<Float?>(null) }
     var speedMenu by remember { mutableStateOf(false) }
     Row(

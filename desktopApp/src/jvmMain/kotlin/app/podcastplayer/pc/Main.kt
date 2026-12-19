@@ -59,6 +59,9 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import app.podcastplayer.core.export.DropboxAuth
 import app.podcastplayer.core.pc.LlmPass
+import app.podcastplayer.core.pc.PcJob
+import app.podcastplayer.core.pc.PcReason
+import app.podcastplayer.core.sync.SyncEpisode
 import app.podcastplayer.pc.player.Library
 import app.podcastplayer.pc.player.NewEpisodes
 import app.podcastplayer.pc.player.Offline
@@ -66,12 +69,15 @@ import app.podcastplayer.pc.player.Player
 import app.podcastplayer.pc.player.PlayerApp
 import app.podcastplayer.pc.player.StatsData
 import app.podcastplayer.pc.player.SyncLoop
+import app.podcastplayer.pc.player.VideoServer
+import app.podcastplayer.pc.player.Videos
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
 import java.awt.Desktop
+import java.io.File
 import java.net.URI
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -107,8 +113,26 @@ fun main() = application {
         SyncLoop(library, { engine.ui.value.config }, { player.playingKey }, statsData).also { syncRef[0] = it; it.start(scope) }
     }
     val news = remember { NewEpisodes(library).also { it.start(scope) } }
+    val videos = remember { Videos(library).also { it.start(scope) } }
+    val videoServer = remember {
+        VideoServer(videos, library) { key, pos, playing, ended, rate ->
+            (library.episode(key) ?: videos.data.value.episodes[key])?.let { player.videoState(it, pos, playing, ended, rate) }
+        }
+    }
     remember {
         engine.keepAudio = { key -> Offline.wanted(library, key) }
+        engine.ownJobs = {
+            fun job(e: SyncEpisode) = PcJob(
+                key = e.key, feedUrl = e.feedUrl, guid = e.guid, podcastTitle = e.podcastTitle, title = e.title,
+                publishedAt = e.publishedAt, durationMs = e.durationMs, audioUrl = e.audioUrl, reason = PcReason.UP_NEXT,
+            )
+            val audio = library.data.value.queue().take(Offline.KEEP).mapNotNull { e ->
+                val f = Offline.file(e.key) ?: return@mapNotNull null
+                val out = File(AppFiles.results, "${e.key}.json")
+                if (out.exists()) null else Engine.OwnJob(job(e), f, out)
+            }
+            audio + videos.transcribeJobs().map { (e, f, out) -> Engine.OwnJob(job(e), f, out) }
+        }
         Offline.start(library, scope) { player.now.value.episode?.key }
     }
     var visible by remember { mutableStateOf(true) }
@@ -147,7 +171,7 @@ fun main() = application {
                 ui.queue.isNotEmpty() -> "${ui.queue.size} waiting"
                 else -> null
             }
-            PlayerApp(library, player, sync, news, statsData, label) { HelperScreen(engine, ui) }
+            PlayerApp(library, player, sync, news, statsData, videos, videoServer, label) { HelperScreen(engine, ui) }
         }
     }
 }

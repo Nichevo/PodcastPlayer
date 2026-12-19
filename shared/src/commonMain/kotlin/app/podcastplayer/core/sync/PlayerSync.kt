@@ -19,6 +19,11 @@ object SyncFiles {
     const val FOLDER = "sync/"
     const val PHONE = FOLDER + "phone.json"
     const val PC = FOLDER + "pc.json"
+    /** The phone's transcripts of Up Next episodes, for the PC's transcript pane (PcResult format). */
+    const val TRANSCRIPTS = FOLDER + "transcripts/"
+    fun transcript(key: String) = "$TRANSCRIPTS$key.json"
+    /** How many Up Next episodes get their transcript shared. */
+    const val SHARED_TRANSCRIPTS = 25
 
     const val DEVICE_PHONE = "phone"
     const val DEVICE_PC = "pc"

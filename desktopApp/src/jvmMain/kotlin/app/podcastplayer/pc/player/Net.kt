@@ -8,6 +8,8 @@ import app.podcastplayer.core.pc.PcResult
 import app.podcastplayer.core.transcript.TranscriptParsers
 import app.podcastplayer.core.transcript.TranscriptSegment
 import app.podcastplayer.pc.AppFiles
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
 import java.io.IOException
@@ -90,7 +92,20 @@ object Net {
     }
     private val segs = ListSerializer(TranscriptSegment.serializer())
 
-    /** What the helper made for an episode on this PC (transcript, ads, chapters, summary), if anything. */
-    fun result(key: String): PcResult? =
-        PcResult.parse(File(AppFiles.results, "$key.json").takeIf { it.exists() }?.readText())
+    /** Goes up when a transcript arrives (made here or shared by the phone), so open pages reload. */
+    val resultsChanged = MutableStateFlow(0)
+
+    fun resultArrived() { resultsChanged.update { it + 1 } }
+
+    /**
+     * The transcript for an episode: what the helper made on this PC (with ads, chapters, summary),
+     * else the phone's. The phone's ad times are only kept when the PC's copy of the audio is the
+     * same file (same size): otherwise its ads are in other places.
+     */
+    fun result(key: String): PcResult? {
+        PcResult.parse(File(AppFiles.results, "$key.json").takeIf { it.exists() }?.readText())?.let { return it }
+        val phone = PcResult.parse(File(AppFiles.phoneTranscripts, "$key.json").takeIf { it.exists() }?.readText()) ?: return null
+        val sameFile = phone.audioBytes > 0 && Offline.file(key)?.length() == phone.audioBytes
+        return if (sameFile) phone else phone.copy(ads = null, chapters = null)
+    }
 }
