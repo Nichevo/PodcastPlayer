@@ -441,6 +441,13 @@ interface AdDao {
     @Query("DELETE FROM ad_segments WHERE episodeId = :episodeId")
     suspend fun clear(episodeId: Long)
 
+    /** A show's episodes that already have ads found, newest first (to seed its ad memory). */
+    @Query(
+        """SELECT DISTINCT a.episodeId FROM ad_segments a JOIN episodes e ON e.id = a.episodeId
+           WHERE e.podcastId = :podcastId AND a.episodeId != :except ORDER BY e.publishedAt DESC LIMIT :limit"""
+    )
+    suspend fun episodesWithAds(podcastId: Long, except: Long, limit: Int): List<Long>
+
     @Insert
     suspend fun insertAll(list: List<AdSegmentEntity>)
 

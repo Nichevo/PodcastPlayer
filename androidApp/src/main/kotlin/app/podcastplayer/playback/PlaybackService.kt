@@ -449,6 +449,7 @@ class PlaybackService : MediaLibraryService() {
     private fun undoAdSkip() {
         val ad = skippedAd ?: return
         adState.undo(ad)
+        currentEpisodeId?.let { id -> scope.launch { runCatching { repo.transcripts.noteUndo(id, ad) } } }
         log(PlaybackEventType.AD_SKIP_UNDONE, pos = exo.currentPosition, to = ad.startMs)
         silentSeek = true
         exo.seekTo(ad.startMs)
@@ -541,7 +542,16 @@ class PlaybackService : MediaLibraryService() {
                 scope.launch(Dispatchers.IO) { repo.db.episodes().savePosition(oldId, pos, System.currentTimeMillis()) }
             }
             if (reason == Player.DISCONTINUITY_REASON_SEEK && oldId == newId && !silentSeek) {
-                log(pendingSeekType ?: PlaybackEventType.SEEK, pos = old.positionMs, to = new.positionMs)
+                val type = pendingSeekType ?: PlaybackEventType.SEEK
+                log(type, pos = old.positionMs, to = new.positionMs)
+                // A hand skip past ad-sounding talk teaches the show's ad memory.
+                if (oldId != null && playingLocalFile && new.positionMs > old.positionMs &&
+                    (type == PlaybackEventType.SKIP_FORWARD || type == PlaybackEventType.SEEK)
+                ) {
+                    val from = old.positionMs
+                    val to = new.positionMs
+                    scope.launch { runCatching { repo.transcripts.noteSkip(oldId, from, to) } }
+                }
             }
             pendingSeekType = null
             silentSeek = false

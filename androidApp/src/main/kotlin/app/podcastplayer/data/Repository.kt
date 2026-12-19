@@ -60,6 +60,9 @@ class Repository(
     private val feedVersions = FeedValidators(context)
 
     /** Transcripts, transcript search and detected ads. */
+    /** The app's private files folder. */
+    val filesDir: java.io.File get() = context.filesDir
+
     val transcripts: TranscriptStore by lazy { TranscriptStore(db, this) }
 
     /** Listening statistics. */

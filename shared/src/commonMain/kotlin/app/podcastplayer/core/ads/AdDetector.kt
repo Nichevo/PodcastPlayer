@@ -8,7 +8,7 @@ import kotlinx.serialization.Serializable
 data class AdSegment(
     val startMs: Long,
     val endMs: Long,
-    /** "transcript", "chapter" or "ai" (found by the PC helper's language model). */
+    /** "transcript", "chapter", "ai" (found by the PC helper's language model) or "known" (wording from the show's past ads, see [AdMemory]). */
     val source: String,
     /** 0..1; how sure the detector is. Automatic skipping only uses confident ones. */
     val confidence: Float,
@@ -32,6 +32,10 @@ object AdDetector {
     const val SOURCE_CHAPTER = "chapter"
     /** Found by a language model on the PC reading the whole transcript (see core/pc/LlmPass). */
     const val SOURCE_AI = "ai"
+    /** Repeats wording from the same show's past ads (see [AdMemory]). */
+    const val SOURCE_KNOWN = "known"
+    /** A stretch the listener skipped by hand that sounded like an ad (only learned from, never stored). */
+    const val SOURCE_SKIPPED = "skipped"
 
     /** Phrases that on their own say "this is an ad". */
     private val strong = listOf(
