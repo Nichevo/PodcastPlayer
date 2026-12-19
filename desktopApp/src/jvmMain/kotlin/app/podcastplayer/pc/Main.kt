@@ -127,7 +127,7 @@ fun main() = application {
             when {
                 e == null -> {}
                 // YouTube videos that aren't episodes keep their place here only.
-                YouTube.isYouTubeOnly(e) -> { if (playing) player.pauseAudio(); videos.saveYouTubePosition(key, pos, ended) }
+                YouTube.isYouTubeOnly(e) -> { if (playing) player.pauseAudio(); videos.saveYouTubePosition(key, pos, ended, playing) }
                 else -> player.videoState(e, pos, playing, ended, rate)
             }
         }
@@ -252,6 +252,7 @@ private fun SettingsScreen(engine: Engine, ui: HelperUi, youtube: YouTube) {
         }
         Section("Videos") {
             Choice("Save ahead", prefs.videoSaveAhead, listOf(0, 1, 3, 5, 10), { if (it == 0) "only ones I add" else "top $it of Up Next" }) { v -> Prefs.change { it.copy(videoSaveAhead = v) } }
+            Choice("Transcribe saved videos", prefs.videoTranscribe, listOf(true, false), { if (it) "yes (each video can be changed)" else "no, just save them" }) { v -> Prefs.change { it.copy(videoTranscribe = v) } }
             Choice("Quality", prefs.videoMaxHeight, listOf(720, 1080, 1440, 2160), { "${it}p" }) { v -> Prefs.change { it.copy(videoMaxHeight = v) } }
             YouTubeAccount(youtube, prefs)
         }

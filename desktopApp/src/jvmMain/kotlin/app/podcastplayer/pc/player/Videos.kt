@@ -43,6 +43,21 @@ data class VideoEntry(
     val v: Int = 0,
 )
 
+/** One sitting with a YouTube video that isn't a podcast episode, for History. */
+@Serializable
+data class VideoWatch(
+    val key: String,
+    val title: String,
+    val channel: String = "",
+    val thumb: String? = null,
+    val startedAt: Long,
+    val endedAt: Long,
+    val fromMs: Long,
+    val toMs: Long,
+    val durationMs: Long? = null,
+    val finished: Boolean = false,
+)
+
 /** A show's YouTube channel, once looked for (null id: none found). */
 @Serializable
 data class ShowChannel(val channelId: String? = null, val checkedAt: Long = 0)
@@ -58,6 +73,10 @@ data class VideoData(
     /** Where you got to in YouTube videos that aren't podcast episodes (those don't go to the phone). */
     val positions: Map<String, Long> = emptyMap(),
     val watched: Set<String> = emptySet(),
+    /** Per video: transcribe it (true) or just save it (false); missing = the Settings default. */
+    val transcribe: Map<String, Boolean> = emptyMap(),
+    /** Sittings with YouTube videos, oldest first (the last 2000). */
+    val watchLog: List<VideoWatch> = emptyList(),
 )
 
 /**
@@ -126,6 +145,7 @@ class Videos(private val lib: Library) {
     /** Saved videos without a transcript yet, for the helper: (episode, file, where the result goes). */
     fun transcribeJobs(): List<Triple<SyncEpisode, File, File>> =
         wanted().mapNotNull { e ->
+            if (!wantsTranscript(e.key)) return@mapNotNull null
             val f = saved(e.key) ?: return@mapNotNull null
             val out = transcriptFile(e.key)
             if (out.exists()) null else Triple(e, f, out)
@@ -177,8 +197,29 @@ class Videos(private val lib: Library) {
         }
     }
 
+    /** For saved videos: "Transcribed", "Waiting to transcribe" or "Not transcribing". */
+    fun transcriptState(key: String): String? = when {
+        saved(key) == null -> null
+        transcriptFile(key).exists() -> "Transcribed"
+        !wantsTranscript(key) -> "Not transcribing"
+        else -> "Waiting to transcribe"
+    }
+
+    fun wantsTranscript(key: String): Boolean = _data.value.transcribe[key] ?: Prefs.value.videoTranscribe
+
+    fun setTranscribe(key: String, on: Boolean) {
+        change { d -> d.copy(transcribe = d.transcribe + (key to on)) }
+        soon()
+    }
+
+    /** Progress of the video being saved (0..1), with its key. */
+    fun saving(): Pair<String, Float>? = _working.value?.let { (k, what) ->
+        Regex("""Saving the video (\d+)%""").find(what)?.groupValues?.get(1)?.toFloatOrNull()?.let { k to it / 100f }
+    }
+
     /** A video from the YouTube account (Watch Later, subscriptions): watch it, and with [keep] add it to the Videos list. */
-    fun addYouTube(v: YtVideo, keep: Boolean): SyncEpisode {
+    fun addYouTube(v: YtVideo, keep: Boolean, transcribe: Boolean? = null): SyncEpisode {
+        transcribe?.let { t -> change { d -> d.copy(transcribe = d.transcribe + (YouTube.episode(v).key to t)) } }
         val e = YouTube.episode(v)
         change { d ->
             val en = d.entries[e.key] ?: VideoEntry(e.key, source = YouTube.source(v), checkedAt = System.currentTimeMillis(), v = LOOKUP_VERSION)
@@ -194,9 +235,36 @@ class Videos(private val lib: Library) {
 
     fun isWatched(key: String) = key in _data.value.watched
 
-    fun saveYouTubePosition(key: String, positionMs: Long, ended: Boolean) = change { d ->
-        if (ended) d.copy(positions = d.positions - key, watched = d.watched + key)
-        else d.copy(positions = d.positions + (key to positionMs))
+    private var lastWrite = 0L
+    private var lastPlaying: String? = null
+
+    /**
+     * Where a YouTube-only video is, from the video window (every couple of seconds while it
+     * plays). Also keeps its sittings for History: reports within two minutes of the last one join it.
+     */
+    fun saveYouTubePosition(key: String, positionMs: Long, ended: Boolean, playing: Boolean) {
+        val now = System.currentTimeMillis()
+        val changedState = (if (playing) key else null) != lastPlaying
+        lastPlaying = if (playing) key else null
+        // Writing the file every report would be a lot: only on changes, the end, or every 15 s.
+        if (!changedState && !ended && now - lastWrite < 15_000) return
+        lastWrite = now
+        change { d ->
+            val e = d.episodes[key]
+            val last = d.watchLog.lastOrNull()
+            val log = when {
+                !(playing || ended || changedState) -> d.watchLog
+                last != null && last.key == key && now - last.endedAt <= 2 * 60_000L ->
+                    d.watchLog.dropLast(1) + last.copy(endedAt = now, toMs = positionMs, finished = last.finished || ended)
+                playing || ended -> (d.watchLog + VideoWatch(
+                    key = key, title = e?.title.orEmpty(), channel = e?.podcastTitle.orEmpty(), thumb = e?.artworkUrl,
+                    startedAt = now, endedAt = now, fromMs = positionMs, toMs = positionMs, durationMs = e?.durationMs, finished = ended,
+                )).takeLast(2000)
+                else -> d.watchLog
+            }
+            if (ended) d.copy(positions = d.positions - key, watched = d.watched + key, watchLog = log)
+            else d.copy(positions = d.positions + (key to positionMs), watchLog = log)
+        }
     }
 
     /**
@@ -259,7 +327,8 @@ class Videos(private val lib: Library) {
     /** Last resort: a YouTube search for the show and episode title, checked by title and length. */
     private fun search(e: SyncEpisode): VideoSource? {
         VideoTools.ensure()
-        val query = "ytsearch8:${e.podcastTitle} ${e.title}".take(200)
+        // Windows splits a program's argument at a double quote, so quotes are left out of the search.
+        val query = "ytsearch8:${e.podcastTitle} ${e.title}".replace(Regex("[\"“”]"), " ").take(200)
         val out = VideoTools.run(VideoTools.baseArgs() + listOf("--flat-playlist", "-J", query), 120)
         val root = Json.parseToJsonElement(out.substring(out.indexOf('{'))).jsonObject
         val results = root["entries"]?.jsonArray.orEmpty().mapNotNull { el ->

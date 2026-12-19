@@ -70,13 +70,22 @@ fun HistoryScreen(
     artwork: (feedUrl: String) -> String?,
     onOpenEpisode: (Long) -> Unit,
     onPlay: (Long, Again) -> Unit,
+    /** YouTube videos (not podcast episodes) watched on this PC. */
+    videoWatches: List<VideoWatch> = emptyList(),
+    onWatchVideo: (String) -> Unit = {},
 ) {
     var filter by remember { mutableStateOf(HistoryFilter.ALL) }
+    var showVideos by remember { mutableStateOf(true) }
+    var showPodcasts by remember { mutableStateOf(true) }
     var query by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = 20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("History", fontSize = 24.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.width(16.dp))
+            Toggle("Podcasts", showPodcasts) { showPodcasts = !showPodcasts }
+            Spacer(Modifier.width(6.dp))
+            Toggle("YouTube videos", showVideos) { showVideos = !showVideos }
+            Spacer(Modifier.width(14.dp))
             HistoryFilter.entries.forEach { f ->
                 Toggle(if (f == HistoryFilter.FAVOURITES) "★ Starred" else f.label, f == filter) { filter = f }
                 Spacer(Modifier.width(6.dp))
@@ -85,26 +94,51 @@ fun HistoryScreen(
             OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Search episodes or shows") }, modifier = Modifier.width(280.dp))
         }
         note?.let { Text(it, color = Quiet, fontSize = 12.sp) }
-        if (error != null && stats == null) {
+        if (error != null && stats == null && (videoWatches.isEmpty() || !showVideos)) {
             Text("Couldn't read the listening history", color = Color(0xFFB3261E), modifier = Modifier.padding(top = 12.dp))
             Text(error, color = Quiet, fontSize = 13.sp)
             OutlinedButton(onClick = onRetry, modifier = Modifier.padding(top = 6.dp)) { Text("Try again") }
             return@Column
         }
-        if (stats == null) {
+        if (stats == null && (videoWatches.isEmpty() || !showVideos)) {
             Text("Loading the history from the phone…", color = Quiet, modifier = Modifier.padding(top = 12.dp))
             return@Column
         }
-        val days = remember(stats, filter, query) { ListeningHistory.days(stats, filter, query) }
-        if (days.isEmpty()) {
+        val podcastDays = remember(stats, filter, query, showPodcasts) {
+            if (stats == null || !showPodcasts) emptyList() else ListeningHistory.days(stats, filter, query)
+        }.associateBy { it.epochDay }
+        // YouTube videos only match "All" and "Finished" (they have no stars).
+        val videoDays = remember(videoWatches, filter, query, showVideos) {
+            val q = query.trim()
+            if (!showVideos || filter == HistoryFilter.FAVOURITES) emptyMap()
+            else videoWatches.filter { w ->
+                (q.isEmpty() || w.title.contains(q, true) || w.channel.contains(q, true)) &&
+                    (filter != HistoryFilter.FINISHED || w.finished) && (filter != HistoryFilter.PART_WAY || !w.finished)
+            }.groupBy { localDay(it.startedAt) }
+        }
+        val today = stats?.today ?: localDay(System.currentTimeMillis())
+        val allDays = (podcastDays.keys + videoDays.keys).sortedDescending()
+        if (allDays.isEmpty()) {
             Text(if (filter == HistoryFilter.ALL && query.isBlank()) "Nothing played yet." else "Nothing matches.", color = Quiet, modifier = Modifier.padding(top = 12.dp))
             return@Column
         }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-            days.forEach { day ->
-                item(key = "day-${day.epochDay}") { DayHeader(day, stats) }
-                items(day.entries, key = { "e-${day.epochDay}-${it.episodeId}" }) { e ->
-                    HistoryRow(e, artwork(e.history.info?.feedUrl.orEmpty()), onOpen = { onOpenEpisode(e.episodeId) }, onPlay = { onPlay(e.episodeId, it) })
+            allDays.forEach { dayNo ->
+                val day = podcastDays[dayNo]
+                val vids = videoDays[dayNo].orEmpty()
+                val videoMs = vids.sumOf { it.endedAt - it.startedAt }
+                item(key = "day-$dayNo") {
+                    if (day != null && stats != null) DayHeader(day, stats, videoMs)
+                    else Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.Bottom) {
+                        Text(dayTitle(dayNo, today), Modifier.weight(1f), fontWeight = FontWeight.Bold, color = Accent)
+                        Text("${StatsText.duration(videoMs)} of YouTube", fontSize = 12.sp, color = Quiet)
+                    }
+                }
+                // Podcasts and videos together, most recent first.
+                val rows: List<Pair<Long, Any>> = (day?.entries.orEmpty().map { it.lastAt to it } + vids.map { it.endedAt to it }).sortedByDescending { it.first }
+                items(rows, key = { (_, r) -> if (r is HistoryEntry) "e-$dayNo-${r.episodeId}" else "v-$dayNo-${(r as VideoWatch).key}-${r.startedAt}" }) { (_, r) ->
+                    if (r is HistoryEntry) HistoryRow(r, artwork(r.history.info?.feedUrl.orEmpty()), onOpen = { onOpenEpisode(r.episodeId) }, onPlay = { onPlay(r.episodeId, it) })
+                    else VideoWatchRow(r as VideoWatch) { onWatchVideo(r.key) }
                 }
             }
         }
@@ -122,8 +156,38 @@ fun Toggle(label: String, on: Boolean, onClick: () -> Unit) {
     )
 }
 
+private fun localDay(ms: Long): Long = Math.floorDiv(ms + java.util.TimeZone.getDefault().getOffset(ms), LocalDates.DAY_MS)
+
 @Composable
-private fun DayHeader(day: HistoryDay, stats: ListeningStats) {
+private fun VideoWatchRow(w: VideoWatch, onWatch: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onWatch).padding(10.dp), verticalAlignment = Alignment.Top) {
+        ArtworkBox(w.thumb, 52.dp, Lavender)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text("▶ YouTube · " + w.channel, color = Quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(w.title.ifBlank { "YouTube video" }, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            w.durationMs?.takeIf { it > 0 }?.let { d ->
+                LinearProgressIndicator(
+                    progress = { if (w.finished) 1f else (w.toMs.toFloat() / d).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(0.6f).padding(vertical = 5.dp).height(4.dp).clip(CircleShape),
+                    color = Lavender, trackColor = Soft,
+                )
+            }
+            Text(
+                listOf(
+                    "${clockOf(w.startedAt)} – ${clockOf(w.endedAt)}",
+                    StatsText.duration(w.endedAt - w.startedAt),
+                    "${Durations.clock(w.fromMs / 1000)} → ${Durations.clock(w.toMs / 1000)}",
+                ).joinToString(" · ") + if (w.finished) " · Finished" else "",
+                color = Quiet, fontSize = 12.sp,
+            )
+        }
+        TextButton(onClick = onWatch) { Text(if (w.finished) "↻ Watch again" else "▶ Resume") }
+    }
+}
+
+@Composable
+private fun DayHeader(day: HistoryDay, stats: ListeningStats, videoMs: Long = 0) {
     Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 6.dp)) {
         Row(verticalAlignment = Alignment.Bottom) {
             Text(dayTitle(day.epochDay, stats.today), Modifier.weight(1f), fontWeight = FontWeight.Bold, color = Accent)
@@ -131,6 +195,7 @@ private fun DayHeader(day: HistoryDay, stats: ListeningStats) {
                 buildList {
                     add("${StatsText.duration(day.listenedMs)} listened")
                     if (day.audioMs > day.listenedMs + 60_000) add("${StatsText.duration(day.audioMs)} of audio")
+                    if (videoMs > 60_000) add("${StatsText.duration(videoMs)} of YouTube")
                 }.joinToString(" · "),
                 fontSize = 12.sp, color = Quiet,
             )

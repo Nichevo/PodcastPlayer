@@ -22,6 +22,10 @@ data class PlayerPrefs(
     val newDays: Int = 14,
     /** Shows in the New page's "My usual shows" filter: heard within this many days. */
     val usualDays: Int = 30,
+    /** Saved videos are transcribed too (each video can still be set either way). */
+    val videoTranscribe: Boolean = true,
+    /** The episode pane on the right is hidden. */
+    val paneHidden: Boolean = false,
     /** Videos page: a grid of thumbnails (else a list), and how wide each thumbnail is. */
     val videoGrid: Boolean = true,
     val videoThumbWidth: Int = 280,

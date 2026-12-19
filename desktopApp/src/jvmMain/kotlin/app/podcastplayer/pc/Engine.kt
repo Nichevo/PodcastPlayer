@@ -10,6 +10,7 @@ import app.podcastplayer.core.pc.PcAd
 import app.podcastplayer.core.pc.PcFiles
 import app.podcastplayer.core.pc.PcJob
 import app.podcastplayer.core.pc.PcQueue
+import app.podcastplayer.core.pc.PcReason
 import app.podcastplayer.core.pc.PcResult
 import app.podcastplayer.core.pc.PcSegment
 import app.podcastplayer.core.pc.PcStatus
@@ -191,7 +192,10 @@ class Engine {
         val done = remoteDone + Done.keys(wantedJobs())
         val pending = PcQueue.pending(wanted, done, failedAt, now)
         _ui.update { it.copy(queue = pending) }
-        val own = if (pending.isEmpty()) runCatching { ownJobs() }.getOrDefault(emptyList())
+        // Order: the phone's Up Next, then the PC's own (its Up Next and videos picked by hand),
+        // then the phone's usual shows (which can be a long list).
+        val phoneUpNext = pending.any { it.reason == PcReason.UP_NEXT }
+        val own = if (!phoneUpNext) runCatching { ownJobs() }.getOrDefault(emptyList())
             .firstOrNull { j -> failedAt[j.resultFile.path]?.let { now - it >= PcQueue.RETRY_MS } ?: true } else null
         if (own != null) {
             process(dropbox, own.job, own = own)

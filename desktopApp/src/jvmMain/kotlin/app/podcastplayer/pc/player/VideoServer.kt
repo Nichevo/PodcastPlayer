@@ -196,6 +196,9 @@ class VideoServer(
   aside { width:340px; overflow-y:auto; background:#fff; padding:8px; flex:none; }
   #grip { width:6px; cursor:col-resize; background:#E6E3F5; flex:none; } #grip:hover, #grip.drag { background:#8F86FF; }
   body.notx aside, body.notx #grip { display:none; }
+  #showtx { display:none; position:fixed; right:0; top:40%; z-index:6; writing-mode:vertical-rl; background:var(--indigo); color:#fff;
+    border:0; border-radius:8px 0 0 8px; padding:12px 6px; cursor:pointer; font-size:12px; opacity:.85; }
+  body.notx #showtx { display:block; }
   body.compact header { display:none; }
   body.compact .bar { position:fixed; left:0; right:0; bottom:0; opacity:0; transition:opacity .2s; z-index:5; }
   body.compact .bar:hover, body.compact.show .bar { opacity:1; }
@@ -226,6 +229,7 @@ class VideoServer(
   </div>
 </main>
 <div id="grip" title="Drag to resize the transcript"></div>
+<button id="showtx" title="Show the transcript (T)">Transcript ‹</button>
 <aside id="side"><h2>Transcript</h2><div id="lines"><p style="color:#6B6790;font-size:13px;margin:8px">The transcript appears here once the PC has transcribed this video.</p></div></aside>
 <script>
 const KEY="{{KEY}}", TOKEN="{{TOKEN}}", START={{START}}, SAVED={{SAVED}}, YT="{{YT}}", BACK={{BACK}}, FWD={{FWD}};
@@ -265,6 +269,7 @@ function drawSpeeds(){
 document.getElementById("back").onclick=()=>seek(now()-BACK);
 document.getElementById("fwd").onclick=()=>seek(now()+FWD);
 document.getElementById("tx").onclick=toggleTx;
+document.getElementById("showtx").onclick=toggleTx;
 document.getElementById("compact").onclick=toggleCompact;
 document.getElementById("full").onclick=full;
 document.getElementById("pip").onclick=pip;
@@ -319,7 +324,7 @@ function follow(){
 function clock(ms){ const s=Math.floor(ms/1000),h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60; return (h?h+":"+String(m).padStart(2,"0"):m)+":"+String(x).padStart(2,"0"); }
 function loadLines(){
   fetch("/transcript/"+KEY+"?k="+TOKEN).then(r=>r.json()).then(j=>{
-    if(!j){ setTimeout(loadLines,60000); return; }
+    if(!j){ setTimeout(loadLines,15000); return; }
     lines=j; const box=document.getElementById("lines"); box.innerHTML="";
     j.forEach((l,i)=>{ const d=document.createElement("div"); d.className="line"; d.id="l"+i;
       const tm=document.createElement("time"); tm.textContent=clock(l[0]); const p=document.createElement("span"); p.textContent=l[1];

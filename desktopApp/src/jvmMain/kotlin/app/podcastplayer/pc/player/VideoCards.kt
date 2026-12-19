@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -56,6 +57,8 @@ class VideoCard(
     /** How far through, 0..1. */
     val progress: Float?,
     val highlighted: Boolean = false,
+    /** Saving the video: how far (0..1). */
+    val saving: Float? = null,
     val onClick: () -> Unit,
     /** Buttons under the card (and in its right-click menu). */
     val actions: List<Pair<String, () -> Unit>> = emptyList(),
@@ -120,12 +123,13 @@ private fun GridCard(c: VideoCard) {
             .clickable(onClick = c.onClick).padding(6.dp),
     ) {
         Thumb(c, Modifier.fillMaxWidth())
+        SavingBar(c)
         Spacer(Modifier.height(8.dp))
         Text(c.title, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Text(c.line, color = Quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         c.status?.let { Text(it, color = Quiet, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
         if (c.actions.isNotEmpty()) Row {
-            c.actions.take(2).forEach { (l, a) -> TextButton(onClick = a) { Text(l, fontSize = 12.sp) } }
+            c.actions.take(3).forEach { (l, a) -> TextButton(onClick = a) { Text(l, fontSize = 12.sp) } }
         }
     }
 }
@@ -143,8 +147,18 @@ private fun ListRow(c: VideoCard, thumbWidth: Int) {
             Text(c.title, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(c.line, color = Quiet, fontSize = 12.sp)
             c.status?.let { Text(it, color = Quiet, fontSize = 12.sp) }
+            SavingBar(c)
         }
         c.actions.forEach { (l, a) -> TextButton(onClick = a) { Text(l) } }
+    }
+}
+
+@Composable
+private fun SavingBar(c: VideoCard) {
+    val p = c.saving ?: return
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)), color = Accent, trackColor = Soft)
+        Text("Saving ${(p * 100).toInt()}%", color = Accent, fontSize = 11.sp)
     }
 }
 
