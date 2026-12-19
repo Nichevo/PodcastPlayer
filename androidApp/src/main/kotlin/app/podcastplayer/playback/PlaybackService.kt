@@ -317,6 +317,10 @@ class PlaybackService : MediaLibraryService() {
         outroSec = podcast?.trimOutroSec
         autoSkipAds = podcast?.autoSkipAds == true || settings.skipAdsEverywhere
         playingLocalFile = ep.downloadState == DownloadState.DONE && ep.downloadPath?.let { File(it).exists() } == true
+        // Measure the episode's sound (loudness, tone, voices) for the player's graph, once per download.
+        if (playingLocalFile && !repo.sound.has(episodeId)) {
+            scope.launch { runCatching { repo.sound.measure(episodeId) } }
+        }
         if (settings.detectAds && repo.db.ads().forEpisode(episodeId).isEmpty()) {
             scope.launch(Dispatchers.IO) { runCatching { repo.transcripts.detectAds(episodeId) } }
         }
@@ -435,11 +439,11 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /** "Skip ad": past the detected ad if one is playing, otherwise a fixed jump. */
+    /** "Skip ad": past the whole ad break if one is playing, otherwise a fixed jump. */
     private fun skipAd() {
         pendingSeekType = PlaybackEventType.SKIP_AD
         val d = exo.duration
-        val ad = adState.segmentAt(exo.currentPosition)
+        val ad = adState.breakAt(exo.currentPosition)
         val target = ad?.endMs ?: (exo.currentPosition + settings.adSkipSeconds * 1000L)
         exo.seekTo(if (d != C.TIME_UNSET && d > 0) target.coerceAtMost(d - 1000) else target)
         offeredAd = null
@@ -449,6 +453,7 @@ class PlaybackService : MediaLibraryService() {
     private fun undoAdSkip() {
         val ad = skippedAd ?: return
         adState.undo(ad)
+        currentEpisodeId?.let { id -> scope.launch { runCatching { repo.transcripts.noteUndo(id, ad) } } }
         log(PlaybackEventType.AD_SKIP_UNDONE, pos = exo.currentPosition, to = ad.startMs)
         silentSeek = true
         exo.seekTo(ad.startMs)
@@ -541,7 +546,16 @@ class PlaybackService : MediaLibraryService() {
                 scope.launch(Dispatchers.IO) { repo.db.episodes().savePosition(oldId, pos, System.currentTimeMillis()) }
             }
             if (reason == Player.DISCONTINUITY_REASON_SEEK && oldId == newId && !silentSeek) {
-                log(pendingSeekType ?: PlaybackEventType.SEEK, pos = old.positionMs, to = new.positionMs)
+                val type = pendingSeekType ?: PlaybackEventType.SEEK
+                log(type, pos = old.positionMs, to = new.positionMs)
+                // A hand skip past ad-sounding talk teaches the show's ad memory.
+                if (oldId != null && playingLocalFile && new.positionMs > old.positionMs &&
+                    (type == PlaybackEventType.SKIP_FORWARD || type == PlaybackEventType.SEEK)
+                ) {
+                    val from = old.positionMs
+                    val to = new.positionMs
+                    scope.launch { runCatching { repo.transcripts.noteSkip(oldId, from, to) } }
+                }
             }
             pendingSeekType = null
             silentSeek = false

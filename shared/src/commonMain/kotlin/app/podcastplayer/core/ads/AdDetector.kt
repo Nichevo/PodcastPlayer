@@ -8,7 +8,7 @@ import kotlinx.serialization.Serializable
 data class AdSegment(
     val startMs: Long,
     val endMs: Long,
-    /** "transcript", "chapter" or "ai" (found by the PC helper's language model). */
+    /** "transcript", "chapter", "ai" (found by the PC helper's language model) or "known" (wording from the show's past ads, see [AdMemory]). */
     val source: String,
     /** 0..1; how sure the detector is. Automatic skipping only uses confident ones. */
     val confidence: Float,
@@ -32,6 +32,10 @@ object AdDetector {
     const val SOURCE_CHAPTER = "chapter"
     /** Found by a language model on the PC reading the whole transcript (see core/pc/LlmPass). */
     const val SOURCE_AI = "ai"
+    /** Repeats wording from the same show's past ads (see [AdMemory]). */
+    const val SOURCE_KNOWN = "known"
+    /** A stretch the listener skipped by hand that sounded like an ad (only learned from, never stored). */
+    const val SOURCE_SKIPPED = "skipped"
 
     /** Phrases that on their own say "this is an ad". */
     private val strong = listOf(
@@ -173,34 +177,67 @@ object AdDetector {
 /**
  * What the player should do about ads at a given moment. Pure so it can be tested:
  * the service calls [check] every second while playing.
+ *
+ * Ads often come in a row (two or three sponsor reads, then a trailer for another show), and the
+ * detectors can report each one separately. Everything here works on the whole break: ads that
+ * start within [breakGapMs] of the previous one's end are skipped together, in one jump.
  */
 class AdSkipState(
-    private val segments: List<AdSegment>,
+    segments: List<AdSegment>,
     /** Can change while playing (the player's Auto-skip toggle). */
     var autoSkip: Boolean,
     private val autoSkipMinConfidence: Float = 0.5f,
+    /** Ads this close after the previous one are part of the same break. */
+    private val breakGapMs: Long = 20_000,
 ) {
+    private val segments = segments.sortedBy { it.startMs }
+
     /** Ads the listener went back into after an automatic skip: never auto-skip those again this time. */
     private val undone = HashSet<Long>()
 
     sealed interface Action {
         data object None : Action
-        /** Inside an ad: light up the "Skip ad" button, which jumps to [endMs]. */
+        /** Inside an ad: light up the "Skip ad" button, which jumps to the end of the break ([segment] covers it all). */
         data class Offer(val segment: AdSegment) : Action
-        /** Skip now, and show "Skipped ad · Undo". */
+        /** Skip the whole break ([segment]) now, and show "Skipped ad · Undo". */
         data class AutoSkip(val segment: AdSegment) : Action
     }
 
     fun segmentAt(positionMs: Long): AdSegment? = segments.firstOrNull { positionMs in it }
 
-    fun check(positionMs: Long): Action {
-        val s = segmentAt(positionMs) ?: return Action.None
-        // Too close to the end to bother: just let it play.
-        if (s.endMs - positionMs < 2_000) return Action.None
-        return if (autoSkip && s.confidence >= autoSkipMinConfidence && s.startMs !in undone &&
-            positionMs - s.startMs < 10_000
-        ) Action.AutoSkip(s) else Action.Offer(s)
+    /**
+     * The ad break playing at [positionMs]: from the ad playing there to the end of the last ad
+     * that follows on within [breakGapMs], or null outside ads. Ads the listener undid end the
+     * break, so a skip never jumps over one they chose to hear.
+     */
+    fun breakAt(positionMs: Long): AdSegment? {
+        val first = segmentAt(positionMs) ?: return null
+        var end = first.endMs
+        var confidence = first.confidence
+        for (s in segments) {
+            if (s.endMs <= end) continue
+            if (s.startMs > end + breakGapMs) break
+            if (s !== first && s.startMs in undone) break
+            end = s.endMs
+            confidence = maxOf(confidence, s.confidence)
+        }
+        return first.copy(endMs = end, confidence = confidence)
     }
 
-    fun undo(segment: AdSegment) { undone += segment.startMs }
+    fun check(positionMs: Long): Action {
+        val s = segmentAt(positionMs) ?: return Action.None
+        val span = breakAt(positionMs) ?: return Action.None
+        // Too close to the end to bother: just let it play.
+        if (span.endMs - positionMs < 2_000) return Action.None
+        // Whether to skip on its own depends on the ad playing now, not the ones after it.
+        return if (autoSkip && s.confidence >= autoSkipMinConfidence && s.startMs !in undone &&
+            positionMs - s.startMs < 10_000
+        ) Action.AutoSkip(span) else Action.Offer(span)
+    }
+
+    /** The listener went back into [skipped] (a whole break): don't auto-skip any ad in it again. */
+    fun undo(skipped: AdSegment) {
+        for (s in segments) if (s.startMs < skipped.endMs && skipped.startMs < s.endMs) undone += s.startMs
+        undone += skipped.startMs
+    }
 }

@@ -75,6 +75,38 @@ class AdsAndClipsTest {
         assertIs<AdSkipState.Action.Offer>(AdSkipState(listOf(ad.copy(confidence = 0.3f)), autoSkip = true).check(61_000))
     }
 
+    @Test fun backToBackAdsAreSkippedInOneJump() {
+        // Two sponsor reads 4 s apart, then a plug for another show right after, then the episode.
+        val first = AdSegment(60_000, 120_000, AdDetector.SOURCE_AI, 0.9f)
+        val second = AdSegment(124_000, 180_000, AdDetector.SOURCE_AI, 0.9f)
+        val plug = AdSegment(180_000, 210_000, AdDetector.SOURCE_AI, 0.45f)
+        val later = AdSegment(900_000, 960_000, AdDetector.SOURCE_AI, 0.9f)
+        val state = AdSkipState(listOf(later, plug, second, first), autoSkip = true)
+
+        val skip = assertIs<AdSkipState.Action.AutoSkip>(state.check(61_000))
+        assertEquals(60_000L, skip.segment.startMs)
+        assertEquals(210_000L, skip.segment.endMs)
+        // A manual skip from inside the second ad also clears the rest of the break.
+        assertEquals(210_000L, state.breakAt(150_000)?.endMs)
+        // Ads far apart are separate breaks.
+        assertEquals(960_000L, state.breakAt(901_000)?.endMs)
+        assertNull(state.breakAt(300_000))
+
+        // Undo puts every ad in the break back, and none of them auto-skip again.
+        state.undo(skip.segment)
+        assertIs<AdSkipState.Action.Offer>(state.check(61_000))
+        assertIs<AdSkipState.Action.Offer>(state.check(125_000))
+        assertIs<AdSkipState.Action.AutoSkip>(state.check(901_000))
+    }
+
+    @Test fun breakStopsAtAnAdTheListenerChoseToHear() {
+        val first = AdSegment(60_000, 120_000, AdDetector.SOURCE_TRANSCRIPT, 0.9f)
+        val second = AdSegment(125_000, 180_000, AdDetector.SOURCE_TRANSCRIPT, 0.9f)
+        val state = AdSkipState(listOf(first, second), autoSkip = true)
+        state.undo(second)
+        assertEquals(120_000L, state.breakAt(61_000)?.endMs)
+    }
+
     /** Builds a fake MPEG-1 Layer III stream: 128 kbps, 44.1 kHz, 1152 samples (~26.1 ms) per frame. */
     private fun fakeMp3(frames: Int, id3: Boolean): ByteArray {
         val frameSize = 144 * 128_000 / 44_100 // 417, no padding

@@ -45,9 +45,9 @@ import app.podcastplayer.ui.InsightWork
 import kotlinx.coroutines.launch
 
 /** The player's pages, in swipe order. */
-val PLAYER_PAGES = listOf("Player", "Transcript", "Chapters", "Notes")
+val PLAYER_PAGES = listOf("Player", "Transcript", "Chapters", "Sound", "Notes")
 
-/** Tabs over a sideways pager: Now playing, Transcript, Chapters, Show notes. */
+/** Tabs over a sideways pager: Now playing, Transcript, Chapters, Sound, Show notes. */
 @Composable
 fun PlayerPages(pager: PagerState, page: @Composable (Int) -> Unit) {
     val scope = rememberCoroutineScope()

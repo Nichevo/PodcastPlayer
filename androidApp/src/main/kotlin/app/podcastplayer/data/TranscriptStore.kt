@@ -2,6 +2,7 @@ package app.podcastplayer.data
 
 import androidx.sqlite.db.SimpleSQLiteQuery
 import app.podcastplayer.core.ads.AdDetector
+import app.podcastplayer.core.ads.AdMemory
 import app.podcastplayer.core.ads.AdSegment
 import app.podcastplayer.core.pc.PcAiAds
 import app.podcastplayer.core.feed.TranscriptLink
@@ -118,14 +119,20 @@ class TranscriptStore(private val db: AppDatabase, private val repo: Repository)
         val t = db.transcripts().get(episodeId)
         val fromChapters = AdDetector.fromChapters(repo.chapters(e), e.durationSec?.times(1000))
         val fileTranscript = t?.status == TranscriptStatus.DONE && TranscriptSource.matchesFile(t.source)
+        val memory = if (adMemoryFile(e.podcastId).exists()) adMemory(e.podcastId) else seedAdMemory(e.podcastId, except = episodeId)
         if (fileTranscript && PcAiAds.checked(t?.detail)) {
-            // The PC's language model already read this transcript: keep its ads over the rules.
+            // The PC's language model already read this transcript: keep its ads over the rules,
+            // plus any stretch that repeats one of this show's past ads word for word.
             val ai = db.ads().forEpisode(episodeId).filter { it.source == AdDetector.SOURCE_AI }
                 .map { AdSegment(it.startMs, it.endMs, it.source, it.confidence) }
-            return@withContext writeAds(episodeId, withChapterAds(ai, fromChapters))
+            val known = memory.find(segments(episodeId)).filter { k -> ai.none { it.startMs < k.endMs && k.startMs < it.endMs } }
+            return@withContext writeAds(episodeId, withChapterAds((ai + known).sortedBy { it.startMs }, fromChapters))
         }
-        val fromTranscript = if (fileTranscript) AdDetector.detect(segments(episodeId)) else emptyList()
-        writeAds(episodeId, AdDetector.combine(fromTranscript, fromChapters))
+        val lines = if (fileTranscript) segments(episodeId) else emptyList()
+        val fromTranscript = if (fileTranscript) AdDetector.detect(lines) else emptyList()
+        val all = AdDetector.combine(fromTranscript, memory.find(lines), fromChapters)
+        writeAds(episodeId, all)
+        if (fileTranscript) learnAds(e.podcastId, memory, lines, all)
     }
 
     /** Ads found by the PC's language model (the transcript must be saved with PcAiAds.detail first). */
@@ -134,6 +141,94 @@ class TranscriptStore(private val db: AppDatabase, private val repo: Repository)
         val e = db.episodes().get(episodeId) ?: return@withContext
         if (!settings.detectAds) return@withContext
         writeAds(episodeId, withChapterAds(ai, AdDetector.fromChapters(repo.chapters(e), e.durationSec?.times(1000))))
+        // What the model found teaches the show's ad memory, so later episodes are spotted on the phone.
+        learnAds(e.podcastId, adMemory(e.podcastId), segments(episodeId), ai)
+    }
+
+    // ---------- Each show's past ads ----------
+
+    private val adMemoryLock = Any()
+
+    private fun adMemoryFile(podcastId: Long) = java.io.File(java.io.File(repo.filesDir, "ad-memory").apply { mkdirs() }, "$podcastId.bin")
+
+    /** What this show's past ads sounded like (see [AdMemory]); empty if nothing is learned yet. */
+    fun adMemory(podcastId: Long): AdMemory = synchronized(adMemoryLock) {
+        val f = adMemoryFile(podcastId)
+        if (!f.exists()) return AdMemory()
+        runCatching {
+            java.io.DataInputStream(f.inputStream().buffered()).use { input ->
+                val n = input.readInt()
+                AdMemory(List(n) { input.readLong() })
+            }
+        }.getOrElse { AdMemory() }
+    }
+
+    private fun learnAds(podcastId: Long, memory: AdMemory, lines: List<TranscriptSegment>, ads: List<AdSegment>) {
+        if (lines.isEmpty() || !memory.learn(lines, ads)) return
+        save(podcastId, memory)
+    }
+
+    private fun save(podcastId: Long, memory: AdMemory) {
+        synchronized(adMemoryLock) {
+            val f = adMemoryFile(podcastId)
+            val tmp = java.io.File(f.parentFile, f.name + ".tmp")
+            java.io.DataOutputStream(tmp.outputStream().buffered()).use { out ->
+                val all = memory.fingerprints()
+                out.writeInt(all.size)
+                all.forEach { out.writeLong(it) }
+            }
+            tmp.renameTo(f)
+        }
+    }
+
+    /** The last hand skip, so several taps of "skip forward" in a row count as one stretch. */
+    @Volatile private var lastSkip: Triple<Long, Long, Long>? = null
+
+    /**
+     * The listener skipped forward by hand on a downloaded episode. If the stretch they skipped
+     * sounds like an ad, the show's ad memory learns its wording, so the same ad is caught next time.
+     */
+    suspend fun noteSkip(episodeId: Long, fromMs: Long, toMs: Long) = withContext(Dispatchers.Default) {
+        if (toMs <= fromMs || !repo.settings.current().detectAds) return@withContext
+        val prev = lastSkip
+        val from = if (prev != null && prev.first == episodeId && fromMs in prev.third - 5_000..prev.third + 5_000) prev.second else fromMs
+        lastSkip = Triple(episodeId, from, toMs)
+        val e = db.episodes().get(episodeId) ?: return@withContext
+        val t = db.transcripts().get(episodeId)
+        if (t?.status != TranscriptStatus.DONE || !TranscriptSource.matchesFile(t.source)) return@withContext
+        val lines = segments(episodeId)
+        val memory = adMemory(e.podcastId)
+        val ad = memory.skippedAd(lines, from, toMs) ?: return@withContext
+        learnAds(e.podcastId, memory, lines, listOf(ad))
+    }
+
+    /**
+     * The listener went back into an ad that was skipped because it matched the show's past ads:
+     * that wording may not be an ad, so forget it.
+     */
+    suspend fun noteUndo(episodeId: Long, span: AdSegment) = withContext(Dispatchers.Default) {
+        val e = db.episodes().get(episodeId) ?: return@withContext
+        val fromMemory = db.ads().forEpisode(episodeId)
+            .any { it.source == AdDetector.SOURCE_KNOWN && it.startMs < span.endMs && span.startMs < it.endMs }
+        if (!fromMemory) return@withContext
+        val memory = adMemory(e.podcastId)
+        if (memory.forget(segments(episodeId), span)) save(e.podcastId, memory)
+    }
+
+    /**
+     * First time a show's ads are looked at: learn from ads already found in its earlier episodes,
+     * so the memory is useful straight away rather than only after new episodes.
+     */
+    private suspend fun seedAdMemory(podcastId: Long, except: Long): AdMemory {
+        val memory = AdMemory()
+        for (id in db.ads().episodesWithAds(podcastId, except, limit = 30)) {
+            val t = db.transcripts().get(id)
+            if (t?.status != TranscriptStatus.DONE || !TranscriptSource.matchesFile(t.source)) continue
+            val ads = db.ads().forEpisode(id).map { AdSegment(it.startMs, it.endMs, it.source, it.confidence) }
+            memory.learn(segments(id), ads)
+        }
+        save(podcastId, memory)
+        return memory
     }
 
     /** AI ads stay separate rows (so they're still known as AI next time), plus chapter ads they don't cover. */
