@@ -35,6 +35,7 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
     val now: StateFlow<NowPlaying> = _now
     private var lastSaved = 0L
     private var handledEnd = false
+    private var wasPlaying = false
 
     init {
         // Load (paused) what was playing last time.
@@ -228,6 +229,7 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
         lib.markPlayed(e.key, true)
         lib.setNowPlaying(null)
         _now.value = NowPlaying()
+        wasPlaying = false
         onPause()
         // On to the next in Up Next.
         lib.data.value.queue().firstOrNull { it.key != e.key && !it.played }?.let { play(it) }
@@ -251,6 +253,13 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
                 finish(e, completed = true)
                 continue
             }
+            // Stopped by itself without reaching the end (the stream broke off): keep the place.
+            if (wasPlaying && !s.playing && !s.ended && s.error != null) {
+                lib.savePosition(e.key, s.positionMs)
+                lib.log(e.key, "PAUSE", s.positionMs, speed = s.speed)
+                onPause()
+            }
+            wasPlaying = s.playing
             if (ads?.first != e.key || adsVersion != Net.resultsChanged.value) {
                 val key = e.key
                 kotlinx.coroutines.withContext(Dispatchers.IO) { runCatching { loadAds(key) } }

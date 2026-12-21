@@ -438,21 +438,26 @@ class Engine {
             throw IOException("HTTP ${resp.statusCode()} for the audio")
         }
         val total = resp.headers().firstValueAsLong("Content-Length").orElse(-1)
-        resp.body().use { input ->
-            tmp.outputStream().use { out ->
-                val buf = ByteArray(256 * 1024)
-                var done = 0L
-                var lastReport = 0L
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    out.write(buf, 0, n)
-                    done += n
-                    if (done - lastReport > 4_000_000) { lastReport = done; progress(done, total) }
+        // A cut-off download leaves no half file behind in the work folder.
+        try {
+            resp.body().use { input ->
+                tmp.outputStream().use { out ->
+                    val buf = ByteArray(256 * 1024)
+                    var done = 0L
+                    var lastReport = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        if (done - lastReport > 4_000_000) { lastReport = done; progress(done, total) }
+                    }
                 }
             }
+            Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            tmp.delete()
         }
-        Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
     }
 
     private fun recordSpeed(audioMs: Long, computeMs: Long) {

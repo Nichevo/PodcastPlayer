@@ -204,7 +204,11 @@ class VideoServer(
   body.compact .bar:hover, body.compact.show .bar { opacity:1; }
   body.dragging iframe { pointer-events:none; }
   .bar .sep { width:1px; height:20px; background:#E6E3F5; margin:0 4px; }
-  .keys { color:var(--quiet); font-size:11px; }
+  .bar, .bar button, .bar span { white-space:nowrap; }
+  .bar button, #speeds { flex:none; }
+  /* The key list gives way first when the window is narrow, instead of the bar wrapping. */
+  .keys { color:var(--quiet); font-size:11px; min-width:0; flex:0 1 auto; overflow:hidden; text-overflow:ellipsis; }
+  @media (max-width: 1100px) { .keys { display:none; } }
   .stage:fullscreen { background:#000; }
   aside h2 { font-size:13px; color:var(--quiet); margin:6px 8px; }
   .line { display:flex; gap:8px; padding:6px 8px; border-radius:8px; cursor:pointer; font-size:var(--font,13px); line-height:1.45; }

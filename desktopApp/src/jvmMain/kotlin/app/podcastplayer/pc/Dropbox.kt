@@ -27,8 +27,14 @@ class Dropbox(private val appKey: String, private val refreshToken: String) {
 
     private fun token(force: Boolean = false): String {
         if (!force) accessToken?.let { return it }
-        val t = requestToken(DropboxAuth.refreshForm(appKey, refreshToken))["access_token"]
-            ?: throw IOException("Dropbox didn't return an access token")
+        // The sync loop and the helper each make a new Dropbox every minute or so: share the access
+        // token between them until shortly before it runs out, rather than asking for a new one each time.
+        val now = System.currentTimeMillis()
+        if (!force) tokens[refreshToken]?.takeIf { it.second > now }?.let { accessToken = it.first; return it.first }
+        val reply = requestToken(DropboxAuth.refreshForm(appKey, refreshToken))
+        val t = reply["access_token"] ?: throw IOException("Dropbox didn't return an access token")
+        val lifeMs = (reply["expires_in"]?.toLongOrNull() ?: 4 * 3600L) * 1000
+        tokens[refreshToken] = t to now + lifeMs - 10 * 60_000L
         accessToken = t
         return t
     }
@@ -47,15 +53,19 @@ class Dropbox(private val appKey: String, private val refreshToken: String) {
     /** Downloads a file of any size to [dest]. Returns its size. */
     fun download(path: String, dest: File): Long {
         val tmp = File(dest.parentFile, dest.name + ".part")
-        val r = send(body = HttpResponse.BodyHandlers.ofFile(tmp.toPath()), timeout = Duration.ofHours(2)) { tok ->
-            HttpRequest.newBuilder(URI(DOWNLOAD))
-                .header("Authorization", "Bearer $tok")
-                .header("Dropbox-API-Arg", DropboxAuth.asciiJson("""{"path":${DropboxAuth.jsonString("/$path")}}"""))
-                .POST(HttpRequest.BodyPublishers.noBody())
+        // An error reply (a missing file, say) is written into the .part file too: it's cleared either way.
+        try {
+            send(body = HttpResponse.BodyHandlers.ofFile(tmp.toPath()), timeout = Duration.ofHours(2)) { tok ->
+                HttpRequest.newBuilder(URI(DOWNLOAD))
+                    .header("Authorization", "Bearer $tok")
+                    .header("Dropbox-API-Arg", DropboxAuth.asciiJson("""{"path":${DropboxAuth.jsonString("/$path")}}"""))
+                    .POST(HttpRequest.BodyPublishers.noBody())
+            }
+            Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            return dest.length()
+        } finally {
+            tmp.delete()
         }
-        r.body()
-        Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        return dest.length()
     }
 
     fun write(path: String, text: String) {
@@ -130,6 +140,9 @@ class Dropbox(private val appKey: String, private val refreshToken: String) {
         private const val DOWNLOAD = "https://content.dropboxapi.com/2/files/download"
         private const val LIST = "https://api.dropboxapi.com/2/files/list_folder"
         private const val LIST_CONTINUE = "https://api.dropboxapi.com/2/files/list_folder/continue"
+
+        /** Access tokens by refresh token, with when to stop using them. */
+        private val tokens = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
 
         val http: HttpClient = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NORMAL)
