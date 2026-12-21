@@ -60,8 +60,14 @@ object VideoTools {
 
     fun run(cmd: List<String>, timeoutSec: Long): String {
         val p = start(cmd)
-        val out = p.inputStream.bufferedReader(Charsets.UTF_8).readText()
-        if (!p.waitFor(timeoutSec, TimeUnit.SECONDS)) { p.destroyForcibly(); throw IOException("yt-dlp took too long") }
+        // Read on a thread of its own: reading here waited for yt-dlp to finish, so the time limit
+        // never applied and a stuck yt-dlp held up video saving for good.
+        val buf = StringBuilder()
+        val reader = Thread({ runCatching { p.inputStream.bufferedReader(Charsets.UTF_8).forEachLine { synchronized(buf) { buf.append(it).append('\n') } } } }, "yt-dlp-output")
+            .apply { isDaemon = true; start() }
+        if (!p.waitFor(timeoutSec, TimeUnit.SECONDS)) { p.descendants().forEach { it.destroyForcibly() }; p.destroyForcibly(); throw IOException("yt-dlp took too long") }
+        reader.join(5_000)
+        val out = synchronized(buf) { buf.toString() }
         if (p.exitValue() != 0) throw YtDlpError(out.lines().lastOrNull { it.contains("ERROR") }?.substringAfter("ERROR:")?.trim() ?: "yt-dlp failed")
         return out
     }

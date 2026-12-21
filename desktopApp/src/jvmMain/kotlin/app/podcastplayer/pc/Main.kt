@@ -74,6 +74,8 @@ import app.podcastplayer.pc.player.Player
 import app.podcastplayer.pc.player.PlayerApp
 import app.podcastplayer.pc.player.StatsData
 import app.podcastplayer.pc.player.SyncLoop
+import app.podcastplayer.pc.player.Typing
+import app.podcastplayer.pc.player.typing
 import app.podcastplayer.pc.player.VideoServer
 import app.podcastplayer.pc.player.Videos
 import kotlinx.coroutines.CoroutineScope
@@ -203,7 +205,7 @@ fun main() = application {
  * Shift+← / Shift+→ slower / faster.
  */
 private fun shortcut(ev: KeyEvent, player: Player): Boolean {
-    if (ev.isCtrlPressed || ev.isAltPressed || ev.isMetaPressed || player.now.value.episode == null) return false
+    if (ev.isCtrlPressed || ev.isAltPressed || ev.isMetaPressed || Typing.active || player.now.value.episode == null) return false
     when (ev.key) {
         Key.Spacebar -> player.toggle()
         Key.DirectionLeft -> if (ev.isShiftPressed) player.nudgeSpeed(up = false) else player.skip(-Prefs.value.skipBackSec * 1000L)
@@ -322,7 +324,7 @@ private fun DropboxCard(engine: Engine, config: HelperConfig) {
     var message by remember { mutableStateOf<String?>(null) }
     Section("Connect Dropbox") {
         Text("Use the same Dropbox app key as the phone (Settings › Export on the phone), so both see the same folder.", color = Quiet, fontSize = 13.sp)
-        OutlinedTextField(key, { key = it.trim() }, label = { Text("App key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(key, { key = it.trim() }, label = { Text("App key") }, singleLine = true, modifier = Modifier.fillMaxWidth().typing())
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = key.isNotBlank(), onClick = {
                 val random = SecureRandom()
@@ -333,7 +335,7 @@ private fun DropboxCard(engine: Engine, config: HelperConfig) {
                     .onFailure { message = "Couldn't open the browser: ${it.message}" }
             }) { Text("1. Open Dropbox") }
         }
-        OutlinedTextField(code, { code = it.trim() }, label = { Text("2. Paste the code Dropbox shows") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(code, { code = it.trim() }, label = { Text("2. Paste the code Dropbox shows") }, singleLine = true, modifier = Modifier.fillMaxWidth().typing())
         Button(enabled = code.isNotBlank() && config.dropboxVerifier.isNotBlank(), onClick = {
             GlobalScope.launch(Dispatchers.IO) {
                 message = try {

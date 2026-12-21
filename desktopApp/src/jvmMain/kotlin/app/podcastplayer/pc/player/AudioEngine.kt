@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.SourceDataLine
@@ -123,34 +124,57 @@ class AudioEngine {
             p.destroy()
             return
         }
-        line = l
+        // A pause or seek can land while the line opens: then this run is already over, and its
+        // line mustn't become the current one (the position would be read from it).
+        synchronized(this) {
+            if (gen != generation) { runCatching { l.stop(); l.close() }; p.destroy(); return }
+            line = l
+        }
         var wrote = 0L
         try {
             p.inputStream.use { input ->
                 val buf = ByteArray(16 * 1024)
+                // A read can end part-way through a 4-byte frame: the rest is carried into the next
+                // write, since dropping it would shift every later sample (loud noise).
+                var have = 0
                 while (gen == generation) {
-                    val n = input.read(buf)
+                    val n = input.read(buf, have, buf.size - have)
                     if (n < 0) break
-                    l.write(buf, 0, n - n % 4)
-                    wrote += n
+                    have += n
+                    val whole = have - have % 4
+                    if (whole > 0) {
+                        l.write(buf, 0, whole)
+                        wrote += whole
+                        System.arraycopy(buf, whole, buf, 0, have - whole)
+                        have -= whole
+                    }
                 }
             }
             if (gen == generation) l.drain()
         } catch (_: Exception) {
             // Stopped on purpose (pause, seek) or the stream broke; handled below.
         }
-        if (gen != generation) return
-        val end = position()
-        line = null
-        runCatching { l.stop(); l.close() }
-        val failed = wrote == 0L
-        _state.update {
-            it.copy(
-                playing = false,
-                positionMs = end,
-                ended = !failed,
-                error = if (failed) "Couldn't play this episode's audio" else null,
-            )
+        // ffmpeg ends with an error when the stream broke off (connection lost) rather than reaching the end.
+        val exit = runCatching { if (p.waitFor(5, TimeUnit.SECONDS)) p.exitValue() else -1 }.getOrDefault(-1)
+        synchronized(this) {
+            if (gen != generation) return
+            val end = position()
+            line = null
+            runCatching { l.stop(); l.close() }
+            val failed = wrote == 0L
+            val broke = !failed && exit != 0
+            _state.update {
+                it.copy(
+                    playing = false,
+                    positionMs = end,
+                    ended = !failed && !broke,
+                    error = when {
+                        failed -> "Couldn't play this episode's audio"
+                        broke -> "The audio stopped early (connection lost?). Press play to carry on."
+                        else -> null
+                    },
+                )
+            }
         }
     }
 

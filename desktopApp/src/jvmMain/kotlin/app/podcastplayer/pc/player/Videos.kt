@@ -185,7 +185,7 @@ class Videos(private val lib: Library) {
             // 2. Save the ones found.
             val save = todo.firstOrNull { e ->
                 val en = entry(e.key)
-                en?.source != null && saved(e.key) == null && now - en.failedAt > RETRY_MS && e.key !in _data.value.noSave
+                en?.source != null && saved(e.key) == null && now - en.failedAt > RETRY_MS && e.key !in _data.value.noSave && !doneWith(e.key)
             }
             if (save != null) {
                 val en = entry(save.key)!!
@@ -443,6 +443,14 @@ class Videos(private val lib: Library) {
             ?: throw IOException("The saved video wasn't found")
     }
 
+    /**
+     * Watched (and transcribed if wanted), with "delete after watching" on: the file is deleted and
+     * not saved again. Saving skipped this check, so a watched video in the list was deleted and
+     * downloaded again over and over.
+     */
+    private fun doneWith(key: String): Boolean =
+        key !in _data.value.kept && Prefs.value.videoDeleteWatched && watchedAll(key) && (transcriptFile(key).exists() || !wantsTranscript(key))
+
     /** Deletes saved videos that are no longer wanted and were last touched over two days ago. */
     private fun prune() {
         val d0 = _data.value
@@ -452,8 +460,7 @@ class Videos(private val lib: Library) {
             val key = f.name.substringBefore('.')
             if (key in d0.kept || f.name.endsWith(".part")) return@forEach
             // Watched (and transcribed if wanted): the file goes, the transcript stays.
-            val done = Prefs.value.videoDeleteWatched && watchedAll(key) && (transcriptFile(key).exists() || !wantsTranscript(key))
-            if (done || (key !in keep && f.lastModified() < cutoff)) f.delete()
+            if (doneWith(key) || (key !in keep && f.lastModified() < cutoff)) f.delete()
         }
         change { d -> d.copy(entries = d.entries.mapValues { (k, v) -> if (v.file != null && !File(folder, v.file).exists()) v.copy(file = null) else v }) }
     }

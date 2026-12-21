@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -61,6 +63,7 @@ enum class Again { RESUME, NOW, NEXT, LAST }
  * here): each day's total and a 24-hour strip, then every episode heard that day with each
  * sitting's times, length, the part covered, speed and output.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HistoryScreen(
     stats: ListeningStats?,
@@ -79,19 +82,21 @@ fun HistoryScreen(
     var showPodcasts by remember { mutableStateOf(true) }
     var query by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = 20.dp)) {
+        // Title and search on one line, the filters below (they wrap): all on one line, they
+        // didn't fit beside the episode pane and were squeezed into broken words.
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("History", fontSize = 24.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.width(16.dp))
+            OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Search episodes or shows") }, modifier = Modifier.width(280.dp).typing())
+        }
+        Spacer(Modifier.height(8.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Toggle("Podcasts", showPodcasts) { showPodcasts = !showPodcasts }
-            Spacer(Modifier.width(6.dp))
             Toggle("YouTube videos", showVideos) { showVideos = !showVideos }
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(8.dp))
             HistoryFilter.entries.forEach { f ->
                 Toggle(if (f == HistoryFilter.FAVOURITES) "★ Starred" else f.label, f == filter) { filter = f }
-                Spacer(Modifier.width(6.dp))
             }
-            Spacer(Modifier.weight(1f))
-            OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Search episodes or shows") }, modifier = Modifier.width(280.dp))
         }
         note?.let { Text(it, color = Quiet, fontSize = 12.sp) }
         if (error != null && stats == null && (videoWatches.isEmpty() || !showVideos)) {
@@ -151,6 +156,9 @@ fun Toggle(label: String, on: Boolean, onClick: () -> Unit) {
         label,
         fontSize = 13.sp,
         color = if (on) Color.White else Indigo,
+        // Never wrapped: squeezed into a narrow space, a label broke into a column of letters.
+        maxLines = 1,
+        softWrap = false,
         modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(if (on) Accent else Soft).clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),
     )

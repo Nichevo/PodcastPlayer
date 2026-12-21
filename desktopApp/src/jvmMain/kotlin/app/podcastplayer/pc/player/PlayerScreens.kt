@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -41,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +52,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -138,6 +141,21 @@ class EpisodeActions(
 }
 
 val LocalEpisodeActions = staticCompositionLocalOf<EpisodeActions?> { null }
+
+/** Which text box has the keyboard, if any: the player keys (Space, arrows) leave typing alone. */
+object Typing {
+    @Volatile private var owner: Any? = null
+    val active: Boolean get() = owner != null
+    fun focus(who: Any, focused: Boolean) { if (focused) owner = who else if (owner === who) owner = null }
+}
+
+/** Marks a text box, so a Space typed in it doesn't also play or pause. */
+@Composable
+fun Modifier.typing(): Modifier {
+    val me = remember { Any() }
+    DisposableEffect(me) { onDispose { Typing.focus(me, false) } }
+    return onFocusChanged { Typing.focus(me, it.isFocused) }
+}
 
 /** Gives [content] the episode right-click menu. */
 @Composable
@@ -414,11 +432,11 @@ private fun EpisodeRow(e: SyncEpisode, now: NowPlaying, onClick: () -> Unit, onP
                     e.positionMs > 0 && (e.durationMs ?: 0) > 0 -> "${hm((e.durationMs ?: 0) - e.positionMs)} left"
                     else -> ""
                 },
-                color = Quiet, fontSize = 12.sp,
+                color = Quiet, fontSize = 12.sp, maxLines = 1, softWrap = false,
             )
             Row {
                 TextButton(onClick = onPlay) { Text(if (playing && now.playing) "❚❚" else "▶") }
-                actions.forEach { (label, act) -> TextButton(onClick = act) { Text(label, color = Quiet) } }
+                actions.forEach { (label, act) -> TextButton(onClick = act) { Text(label, color = Quiet, maxLines = 1, softWrap = false) } }
             }
         }
     }
@@ -426,8 +444,8 @@ private fun EpisodeRow(e: SyncEpisode, now: NowPlaying, onClick: () -> Unit, onP
 }
 
 @Composable
-private fun Chip(text: String, bg: Color, fg: Color) {
-    Text(text, fontSize = 11.sp, maxLines = 1, softWrap = false, color = fg, modifier = Modifier.background(bg, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
+private fun Chip(text: String, bg: Color, fg: Color, modifier: Modifier = Modifier) {
+    Text(text, fontSize = 11.sp, maxLines = 1, softWrap = false, color = fg, modifier = modifier.background(bg, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
 }
 
 // ---------- New ----------
@@ -438,6 +456,7 @@ private enum class Length(val label: String, val range: LongRange?) {
 }
 private enum class Sort(val label: String) { NEWEST("Newest"), OLDEST("Oldest"), SHORTEST("Shortest"), LONGEST("Longest") }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NewPage(state: NewState, lib: Library, now: NowPlaying, stats: StatsState, videos: Videos, youtube: YouTube, onSelect: (SyncEpisode) -> Unit, onPlay: (SyncEpisode) -> Unit, onRefresh: () -> Unit, sync: SyncLoop) {
     val data by lib.data.collectAsState()
@@ -478,7 +497,7 @@ private fun NewPage(state: NewState, lib: Library, now: NowPlaying, stats: Stats
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("New", fontSize = 24.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.width(16.dp))
-            OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Search titles and shows") }, modifier = Modifier.width(260.dp))
+            OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Search titles and shows") }, modifier = Modifier.width(260.dp).typing())
             Spacer(Modifier.weight(1f))
             TextButton(enabled = !state.checking, onClick = onRefresh) { Text(if (state.checking) "Checking…" else "Check now") }
         }
@@ -492,7 +511,8 @@ private fun NewPage(state: NewState, lib: Library, now: NowPlaying, stats: Stats
             color = Quiet, fontSize = 13.sp,
         )
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        // The filters wrap onto another line when the page is narrow (the episode pane is open).
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Toggle("Hide played", hidePlayed) { hidePlayed = !hidePlayed }
             Toggle("Not in Up Next", hideQueued) { hideQueued = !hideQueued }
             Toggle("My usual shows", usualOnly) { usualOnly = !usualOnly }
@@ -500,7 +520,7 @@ private fun NewPage(state: NewState, lib: Library, now: NowPlaying, stats: Stats
             if (yt.history.isNotEmpty()) Toggle("Not watched on YouTube", notWatchedYt) { notWatchedYt = !notWatchedYt }
         }
         Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             val shows = all.map { it.feedUrl to it.podcastTitle }.distinctBy { it.first }.sortedBy { it.second.lowercase() }
             Picker(shows.firstOrNull { it.first == show }?.second ?: "All shows", listOf<Pair<String?, String>>(null to "All shows") + shows) { show = it }
             Picker(whenF.label, When.entries.map { it to it.label }) { whenF = it }
@@ -567,7 +587,7 @@ private fun VideoRow(e: SyncEpisode, positionMs: Long, videos: Videos, server: V
         TextButton(onClick = { pasting = !pasting }) { Text(if (en?.source == null) "Paste link" else "Change", color = Quiet) }
     }
     if (pasting) Row(verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(link, { link = it }, singleLine = true, placeholder = { Text("YouTube link or video file address") }, modifier = Modifier.weight(1f))
+        OutlinedTextField(link, { link = it }, singleLine = true, placeholder = { Text("YouTube link or video file address") }, modifier = Modifier.weight(1f).typing())
         TextButton(enabled = link.isNotBlank(), onClick = { videos.setLink(e, link); pasting = false; link = "" }) { Text("Use") }
     }
 }
@@ -585,6 +605,7 @@ private fun videoStatus(en: VideoEntry?, working: String?, saved: Boolean, liste
     } + "); saving soon"
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VideosPage(videos: Videos, youtube: YouTube, now: NowPlaying, onSelect: (SyncEpisode) -> Unit, onWatch: (SyncEpisode) -> Unit) {
     val data by videos.data.collectAsState()
@@ -595,16 +616,16 @@ private fun VideosPage(videos: Videos, youtube: YouTube, now: NowPlaying, onSele
     Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = 20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Videos", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(16.dp))
-            Toggle("My videos", section == 0) { section = 0 }
-            Spacer(Modifier.width(6.dp))
-            Toggle("YouTube Watch Later" + (yt.watchLater.size.takeIf { it > 0 }?.let { " $it" } ?: ""), section == 1) { section = 1 }
-            Spacer(Modifier.width(6.dp))
-            Toggle("YouTube subscriptions", section == 2) { section = 2 }
-            Spacer(Modifier.width(6.dp))
-            Toggle("YouTube history", section == 3) { section = 3 }
             Spacer(Modifier.weight(1f))
             VideoLayoutSwitch()
+        }
+        // The sections on a line of their own, wrapping when narrow: beside the title and the
+        // layout switch they ran out of room.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)) {
+            Toggle("My videos", section == 0) { section = 0 }
+            Toggle("YouTube Watch Later" + (yt.watchLater.size.takeIf { it > 0 }?.let { " $it" } ?: ""), section == 1) { section = 1 }
+            Toggle("YouTube subscriptions", section == 2) { section = 2 }
+            Toggle("YouTube history", section == 3) { section = 3 }
         }
         if (section != 0) {
             YouTubeList(youtube, videos, when (section) { 1 -> yt.watchLater; 2 -> yt.subscriptions; else -> yt.history }, onWatch, isHistory = section == 3)
@@ -744,7 +765,7 @@ private fun PodcastPage(p: SyncPodcast, lib: Library, now: NowPlaying, onBack: (
 
 // ---------- Episode pane ----------
 
-private enum class PaneTab { TRANSCRIPT, SUMMARY, CHAPTERS, SOUND, NOTES }
+private enum class PaneTab(val label: String) { TRANSCRIPT("Transcript"), SUMMARY("Summary"), CHAPTERS("Chapters"), SOUND("Sound"), NOTES("Notes") }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -763,7 +784,9 @@ private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player, videos:
     var tab by remember(e.key) { mutableStateOf(PaneTab.TRANSCRIPT) }
     val isCurrent = now.episode?.key == e.key
     val pos = if (isCurrent) now.positionMs else e.positionMs
-    fun jump(ms: Long) { if (isCurrent) player.seekTo(ms) else { player.play(e); player.seekTo(ms) } }
+    // Only seek once this episode is the one loaded: one that can't play (no audio link) left the
+    // other episode playing, and the seek landed in that one.
+    fun jump(ms: Long) { if (isCurrent) player.seekTo(ms) else { player.play(e); if (player.now.value.episode?.key == e.key) player.seekTo(ms) } }
 
     Column(Modifier.width(400.dp).fillMaxHeight().background(Color.White).padding(start = 20.dp, end = 20.dp, bottom = 20.dp, top = 4.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -775,25 +798,29 @@ private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player, videos:
             Column {
                 Text(e.title, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Text(listOfNotNull(e.podcastTitle.ifBlank { null }, date(e.publishedAt)).joinToString(" · "), color = Quiet, fontSize = 12.sp)
+                // One badge, with the models named in a quiet line under it: as three badges they
+                // wrapped and left one stranded on a line of its own.
                 result?.let { r ->
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 6.dp)) {
-                        if (r.model.startsWith("phone")) Chip("From the phone", Soft, Indigo)
-                        else { Chip("Processed on PC", Soft, Indigo); Chip(r.model, Soft, Indigo) }
-                        r.llmModel?.let { Chip(it, Soft, Indigo) }
-                    }
+                    Chip(if (r.model.startsWith("phone")) "From the phone" else "Processed on PC", Soft, Indigo, Modifier.padding(top = 6.dp))
+                    val models = listOfNotNull(r.model.takeUnless { it.startsWith("phone") }, r.llmModel).joinToString(" · ")
+                    if (models.isNotEmpty()) Text(models, color = Quiet, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                 }
             }
         }
         VideoRow(e, pos, videos, videoServer)
         Spacer(Modifier.height(14.dp))
-        Row {
+        // One line of tabs that never wraps: with the old gaps "Notes" had no room left and was
+        // broken into a column of letters. They fit now, and the row scrolls if it's ever too narrow.
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             PaneTab.entries.forEach { t ->
-                val label = t.name.lowercase().replaceFirstChar { it.uppercase() }
                 Text(
-                    label,
+                    t.label,
                     color = if (t == tab) Indigo else Quiet,
                     fontWeight = if (t == tab) FontWeight.SemiBold else FontWeight.Normal,
-                    modifier = Modifier.clickable { tab = t }.padding(end = 18.dp, bottom = 6.dp),
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.clickable { tab = t }.padding(bottom = 6.dp),
                 )
             }
         }
@@ -948,22 +975,22 @@ private fun PlayerBar(now: NowPlaying, player: Player) {
                     val skipped by player.skipped.collectAsState()
                     val undoable = skipped?.takeIf { System.currentTimeMillis() - it.second < 15_000 && now.positionMs - it.first.endMs < 20_000 }
                     if (undoable != null) Text(
-                        "Skipped ${hm(undoable.first.endMs - undoable.first.startMs)} · Undo", color = AdText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        "Skipped ${hm(undoable.first.endMs - undoable.first.startMs)} · Undo", color = AdText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false,
                         modifier = Modifier.background(AdTint, RoundedCornerShape(6.dp)).clickable { player.undoAdSkip() }.padding(horizontal = 8.dp, vertical = 2.dp),
                     ) else if (ad != null) Text(
-                        "Skip ad (${hm(ad.endMs - pos)})", color = AdText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        "Skip ad (${hm(ad.endMs - pos)})", color = AdText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false,
                         modifier = Modifier.background(AdTint, RoundedCornerShape(6.dp)).clickable { if (player.adBreakAt(pos) != null) player.skipAd() else player.seekTo(ad.endMs) }.padding(horizontal = 8.dp, vertical = 2.dp),
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        (if (prefs.autoSkipAds) "✓ " else "") + "Auto-skip ads", fontSize = 12.sp,
+                        (if (prefs.autoSkipAds) "✓ " else "") + "Auto-skip ads", fontSize = 12.sp, maxLines = 1, softWrap = false,
                         color = if (prefs.autoSkipAds) Indigo else Quiet,
                         modifier = Modifier.background(if (prefs.autoSkipAds) Soft else Color.Transparent, RoundedCornerShape(6.dp))
                             .clickable { Prefs.change { it.copy(autoSkipAds = !it.autoSkipAds) } }.padding(horizontal = 8.dp, vertical = 2.dp),
                     )
-                    now.error?.let { Text(it, color = Color(0xFFB3261E), fontSize = 12.sp) }
+                    now.error?.let { Text(it, color = Color(0xFFB3261E), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp).weight(1f, fill = false)) }
                     Spacer(Modifier.weight(1f))
-                    if (now.durationMs > 0) Text("−${clock(((now.durationMs - pos) / now.speed).toLong())} at ${speedLabel(now.speed)}", color = Quiet, fontSize = 12.sp)
+                    if (now.durationMs > 0) Text("−${clock(((now.durationMs - pos) / now.speed).toLong())} at ${speedLabel(now.speed)}", color = Quiet, fontSize = 12.sp, maxLines = 1, softWrap = false)
                 }
             }
         }

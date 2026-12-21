@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,6 +45,7 @@ import kotlinx.coroutines.withContext
  * Discover: search any podcast, the genres you listen to most, and rows of suggestions. Clicking a
  * show opens its episodes (play one without subscribing); Subscribe adds it here and on the phone.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DiscoverPage(discover: Discover, lib: Library, scope: CoroutineScope, onOpen: (SyncPodcast) -> Unit) {
     val state by discover.state.collectAsState()
@@ -69,7 +72,7 @@ fun DiscoverPage(discover: Discover, lib: Library, scope: CoroutineScope, onOpen
                 Spacer(Modifier.width(16.dp))
                 OutlinedTextField(
                     query, { query = it; if (it.isBlank()) results = null }, singleLine = true,
-                    placeholder = { Text("Search all podcasts") }, modifier = Modifier.width(320.dp),
+                    placeholder = { Text("Search all podcasts") }, modifier = Modifier.width(320.dp).typing(),
                 )
                 TextButton(enabled = query.isNotBlank() && !searching, onClick = { search() }) { Text(if (searching) "Searching…" else "Search") }
                 Spacer(Modifier.weight(1f))
@@ -99,10 +102,10 @@ fun DiscoverPage(discover: Discover, lib: Library, scope: CoroutineScope, onOpen
         if (state.taste.isNotEmpty()) item {
             Text("What you listen to", fontWeight = FontWeight.SemiBold, color = Indigo)
             Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 state.taste.take(6).forEach { g ->
                     Text(
-                        "${g.genre} ${(g.share * 100).toInt()}%", fontSize = 12.sp, color = Indigo,
+                        "${g.genre} ${(g.share * 100).toInt()}%", fontSize = 12.sp, color = Indigo, maxLines = 1, softWrap = false,
                         modifier = Modifier.background(Soft, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
