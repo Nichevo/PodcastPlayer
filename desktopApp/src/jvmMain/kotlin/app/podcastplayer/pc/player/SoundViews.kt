@@ -357,6 +357,11 @@ fun EpisodeSound(key: String, result: app.podcastplayer.core.pc.PcResult?, posit
     val measuring by Sound.measuring.collectAsState()
     val have by Offline.have.collectAsState()
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    // Measured by itself once the offline copy is there (it may arrive after the episode started).
+    val offline = key in have
+    androidx.compose.runtime.LaunchedEffect(key, offline, s.profile == null) {
+        if (offline && s.profile == null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { Sound.measure(key) } }
+    }
     SoundPane(
         profile = s.profile,
         voices = s.voices,
@@ -364,7 +369,7 @@ fun EpisodeSound(key: String, result: app.podcastplayer.core.pc.PcResult?, posit
         ads = s.ads,
         positionMs = positionMs,
         durationMs = durationMs.takeIf { it > 0 } ?: ((s.profile?.seconds ?: 0) * 1000L),
-        downloaded = key in have,
+        downloaded = offline,
         measuring = measuring?.takeIf { it.first == key }?.second,
         onSeek = onJump,
         onMeasure = { scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { Sound.measure(key) } } },
