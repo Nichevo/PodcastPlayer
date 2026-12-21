@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -425,7 +427,7 @@ private fun EpisodeRow(e: SyncEpisode, now: NowPlaying, onClick: () -> Unit, onP
 
 @Composable
 private fun Chip(text: String, bg: Color, fg: Color) {
-    Text(text, fontSize = 11.sp, color = fg, modifier = Modifier.background(bg, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
+    Text(text, fontSize = 11.sp, maxLines = 1, softWrap = false, color = fg, modifier = Modifier.background(bg, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
 }
 
 // ---------- New ----------
@@ -551,12 +553,14 @@ private fun VideoRow(e: SyncEpisode, positionMs: Long, videos: Videos, server: V
     val listed = e.key in data.list
     var pasting by remember(e.key) { mutableStateOf(false) }
     var link by remember(e.key) { mutableStateOf("") }
-    Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(listOfNotNull(videoStatus(en, working?.takeIf { it.first == e.key }?.second, videos.saved(e.key) != null, listed), videos.transcriptState(e.key)).joinToString(" · "), color = Quiet, fontSize = 12.sp)
-            val p = remember(working) { videos.saving() }?.takeIf { it.first == e.key }?.second
-            if (p != null) LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(5.dp), color = Accent, trackColor = Soft)
-        }
+    // The status gets the pane's full width above the buttons: beside them, a long message
+    // (a failed save) was squeezed into a column one word wide.
+    Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+        Text(listOfNotNull(videoStatus(en, working?.takeIf { it.first == e.key }?.second, videos.saved(e.key) != null, listed), videos.transcriptState(e.key)).joinToString(" · "), color = Quiet, fontSize = 12.sp)
+        val p = remember(working) { videos.saving() }?.takeIf { it.first == e.key }?.second
+        if (p != null) LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(5.dp), color = Accent, trackColor = Soft)
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         if (en?.source != null) TextButton(onClick = { server.open(e, positionMs) }) { Text("▶ Watch video") }
         else if (!listed) TextButton(onClick = { videos.add(e) }) { Text("Find video") }
         if (en?.source != null && !listed) TextButton(onClick = { videos.add(e) }) { Text("+ Videos") }
@@ -573,7 +577,8 @@ private fun videoStatus(en: VideoEntry?, working: String?, saved: Boolean, liste
     saved -> "Video saved on this PC"
     en == null -> if (listed) "Looking for a video soon" else "Video: not looked for yet"
     en.source == null -> "No video found" + (en.error?.let { " ($it)" } ?: "") + ". Paste a link to set it."
-    en.error != null -> "Video found; saving failed: ${en.error}"
+    // Errors saved by older versions hold yt-dlp's raw message.
+    en.error != null -> "Video found; saving failed: " + en.error.let { if (it.startsWith("[")) VideoTools.friendly(it) else it }
     else -> "Video found (" + when (en.source.foundBy) {
         "feed" -> "in the feed"; "notes" -> "linked in the notes"; "channel" -> "on the show's YouTube channel"
         "search" -> "by a YouTube search"; else -> "set by you"
@@ -741,6 +746,7 @@ private fun PodcastPage(p: SyncPodcast, lib: Library, now: NowPlaying, onBack: (
 
 private enum class PaneTab { TRANSCRIPT, SUMMARY, CHAPTERS, SOUND, NOTES }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player, videos: Videos, videoServer: VideoServer) {
     val changed by Net.resultsChanged.collectAsState()
@@ -770,7 +776,7 @@ private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player, videos:
                 Text(e.title, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Text(listOfNotNull(e.podcastTitle.ifBlank { null }, date(e.publishedAt)).joinToString(" · "), color = Quiet, fontSize = 12.sp)
                 result?.let { r ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 6.dp)) {
                         if (r.model.startsWith("phone")) Chip("From the phone", Soft, Indigo)
                         else { Chip("Processed on PC", Soft, Indigo); Chip(r.model, Soft, Indigo) }
                         r.llmModel?.let { Chip(it, Soft, Indigo) }

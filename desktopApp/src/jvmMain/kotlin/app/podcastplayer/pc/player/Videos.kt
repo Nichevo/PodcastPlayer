@@ -96,6 +96,8 @@ class Videos(private val lib: Library) {
     /** The episode being looked up or saved, and what's happening ("Saving 42%"). */
     val working: StateFlow<Pair<String, String>?> = _working
     private val wake = Channel<Unit>(Channel.CONFLATED)
+    /** The signed-in YouTube account's cookies, for videos YouTube won't hand over without a sign-in. */
+    @Volatile var accountCookies: (() -> File?)? = null
     private val channelFeeds = HashMap<String, Pair<Long, List<app.podcastplayer.core.video.ChannelVideo>>>()
 
     val folder: File get() = File(AppFiles.dir, "video").apply { mkdirs() }
@@ -393,6 +395,25 @@ class Videos(private val lib: Library) {
         return id
     }
 
+    private fun ytDlpSave(e: SyncEpisode, src: VideoSource, cookies: File?) {
+        val cmd = VideoTools.baseArgs() + cookies?.let { listOf("--cookies", it.absolutePath) }.orEmpty() + listOf(
+            // H.264 up to 1080p plays everywhere; anything else as a fallback.
+            "-f", Prefs.value.videoMaxHeight.let { h -> "bv*[height<=$h][vcodec^=avc1]+ba[ext=m4a]/b[height<=$h][ext=mp4]/bv*[height<=$h]+ba/b" },
+            "--merge-output-format", "mp4",
+            "-o", File(folder, "${e.key}.%(ext)s").absolutePath,
+            src.url,
+        )
+        val p = VideoTools.start(cmd)
+        var error: String? = null
+        p.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
+            lines.forEach { line ->
+                if (line.startsWith("ERROR:")) error = line.substringAfter("ERROR:").trim()
+                Regex("""\[download]\s+([\d.]+)%""").find(line)?.let { m -> _working.value = e.key to "Saving the video ${m.groupValues[1].substringBefore('.')}%" }
+            }
+        }
+        if (p.waitFor() != 0) throw VideoTools.YtDlpError(error ?: "yt-dlp failed")
+    }
+
     /** Saves the video into the video folder; returns the file's name. */
     private fun download(e: SyncEpisode, src: VideoSource): String {
         _working.value = e.key to "Saving the video"
@@ -403,22 +424,21 @@ class Videos(private val lib: Library) {
             return name
         }
         VideoTools.ensure()
-        val cmd = VideoTools.baseArgs() + listOf(
-            // H.264 up to 1080p plays everywhere; anything else as a fallback.
-            "-f", Prefs.value.videoMaxHeight.let { h -> "bv*[height<=$h][vcodec^=avc1]+ba[ext=m4a]/b[height<=$h][ext=mp4]/bv*[height<=$h]+ba/b" },
-            "--merge-output-format", "mp4",
-            "-o", File(folder, "${e.key}.%(ext)s").absolutePath,
-            src.url,
-        )
-        val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
-        var last = ""
-        p.inputStream.bufferedReader().useLines { lines ->
-            lines.forEach { line ->
-                last = line
-                Regex("""\[download]\s+([\d.]+)%""").find(line)?.let { m -> _working.value = e.key to "Saving the video ${m.groupValues[1].substringBefore('.')}%" }
+        // Saved without the account first. When YouTube asks for a sign-in ("confirm you're not
+        // a bot"), try again as the signed-in account, if there is one.
+        try {
+            ytDlpSave(e, src, cookies = null)
+        } catch (err: VideoTools.YtDlpError) {
+            if (!err.needsSignIn) throw err
+            val cookies = accountCookies?.invoke()
+                ?: throw IOException("YouTube asked to confirm you're not a bot. Sign in to YouTube in Settings › Videos to save it as you.")
+            try {
+                ytDlpSave(e, src, cookies)
+            } catch (again: VideoTools.YtDlpError) {
+                if (again.needsSignIn) throw IOException("YouTube asked to confirm you're not a bot, even signed in. Try again later, or watch it online.")
+                throw again
             }
         }
-        if (p.waitFor() != 0) throw IOException(last.substringAfter("ERROR:").trim().ifBlank { "yt-dlp failed" })
         return folder.listFiles { f -> f.nameWithoutExtension == e.key && f.extension in setOf("mp4", "webm", "mkv") }?.firstOrNull()?.name
             ?: throw IOException("The saved video wasn't found")
     }

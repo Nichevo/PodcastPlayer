@@ -120,7 +120,7 @@ fun main() = application {
     val news = remember { NewEpisodes(library).also { it.start(scope) } }
     val videos = remember { Videos(library).also { it.start(scope) } }
     val discover = remember { Discover(library, statsData) }
-    val youtube = remember { YouTube().also { it.start(scope, videos) } }
+    val youtube = remember { YouTube().also { videos.accountCookies = it::cookiesForSaving; it.start(scope, videos) } }
     val videoServer = remember {
         VideoServer(videos, library, youtube) { key, pos, playing, ended, rate ->
             val e = library.episode(key) ?: videos.data.value.episodes[key]
