@@ -27,6 +27,8 @@ import app.podcastplayer.data.TranscriptStatus
 import app.podcastplayer.data.isSubscribed
 import app.podcastplayer.data.toModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -75,6 +77,26 @@ object PhoneSync {
                 val k = PlayerSync.key(feedUrl, guid)
                 return cache.getOrPut(k) { byFeed[feedUrl]?.let { pod -> db.episodes().find(pod.id, guid, "\u0000") } }
             }
+            // An episode queued on the PC that the phone doesn't have yet (the PC read the feed
+            // after the phone last did): read the show's feed now, or add it from what the PC knows.
+            val refreshed = HashSet<String>()
+            suspend fun findOrFetch(ep: SyncEpisode): EpisodeEntity? {
+                find(ep.feedUrl, ep.guid)?.let { return it }
+                val pod = byFeed[ep.feedUrl] ?: return null
+                if (refreshed.add(ep.feedUrl)) {
+                    runCatching { repo.refresh(pod) }
+                    cache.clear()
+                    find(ep.feedUrl, ep.guid)?.let { return it }
+                }
+                if (ep.audioUrl.isBlank()) return null
+                db.episodes().insertAll(listOf(EpisodeEntity(
+                    podcastId = pod.id, guid = ep.guid, title = ep.title, audioUrl = ep.audioUrl,
+                    publishedAt = ep.publishedAt, durationSec = ep.durationMs?.let { it / 1000 },
+                    imageUrl = ep.artworkUrl?.takeIf { it != pod.imageUrl },
+                )))
+                cache.remove(ep.key)
+                return find(ep.feedUrl, ep.guid)
+            }
             fun local(e: EpisodeEntity, pod: PodcastEntity): SyncEpisode {
                 val k = PlayerSync.key(pod.feedUrl, e.guid)
                 val s = toSync(e, pod, pod.title, e.imageUrl ?: pod.imageUrl, 0)
@@ -114,15 +136,29 @@ object PhoneSync {
             var upKeys = queued.mapNotNull { keyOf[it.episode.id] }
             var upStamp = PlayerSync.upNextStamp(upKeys, published?.upNext, published?.upNextUpdatedAt ?: 0, now)
             var upNextTaken = false
-            if (pc != null && PlayerSync.takeUpNext(pc, upStamp)) {
-                val ids = pc.upNext.mapNotNull { k ->
-                    val ep = pc.episode(k) ?: return@mapNotNull null
-                    find(ep.feedUrl, ep.guid)?.takeIf { !it.played }?.id
-                }.distinct()
-                repo.setUpNextOrder(ids)
-                upKeys = pc.upNext.filter { k -> pc.episode(k)?.let { find(it.feedUrl, it.guid) } != null }
-                upStamp = pc.upNextUpdatedAt
-                upNextTaken = true
+            // The newer list wins, but keeps what the other side added or removed since it was
+            // last seen (PlayerSync.mergeUpNext), so an add on one device isn't lost to a reorder on the other.
+            val pcSeen = p.getString("pc_up_next_seen", null)?.let { t -> runCatching { SyncFiles.json.decodeFromString(ListSerializer(String.serializer()), t) }.getOrNull() }
+            if (pc != null) {
+                val pcNewer = PlayerSync.takeUpNext(pc, upStamp)
+                val merged = if (pcNewer) PlayerSync.mergeUpNext(pc.upNext, upKeys, published?.upNext)
+                else PlayerSync.mergeUpNext(upKeys, pc.upNext, pcSeen)
+                if (merged != upKeys) {
+                    val idOfKey = keyOf.entries.associate { (id, k) -> k to id }
+                    val resolved = merged.mapNotNull { k ->
+                        idOfKey[k]?.let { return@mapNotNull k to it }
+                        val ep = pc.episode(k) ?: return@mapNotNull null
+                        findOrFetch(ep)?.takeIf { !it.played }?.let { k to it.id }
+                    }.distinctBy { it.second }
+                    // Reading a feed above may have queued its new episodes by the show's rules: keep those.
+                    val ruleAdded = db.queue().observe().first().map { it.episode.id }
+                        .filter { id -> id !in idOfKey.values && resolved.none { it.second == id } }
+                    repo.setUpNextOrder(resolved.map { it.second } + ruleAdded)
+                    upKeys = resolved.map { it.first }
+                    upStamp = if (merged == pc.upNext) pc.upNextUpdatedAt else now
+                    upNextTaken = true
+                } else if (pcNewer) upStamp = pc.upNextUpdatedAt
+                p.edit().putString("pc_up_next_seen", SyncFiles.json.encodeToString(ListSerializer(String.serializer()), pc.upNext)).apply()
             }
 
             // 3. Listening on the PC goes into the phone's history (and so its stats).

@@ -179,6 +179,25 @@ object PlayerSync {
     fun takeUpNext(remote: SyncSnapshot?, localStamp: Long): Boolean =
         remote != null && remote.upNextUpdatedAt > localStamp
 
+    /**
+     * The newer Up Next ([winner]) with the other device's own changes kept: what it added or
+     * removed since [otherBase] (its list as last seen here). Taking the newer list whole lost an
+     * episode added on one device whenever the other changed its Up Next before the next sync.
+     * Added episodes go after the one they follow on the other device (or first).
+     */
+    fun mergeUpNext(winner: List<String>, other: List<String>, otherBase: List<String>?): List<String> {
+        if (otherBase == null || other == otherBase) return winner
+        val baseSet = otherBase.toSet()
+        val removed = baseSet - other.toSet()
+        val result = winner.filter { it !in removed }.toMutableList()
+        other.forEachIndexed { i, k ->
+            if (k in baseSet || k in result) return@forEachIndexed
+            val before = (i - 1 downTo 0).map { other[it] }.firstOrNull { it in result }
+            result.add(before?.let { result.indexOf(it) + 1 } ?: 0, k)
+        }
+        return result
+    }
+
     /** Events not yet copied: newer than the last one taken. */
     fun newEvents(remote: SyncSnapshot?, lastTakenAt: Long): List<SyncEvent> =
         remote?.events.orEmpty().filter { it.atMillis > lastTakenAt }.sortedBy { it.atMillis }

@@ -59,10 +59,38 @@ object VideoTools {
     )
 
     fun run(cmd: List<String>, timeoutSec: Long): String {
-        val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
-        val out = p.inputStream.bufferedReader().readText()
+        val p = start(cmd)
+        val out = p.inputStream.bufferedReader(Charsets.UTF_8).readText()
         if (!p.waitFor(timeoutSec, TimeUnit.SECONDS)) { p.destroyForcibly(); throw IOException("yt-dlp took too long") }
-        if (p.exitValue() != 0) throw IOException(out.lines().lastOrNull { it.contains("ERROR") }?.substringAfter("ERROR:")?.trim() ?: "yt-dlp failed")
+        if (p.exitValue() != 0) throw YtDlpError(out.lines().lastOrNull { it.contains("ERROR") }?.substringAfter("ERROR:")?.trim() ?: "yt-dlp failed")
         return out
+    }
+
+    /**
+     * Starts yt-dlp with its output in UTF-8. On Windows it otherwise writes in the console's
+     * code page, and a ’ in its messages came out as a garbled character.
+     */
+    fun start(cmd: List<String>): Process = ProcessBuilder(cmd).redirectErrorStream(true).apply {
+        environment()["PYTHONIOENCODING"] = "utf-8"
+        environment()["PYTHONUTF8"] = "1"
+    }.start()
+
+    /** A yt-dlp failure: [raw] is its own message; the exception's message is a short one for people. */
+    class YtDlpError(val raw: String) : IOException(friendly(raw)) {
+        /** YouTube wants a signed-in viewer ("Sign in to confirm you're not a bot"). */
+        val needsSignIn: Boolean get() = isBotCheck(raw)
+    }
+
+    private fun isBotCheck(raw: String): Boolean =
+        raw.contains("not a bot", ignoreCase = true) || raw.contains("Sign in to confirm", ignoreCase = true)
+
+    /** yt-dlp's message without its "[youtube] id:" prefix and its advice about command-line options. */
+    fun friendly(raw: String): String {
+        if (isBotCheck(raw)) return "YouTube asked to confirm you're not a bot"
+        return raw.replace(Regex("""^\[[^\]]+]\s*[\w-]+:\s*"""), "")
+            .substringBefore(" Use --")
+            .replace(Regex("""\s+See\s+https?://.*$"""), "")
+            .trim()
+            .ifBlank { "yt-dlp failed" }
     }
 }

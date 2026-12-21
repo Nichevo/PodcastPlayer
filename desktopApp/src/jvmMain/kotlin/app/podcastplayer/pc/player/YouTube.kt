@@ -63,7 +63,7 @@ data class YtLists(
  * Edge profile kept in the app's folder). They sign in there once; videos then play as them, and
  * every few hours the PC reads Watch Later and their subscriptions with yt-dlp, using that
  * profile's cookies (read over the browser's local debugging port into a file only this app uses).
- * Saving videos never uses the account.
+ * Saving a video uses the account only when YouTube won't hand it over without a sign-in.
  */
 class YouTube {
     private val file = File(AppFiles.dir, "youtube.json")
@@ -79,6 +79,10 @@ class YouTube {
     private val cookies: File get() = File(AppFiles.dir, "youtube-cookies.txt")
 
     fun refresh() { wake.trySend(Unit) }
+
+    /** The signed-in account's cookies (refreshed with the lists), or null when not signed in. */
+    fun cookiesForSaving(): File? =
+        cookies.takeIf { Prefs.value.youtubeAccount && _lists.value.signedIn && it.exists() }
 
     /** Until then, the profile is checked often for a finished sign-in. */
     @Volatile private var watchSignInUntil = 0L
