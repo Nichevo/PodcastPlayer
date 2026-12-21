@@ -356,7 +356,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Measures a downloaded episode's sound now (the player also does this when it starts playing). */
     fun measureSound(episodeId: Long) {
-        scope.launch { runCatching { repo.sound.measure(episodeId) } }
+        repo.sound.measureLater(episodeId)
     }
     val transcribedCount = repo.db.transcripts().observeDoneCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
     /** Transcript state (TranscriptStatus) by episode id, for list badges and the "Has transcript" filter. */

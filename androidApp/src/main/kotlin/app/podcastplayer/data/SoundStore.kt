@@ -3,12 +3,15 @@ package app.podcastplayer.data
 import app.podcastplayer.core.audio.SoundAnalyzer
 import app.podcastplayer.core.audio.SoundProfile
 import app.podcastplayer.transcribe.AudioDecoder
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -26,6 +29,9 @@ class SoundStore(private val db: AppDatabase, private val filesDir: File) {
     private val _work = MutableStateFlow<SoundWork?>(null)
     val work: StateFlow<SoundWork?> = _work.asStateFlow()
     private val lock = Mutex()
+    /** Measurements started in the background outlive the screen or worker that asked for them. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val asked = mutableSetOf<Long>()
 
     private fun file(id: Long) = File(File(filesDir, "sound").apply { mkdirs() }, "$id.bin")
 
@@ -82,6 +88,22 @@ class SoundStore(private val db: AppDatabase, private val filesDir: File) {
                 } finally {
                     _work.value = null
                 }
+            }
+        }
+    }
+
+    /**
+     * Measures the episode in the background if it's downloaded and not measured yet. Safe to call
+     * often: an episode already waiting or being measured isn't started twice.
+     */
+    fun measureLater(id: Long) {
+        if (id in loaded.value) return
+        synchronized(asked) { if (!asked.add(id)) return }
+        scope.launch {
+            try {
+                runCatching { measure(id) }
+            } finally {
+                synchronized(asked) { asked.remove(id) }
             }
         }
     }

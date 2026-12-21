@@ -38,6 +38,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
          */
         const val PARALLEL = 3
         private val slots = Semaphore(PARALLEL)
+        /** Up Next episodes (from the top) whose sound is measured as soon as they're downloaded. */
+        private const val SOUND_AHEAD = 5
     }
 
     private val repo get() = (applicationContext as PodcastApp).repository
@@ -137,7 +139,10 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         }
     }
 
-    /** Publisher transcript and chapter ads now; on-device transcription later, when the phone allows. */
+    /**
+     * Publisher transcript and chapter ads now; on-device transcription later, when the phone allows.
+     * Measures the sound of what's playing or near the top of Up Next.
+     */
     private suspend fun afterDownload(id: Long) {
         runCatching {
             val settings = repo.settings.current()
@@ -148,6 +153,10 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             }
             repo.transcripts.detectAds(id)
             Transcription.schedule(applicationContext)
+        }
+        // The sound graph for what's playing or coming up soon, so it's there before you open it.
+        runCatching {
+            if (id == repo.nowPlayingId || id in repo.db.queue().ids().take(SOUND_AHEAD)) repo.sound.measureLater(id)
         }
     }
 

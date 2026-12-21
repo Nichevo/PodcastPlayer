@@ -765,6 +765,12 @@ private fun Player(
     val podcastOfEpisode by remember(episode?.podcastId) { vm.podcast(episode?.podcastId ?: 0) }.collectAsStateWithLifecycle(null)
     val sound by remember(id) { vm.sound(id) }.collectAsStateWithLifecycle(null)
     val soundWork by vm.soundWork.collectAsStateWithLifecycle()
+    // A downloaded episode's sound is measured by itself when it's missing (streamed at first,
+    // downloaded later, or a measurement cut short when the app closed).
+    val downloadedNow = episode?.downloadState == app.podcastplayer.data.DownloadState.DONE
+    LaunchedEffect(id, downloadedNow, sound == null) {
+        if (downloadedNow && sound == null) vm.measureSound(id)
+    }
     val adModels = remember(ads) { ads.map { app.podcastplayer.core.ads.AdSegment(it.startMs, it.endMs, it.source, it.confidence) } }
     // Grouping voices takes a moment on a long episode: do it off the main thread.
     val voices by androidx.compose.runtime.produceState<app.podcastplayer.core.audio.VoiceSummary?>(null, sound, adModels, lines) {
