@@ -31,6 +31,8 @@ data class LibraryData(
     /** writtenAt of the last snapshot this PC published. */
     val publishedAt: Long = 0,
     val publishedHash: Int = 0,
+    /** Up Next as last published here: what the phone has seen of the PC's list. */
+    val publishedUpNext: List<String>? = null,
     val nowPlaying: String? = null,
     /** Show settings changed here, until the phone's snapshot shows them. */
     val podcastChanges: List<PodcastChange> = emptyList(),
@@ -177,7 +179,16 @@ class Library(private val file: File = File(AppFiles.dir, "library.json")) {
                 eps[r.key] = if (r.key != playing && PlayerSync.toApply(listOf(r)) { mine }.isNotEmpty())
                     meta.copy(positionMs = r.positionMs, played = r.played, updatedAt = r.updatedAt) else meta
             }
+            // The newer list wins, keeping the other side's own adds and removals (PlayerSync.mergeUpNext).
             val takeUp = PlayerSync.takeUpNext(phone, d.upNextUpdatedAt)
+            val phoneUp = phone.upNext.filter { it in eps }
+            val merged = if (takeUp) PlayerSync.mergeUpNext(phoneUp, d.upNext, d.publishedUpNext)
+            else PlayerSync.mergeUpNext(d.upNext, phoneUp, d.phone?.upNext?.filter { it in eps })
+            val upStamp = when {
+                takeUp && merged == phoneUp -> phone.upNextUpdatedAt
+                !takeUp && merged == d.upNext -> d.upNextUpdatedAt
+                else -> now
+            }
             // A change the phone now shows (and older than its snapshot) is done.
             val pending = d.podcastChanges.filterNot { c ->
                 phone.writtenAt > c.at && c.doneIn(phone.podcasts)
@@ -186,8 +197,8 @@ class Library(private val file: File = File(AppFiles.dir, "library.json")) {
                 podcastChanges = pending,
                 phone = phone.copy(episodes = emptyList()),
                 episodes = eps,
-                upNext = if (takeUp) phone.upNext.filter { it in eps } else d.upNext,
-                upNextUpdatedAt = if (takeUp) phone.upNextUpdatedAt else d.upNextUpdatedAt,
+                upNext = merged,
+                upNextUpdatedAt = upStamp,
                 phoneReadAt = now,
             )
         }
@@ -201,7 +212,7 @@ class Library(private val file: File = File(AppFiles.dir, "library.json")) {
         val hash = snapshot.copy(writtenAt = 0).hashCode()
         if (hash != d.publishedHash) {
             dropbox.write(SyncFiles.PC, snapshot.toJson())
-            change { it.copy(publishedAt = now, publishedHash = hash) }
+            change { it.copy(publishedAt = now, publishedHash = hash, publishedUpNext = d.upNext) }
         }
         return phone?.let { "ok" }
     }

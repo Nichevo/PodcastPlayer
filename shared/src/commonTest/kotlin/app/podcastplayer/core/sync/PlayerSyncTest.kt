@@ -73,4 +73,29 @@ class PlayerSyncTest {
         assertEquals(s, back)
         assertEquals(null, SyncSnapshot.parse("nonsense"))
     }
+
+    @Test
+    fun mergeKeepsTheOtherDevicesAdditions() {
+        // PC added "x" after "b"; the phone then moved "c" to the top, so its list is newer.
+        val phone = listOf("c", "a", "b")
+        val pc = listOf("a", "b", "x", "c")
+        assertEquals(listOf("c", "a", "b", "x"), PlayerSync.mergeUpNext(phone, pc, otherBase = listOf("a", "b", "c")))
+    }
+
+    @Test
+    fun mergeKeepsTheOtherDevicesRemovals() {
+        val merged = PlayerSync.mergeUpNext(listOf("b", "a", "c"), listOf("a", "c"), otherBase = listOf("a", "b", "c"))
+        assertEquals(listOf("a", "c"), merged)
+    }
+
+    @Test
+    fun mergeWithNoOtherChangeIsTheWinner() {
+        assertEquals(listOf("b", "a"), PlayerSync.mergeUpNext(listOf("b", "a"), listOf("a", "b"), otherBase = listOf("a", "b")))
+        assertEquals(listOf("b", "a"), PlayerSync.mergeUpNext(listOf("b", "a"), listOf("z"), otherBase = null))
+    }
+
+    @Test
+    fun mergeAddsAtTheTopWhenNothingCameBefore() {
+        assertEquals(listOf("n", "a"), PlayerSync.mergeUpNext(listOf("a"), listOf("n", "a"), otherBase = listOf("a")))
+    }
 }
