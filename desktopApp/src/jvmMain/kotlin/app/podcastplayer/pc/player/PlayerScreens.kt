@@ -173,6 +173,10 @@ fun PlayerApp(
     var tab by remember { mutableStateOf(Tab.UP_NEXT) }
     var podcast by remember { mutableStateOf<SyncPodcast?>(null) }
     var selected by remember { mutableStateOf<String?>(null) }
+    // The episode picked for the pane, kept whole: New, show and video pages list episodes the
+    // library doesn't hold until they're queued, so looking them up by key alone found nothing.
+    var picked by remember { mutableStateOf<SyncEpisode?>(null) }
+    fun select(e: SyncEpisode) { picked = e; selected = e.key }
     // An episode opened from the stats that the library doesn't know (heard long ago).
     var opened by remember { mutableStateOf<SyncEpisode?>(null) }
     var recapYear by remember { mutableStateOf<Int?>(null) }
@@ -221,7 +225,7 @@ fun PlayerApp(
     }
 
     val actions = remember(lib, player, videos, videoServer, sync) {
-        EpisodeActions(lib, player, videos, videoServer, sync, select = { selected = it.key },
+        EpisodeActions(lib, player, videos, videoServer, sync, select = { select(it) },
             openShow = { feed -> lib.data.value.podcasts.firstOrNull { it.feedUrl == feed }?.let { podcast = it; tab = Tab.PODCASTS } })
     }
     CompositionLocalProvider(LocalEpisodeActions provides actions) {
@@ -235,16 +239,16 @@ fun PlayerApp(
             }
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 when (tab) {
-                    Tab.UP_NEXT -> UpNextPage(data, now, onSelect = { selected = it.key }, onPlay = { player.play(it) }, lib = lib, sync = sync)
-                    Tab.VIDEOS -> VideosPage(videos, youtube, now, onSelect = { selected = it.key }, onWatch = { e ->
+                    Tab.UP_NEXT -> UpNextPage(data, now, onSelect = { select(it) }, onPlay = { player.play(it) }, lib = lib, sync = sync)
+                    Tab.VIDEOS -> VideosPage(videos, youtube, now, onSelect = { select(it) }, onWatch = { e ->
                         val start = if (YouTube.isYouTubeOnly(e)) videos.positionOf(e.key) else (lib.episode(e.key) ?: e).let { if (it.played) 0 else it.positionMs }
                         videoServer.open(e, start)
                     })
-                    Tab.NEW -> NewPage(newState, lib, now, statsState, videos, youtube, onSelect = { selected = it.key }, onPlay = { player.play(it) }, onRefresh = { news.refresh() }, sync = sync)
+                    Tab.NEW -> NewPage(newState, lib, now, statsState, videos, youtube, onSelect = { select(it) }, onPlay = { player.play(it) }, onRefresh = { news.refresh() }, sync = sync)
                     Tab.PODCASTS -> {
                         val p = podcast
                         if (p == null) PodcastsPage(data.podcasts) { podcast = it }
-                        else PodcastPage(p, lib, now, onBack = { podcast = null }, onSelect = { selected = it.key }, onPlay = { player.play(it) }, sync = sync)
+                        else PodcastPage(p, lib, now, onBack = { podcast = null }, onSelect = { select(it) }, onPlay = { player.play(it) }, sync = sync)
                     }
                     Tab.STATS -> {
                         val y = recapYear
@@ -263,7 +267,7 @@ fun PlayerApp(
                     Tab.DISCOVER -> {
                         val p = podcast
                         if (p == null) DiscoverPage(discover, lib, scope) { podcast = it }
-                        else PodcastPage(p, lib, now, onBack = { podcast = null }, onSelect = { selected = it.key }, onPlay = { player.play(it) }, sync = sync, back = "‹ Discover")
+                        else PodcastPage(p, lib, now, onBack = { podcast = null }, onSelect = { select(it) }, onPlay = { player.play(it) }, sync = sync, back = "‹ Discover")
                     }
                     Tab.HISTORY -> HistoryScreen(
                         stats = statsState.stats,
@@ -279,7 +283,7 @@ fun PlayerApp(
                 }
             }
             if (tab != Tab.PROCESSING && tab != Tab.SETTINGS && paneKey != null && ((tab != Tab.STATS && tab != Tab.HISTORY && tab != Tab.DISCOVER) || selected != null)) {
-                val ep = data.episodes[paneKey] ?: now.episode?.takeIf { it.key == paneKey } ?: opened?.takeIf { it.key == paneKey }
+                val ep = data.episodes[paneKey] ?: now.episode?.takeIf { it.key == paneKey } ?: opened?.takeIf { it.key == paneKey } ?: picked?.takeIf { it.key == paneKey }
                 val prefs by Prefs.flow.collectAsState()
                 if (ep != null && prefs.paneHidden) {
                     Column(
