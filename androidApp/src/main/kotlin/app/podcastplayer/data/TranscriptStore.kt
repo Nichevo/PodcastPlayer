@@ -94,6 +94,15 @@ class TranscriptStore(private val db: AppDatabase, private val repo: Repository)
         detectAds(episodeId)
     }
 
+    /** The episode was downloaded again as a different file: its transcript's times no longer fit. */
+    suspend fun fileReplaced(episodeId: Long) {
+        val t = db.transcripts().get(episodeId) ?: return
+        if (t.status != TranscriptStatus.DONE || !TranscriptSource.matchesFile(t.source)) return
+        db.transcripts().setSource(episodeId, TranscriptSource.OTHER_COPY)
+        // Found in the old file, so in the wrong places now; the new file's are looked for once it's transcribed.
+        db.ads().clear(episodeId)
+    }
+
     suspend fun delete(episodeId: Long) = withContext(Dispatchers.IO) {
         val sql = db.openHelper.writableDatabase
         db.runInTransaction(Runnable {

@@ -35,6 +35,7 @@ import app.podcastplayer.core.playback.PlaybackEventType
 import app.podcastplayer.core.rules.Trim
 import app.podcastplayer.data.AppSettings
 import app.podcastplayer.data.DownloadState
+import app.podcastplayer.data.Repository
 import java.io.File
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
@@ -55,6 +56,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -93,6 +95,12 @@ class PlaybackService : MediaLibraryService() {
     private var autoEnd: Pair<Long, Long>? = null
     /** The loaded episode's length, as last seen while it played. */
     private var knownDurationMs = 0L
+    /**
+     * Something was heard (or the place was moved by hand) since the position was last saved. An
+     * episode that only sat paused is not saved again: that would stamp its old place with the
+     * current time, and it would win over newer listening on the PC.
+     */
+    private var heardSinceSave = false
     /** The episode whose outro was already skipped, so pressing play again there lets it play. */
     private var outroDoneFor: Long? = null
     private lateinit var routes: AudioRoutes
@@ -101,10 +109,11 @@ class PlaybackService : MediaLibraryService() {
     private val speechProcessor = SpeechAudioProcessor()
 
     // Ads in the current episode (detected from its transcript or chapters).
-    private val currentIdFlow = MutableStateFlow<Long?>(null)
+    private data class Loaded(val episodeId: Long, val localFile: Boolean)
+    private val loadedFlow = MutableStateFlow<Loaded?>(null)
     private var adState = AdSkipState(emptyList(), autoSkip = false)
     private var autoSkipAds = false
-    /** Transcript-detected ads only match the downloaded file, so streams use chapter ads only. */
+    /** The loaded audio is the downloaded file. Transcript-detected ads only match that, so streams use chapter ads only. */
     private var playingLocalFile = false
     private var offeredAd: AdSegment? = null
     private var skippedAd: AdSegment? = null
@@ -176,6 +185,7 @@ class PlaybackService : MediaLibraryService() {
                 // One failed pass mustn't stop the player following Up Next for the rest of the session.
                 try {
                     reconcile(it)
+                    useDownloadedFiles()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -184,6 +194,13 @@ class PlaybackService : MediaLibraryService() {
                 updateWidgets()
             }
         }
+        scope.launch {
+            repo.db.queue().observeFiles().distinctUntilChanged().collect { rows ->
+                files = rows.mapNotNull { r -> r.path?.let { r.episodeId to it } }.toMap()
+                useDownloadedFiles()
+            }
+        }
+        scope.launch { repo.movedElsewhere.collect { followOtherDevice(it) } }
         scope.launch { savePositionLoop() }
         scope.launch { tickLoop() }
         scope.launch { observeAds() }
@@ -260,6 +277,55 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /** Up Next episodes that are downloaded, and where. */
+    private var files: Map<Long, String> = emptyMap()
+
+    private fun localPath(item: MediaItem): String? =
+        item.localConfiguration?.uri?.takeIf { it.scheme == "file" }?.path
+
+    /**
+     * Playlist items are made when an episode is queued, often before it's downloaded. Once the
+     * file is there (or was deleted), the item is replaced so playback uses it: no data, and ads
+     * found in the file are at the right times. The loaded episode only changes while paused.
+     */
+    private suspend fun useDownloadedFiles() {
+        fun outdated(item: MediaItem): Boolean {
+            val id = item.mediaId.toLongOrNull() ?: return false
+            return localPath(item) != files[id]
+        }
+        val ids = (0 until exo.mediaItemCount).map { exo.getMediaItemAt(it) }.filter(::outdated).mapNotNull { it.mediaId.toLongOrNull() }
+        if (ids.isEmpty()) return
+        val fresh = playables(ids).associateBy { it.mediaId }
+        for (i in 0 until exo.mediaItemCount) {
+            val old = exo.getMediaItemAt(i)
+            val new = fresh[old.mediaId] ?: continue
+            if (new.localConfiguration?.uri == old.localConfiguration?.uri) continue
+            if (i != exo.currentMediaItemIndex) {
+                exo.replaceMediaItem(i, new)
+            } else if (!exo.playWhenReady && exo.playbackState != Player.STATE_ENDED) {
+                val items = (0 until exo.mediaItemCount).map { if (it == i) new else exo.getMediaItemAt(it) }
+                exo.setMediaItems(items, i, exo.currentPosition)
+            }
+        }
+    }
+
+    /** The loaded episode was played further, or finished, on the PC: a paused player moves with it. */
+    private suspend fun followOtherDevice(m: Repository.MovedElsewhere) {
+        if (m.episodeId != currentEpisodeId || exo.playWhenReady) return
+        heardSinceSave = false
+        if (!m.played) {
+            silentSeek = true
+            exo.seekTo(m.positionMs)
+            updateWidgets()
+            return
+        }
+        // Finished there: on to the next in Up Next, waiting for "play".
+        lastFinishedId = m.episodeId
+        val queue = repo.db.queue().ids().filter { it != m.episodeId }
+        if (exo.playWhenReady || currentEpisodeId != m.episodeId) return
+        if (queue.isEmpty()) exo.clearMediaItems() else reconcile(queue)
+    }
+
     private suspend fun resolveQueueFrom(episodeId: Long): MediaSession.MediaItemsWithStartPosition {
         val queue = repo.db.queue().ids().let { q -> if (episodeId in q) q else listOf(episodeId) + q }
         val byId = queue.chunked(500).flatMap { repo.db.episodes().withPodcastByIds(it) }.associateBy { it.episode.id }
@@ -280,7 +346,8 @@ class PlaybackService : MediaLibraryService() {
 
     private fun saveCurrentPosition(on: CoroutineScope = scope) {
         val id = exo.currentMediaItem?.mediaId?.toLongOrNull() ?: return
-        if (id == lastFinishedId) return
+        if (id == lastFinishedId || !heardSinceSave) return
+        heardSinceSave = exo.isPlaying
         val pos = exo.currentPosition
         val repo = repo
         on.launch(Dispatchers.IO) { repo.db.episodes().savePosition(id, pos, System.currentTimeMillis()) }
@@ -316,9 +383,10 @@ class PlaybackService : MediaLibraryService() {
         if (exo.playbackParameters.speed != speed) exo.playbackParameters = PlaybackParameters(speed)
         outroSec = podcast?.trimOutroSec
         autoSkipAds = podcast?.autoSkipAds == true || settings.skipAdsEverywhere
-        playingLocalFile = ep.downloadState == DownloadState.DONE && ep.downloadPath?.let { File(it).exists() } == true
+        // What the player really has open: an episode that started streaming stays a stream after its download finishes.
+        playingLocalFile = exo.currentMediaItem?.takeIf { it.mediaId == episodeId.toString() }?.let(::localPath) != null
         // Measure the episode's sound (loudness, tone, voices) for the player's graph, once per download.
-        if (playingLocalFile) repo.sound.measureLater(episodeId)
+        if (ep.downloadState == DownloadState.DONE && ep.downloadPath?.let { File(it).exists() } == true) repo.sound.measureLater(episodeId)
         if (settings.detectAds && repo.db.ads().forEpisode(episodeId).isEmpty()) {
             scope.launch(Dispatchers.IO) { runCatching { repo.transcripts.detectAds(episodeId) } }
         }
@@ -375,11 +443,12 @@ class PlaybackService : MediaLibraryService() {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun observeAds() {
-        currentIdFlow
-            .flatMapLatest { id -> if (id == null) emptyFlow() else repo.db.ads().observe(id) }
-            .collect { rows ->
+        loadedFlow
+            .flatMapLatest { l -> if (l == null) emptyFlow() else repo.db.ads().observe(l.episodeId).map { l to it } }
+            .collect { (loaded, rows) ->
+                if (loaded.episodeId != currentEpisodeId) return@collect
                 val segments = rows
-                    .filter { settings.detectAds && (playingLocalFile || it.source == AdDetector.SOURCE_CHAPTER) }
+                    .filter { settings.detectAds && (loaded.localFile || it.source == AdDetector.SOURCE_CHAPTER) }
                     .map { AdSegment(it.startMs, it.endMs, it.source, it.confidence) }
                 adState = AdSkipState(segments, autoSkipAds)
                 offeredAd = null
@@ -394,7 +463,9 @@ class PlaybackService : MediaLibraryService() {
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun observeSpeed() {
-        currentIdFlow
+        loadedFlow
+            .map { it?.episodeId }
+            .distinctUntilChanged()
             .flatMapLatest { id ->
                 if (id == null) {
                     emptyFlow()
@@ -469,11 +540,14 @@ class PlaybackService : MediaLibraryService() {
                 // new episode's: use where the old one actually ended.
                 finishEpisode(previous, autoEnd?.takeIf { it.first == previous }?.second ?: knownDurationMs)
                 if (sleepAt == END_OF_EPISODE) {
+                    heardSinceSave = false // nothing of the next episode was heard
                     exo.pause()
                     clearSleepTimer()
                     log(PlaybackEventType.SLEEP_TIMER_STOP, newId)
                 }
             }
+            // An episode finished a moment ago and started again counts as playing: its place is saved again.
+            if (newId != previous && newId == lastFinishedId) lastFinishedId = null
             currentEpisodeId = newId
             repo.nowPlayingId = newId
             updateWidgets()
@@ -487,6 +561,7 @@ class PlaybackService : MediaLibraryService() {
                 skippedAd = null
                 skippedAdAt = 0
                 adState = AdSkipState(emptyList(), autoSkip = false)
+                loadedFlow.value = null
                 publishExtras()
             }
             if (newId != null && reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
@@ -496,13 +571,13 @@ class PlaybackService : MediaLibraryService() {
                     if (newId != previous) repo.pinToTopOfUpNext(newId)
                     startEpisode(newId)
                     // Ads load after the episode's settings, so the right skip mode applies.
-                    currentIdFlow.value = newId
+                    if (currentEpisodeId == newId) loadedFlow.value = Loaded(newId, playingLocalFile)
                     // Moving straight on to another episode doesn't toggle play/pause, so mark
                     // where listening to this one starts (after any resume position or intro trim).
                     if (continuing && exo.playWhenReady && currentEpisodeId == newId) log(PlaybackEventType.PLAY, newId)
                 }
             } else if (newId == null) {
-                currentIdFlow.value = null
+                loadedFlow.value = null
             }
         }
 
@@ -515,6 +590,7 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             CrashLog.set("playing", isPlaying)
+            if (isPlaying) heardSinceSave = true
             updateWidgets()
         }
 
@@ -527,6 +603,8 @@ class PlaybackService : MediaLibraryService() {
                 pausedAt = System.currentTimeMillis()
                 saveCurrentPosition()
                 if (reason != Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) log(PlaybackEventType.PAUSE)
+                // A download that finished while this was streaming can be used from here on.
+                scope.launch { useDownloadedFiles() }
                 // Let the PC player know where you stopped.
                 if (app.podcastplayer.export.PhoneSync.enabled(settings.export)) app.podcastplayer.export.PcHelper.runNow(this@PlaybackService)
             }
@@ -538,14 +616,20 @@ class PlaybackService : MediaLibraryService() {
             if (oldId != null && oldId != newId && reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
                 autoEnd = oldId to old.positionMs
             }
-            if (oldId != null && oldId != newId && reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION && oldId != lastFinishedId) {
+            if (oldId != null && oldId != newId && reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION && oldId != lastFinishedId && heardSinceSave) {
                 // Leaving an episode part-way: remember where, under that episode's id.
                 val pos = old.positionMs
                 scope.launch(Dispatchers.IO) { repo.db.episodes().savePosition(oldId, pos, System.currentTimeMillis()) }
             }
+            if (oldId != newId) heardSinceSave = exo.playWhenReady
             if (reason == Player.DISCONTINUITY_REASON_SEEK && oldId == newId && !silentSeek) {
                 val type = pendingSeekType ?: PlaybackEventType.SEEK
                 log(type, pos = old.positionMs, to = new.positionMs)
+                // Moved by hand (not past the intro as the episode loads): worth keeping, also while paused.
+                if (type != PlaybackEventType.SKIP_INTRO) {
+                    heardSinceSave = true
+                    if (!exo.playWhenReady) saveCurrentPosition()
+                }
                 // A hand skip past ad-sounding talk teaches the show's ad memory.
                 if (oldId != null && playingLocalFile && new.positionMs > old.positionMs &&
                     (type == PlaybackEventType.SKIP_FORWARD || type == PlaybackEventType.SEEK)
@@ -700,7 +784,8 @@ class PlaybackService : MediaLibraryService() {
         override fun seekToPrevious() = seekBack()
 
         override fun play() {
-            if (settings.rewindOnResume && pausedAt > 0) {
+            // Not when it's already playing (a second "play" from a car or headset).
+            if (settings.rewindOnResume && pausedAt > 0 && !playWhenReady) {
                 val away = System.currentTimeMillis() - pausedAt
                 val rewind = when {
                     away > 60 * 60_000L -> 10_000L
@@ -709,6 +794,7 @@ class PlaybackService : MediaLibraryService() {
                 }
                 if (rewind > 0) seekTo((currentPosition - rewind).coerceAtLeast(0))
             }
+            pausedAt = 0
             super.play()
         }
     }
@@ -746,7 +832,13 @@ class PlaybackService : MediaLibraryService() {
                         log(PlaybackEventType.REMOVED_FROM_UP_NEXT, id)
                         scope.launch { repo.removeFromUpNext(listOf(id), logRemoval = false) }
                     }
-                    if (exo.hasNextMediaItem()) exo.seekToNextMediaItem() else exo.stop()
+                    if (exo.hasNextMediaItem()) {
+                        exo.seekToNextMediaItem()
+                    } else {
+                        // Pause first, so the place is saved and the listening ends in the log.
+                        exo.pause()
+                        exo.stop()
+                    }
                 }
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))

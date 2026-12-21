@@ -50,6 +50,7 @@ object TranscriptFiles {
         when (source) {
             TranscriptSource.FEED -> appendLine("Transcript: from the publisher")
             TranscriptSource.ON_DEVICE -> appendLine("Transcript: made on the phone" + (detail?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()) + ", expect some mistakes")
+            TranscriptSource.OTHER_COPY -> appendLine("Transcript: made from an earlier download of the episode, expect some mistakes")
             TranscriptSource.PC, TranscriptSource.PC_TEXT -> appendLine("Transcript: made on the PC" + (detail?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()) + ", expect some mistakes")
             else -> {}
         }

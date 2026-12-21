@@ -204,4 +204,38 @@ class StatsTest {
         assertEquals(m1, ExportManifest.parse(m1.toJson()))
         assertTrue(ExportManifest.hash("one") != ExportManifest.hash("two"))
     }
+
+    @Test fun queueingOrStarringAnotherEpisodeDoesNotEndTheSession() {
+        val events = listOf(
+            ev(1, T.PLAY, at(monday, 8), 0),
+            // Added by hand or by a feed refresh while episode 1 keeps playing.
+            ev(2, T.ADDED_TO_UP_NEXT, at(monday, 8, 5), 0, speed = 1f),
+            ev(3, T.FAVOURITED, at(monday, 8, 6), 0, speed = 1f),
+            ev(4, T.EXPIRED, at(monday, 8, 7), 0, speed = 1f),
+            ev(1, T.PAUSE, at(monday, 8, 20), 40 * min),
+        )
+        val s = SessionBuilder.build(events).single()
+        assertEquals(20 * min, s.wallClockMs)
+        assertEquals(40 * min, s.endPositionMs)
+        assertEquals(20 * min, ListeningStats(events, infos, ZoneOffsets.UTC, at(monday, 20)).report(monday, monday).totals.listenedMs)
+    }
+
+    @Test fun anotherEpisodesPlayerEventStillEndsTheSession() {
+        val sessions = SessionBuilder.build(listOf(
+            ev(1, T.PLAY, at(monday, 8), 0),
+            ev(2, T.SPEED_CHANGE, at(monday, 8, 10), 0),
+            ev(2, T.PLAY, at(monday, 8, 10), 0),
+            ev(2, T.PAUSE, at(monday, 8, 15), 10 * min),
+        ))
+        assertEquals(listOf(1L to 10 * min, 2L to 5 * min), sessions.map { it.episodeId to it.wallClockMs })
+    }
+
+    @Test fun automaticallySkippedAdsAreNotCountedAsHeard() {
+        val sessions = SessionBuilder.build(listOf(
+            ev(1, T.PLAY, at(monday, 8), 0),
+            ev(1, T.AD_AUTO_SKIPPED, at(monday, 8, 5), 10 * min, 12 * min),
+            ev(1, T.PAUSE, at(monday, 8, 10), 22 * min),
+        ))
+        assertEquals(listOf(0L to 10 * min, 12 * min to 22 * min), sessions.map { it.startPositionMs to it.endPositionMs })
+    }
 }

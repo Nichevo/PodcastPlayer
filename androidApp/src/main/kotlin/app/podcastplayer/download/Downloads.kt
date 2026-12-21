@@ -57,7 +57,8 @@ object Downloads {
     /**
      * Queues a download. Automatic downloads wait for the network the rules allow;
      * [getNow] is the per-episode override that downloads once on any network.
-     * Returns false (and queues nothing) for an automatic download while automatic downloads are paused.
+     * Returns false (and queues nothing) for an automatic download while automatic downloads are paused
+     * or set to "Never".
      */
     fun enqueue(
         context: Context,
@@ -68,6 +69,7 @@ object Downloads {
     ): Boolean {
         if (!getNow && settings.download.autoPaused(System.currentTimeMillis())) return false
         val policy = overridesOf(podcast)?.network ?: settings.download.network
+        if (!getNow && policy == NetworkPolicy.NEVER) return false
         val constraints = Constraints.Builder().apply {
             when {
                 getNow -> setRequiredNetworkType(NetworkType.CONNECTED)

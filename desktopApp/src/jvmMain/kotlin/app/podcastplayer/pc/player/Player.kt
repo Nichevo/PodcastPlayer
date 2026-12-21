@@ -4,6 +4,9 @@ import app.podcastplayer.core.ads.AdSegment
 import app.podcastplayer.core.ads.AdSkipState
 import app.podcastplayer.core.pc.LlmPass
 import app.podcastplayer.core.sync.SyncEpisode
+import app.podcastplayer.pc.Ffmpeg
+import app.podcastplayer.pc.TranscriptReuse
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -61,7 +64,12 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
         val version = Net.resultsChanged.value
         if (ads?.first == key && adsVersion == version) return
         adsVersion = version
-        val found = if (Offline.file(key) != null) Net.result(key)?.ads.orEmpty() else emptyList()
+        // Only when they were found in this very audio: another download has other ads in other places.
+        val file = Offline.file(key)
+        val result = if (file != null) Net.result(key)?.takeIf { it.ads != null } else null
+        val fits = result != null && file != null && (result.audioBytes == file.length() ||
+            (result.audioMs > 0 && Ffmpeg.durationMs(file)?.let { TranscriptReuse.sameLength(result.audioMs, it) } == true))
+        val found = if (fits) result?.ads.orEmpty() else emptyList()
         ads = key to AdSkipState(LlmPass.toAdSegments(found), autoSkip = Prefs.value.autoSkipAds)
         // Measure the episode's sound for the graph while it plays, once.
         if (Offline.file(key) != null) scope.launch(Dispatchers.IO) { runCatching { Sound.measure(key) } }
@@ -88,6 +96,7 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
         ads?.takeIf { it.first == e.key }?.second?.undo(ad)
         lib.log(e.key, "AD_SKIP_UNDONE", audio.position(), ad.startMs, audio.state.value.speed)
         audio.seek(ad.startMs)
+        lib.savePosition(e.key, ad.startMs)
         _skipped.value = null
         publish(e)
     }
@@ -224,6 +233,8 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
 
     private fun finish(e: SyncEpisode, completed: Boolean) {
         val pos = audio.position()
+        // Marked played while it plays: the listening ends here, for the stats.
+        if (!completed && audio.state.value.playing) lib.log(e.key, "PAUSE", pos, speed = audio.state.value.speed)
         audio.close()
         lib.log(e.key, if (completed) "COMPLETED" else "MARKED_PLAYED", pos, speed = _now.value.speed)
         lib.markPlayed(e.key, true)
@@ -233,6 +244,39 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
         onPause()
         // On to the next in Up Next.
         lib.data.value.queue().firstOrNull { it.key != e.key && !it.played }?.let { play(it) }
+    }
+
+    /** The library's place for the loaded episode on the last tick, when it differed from the player's. */
+    private var elsewhereMs: Long? = null
+
+    /**
+     * The phone played the loaded episode further (or finished it) while it sat paused here: move
+     * with it, so pressing play carries on from there and the old place isn't saved over it.
+     * Returns true when the episode was unloaded.
+     */
+    private fun followLibrary(e: SyncEpisode, s: AudioState): Boolean {
+        val mine = lib.episode(e.key)
+        val idle = !s.playing && !s.ended && s.error == null && videoPlaying[e.key] != true
+        if (!idle || mine == null || (!mine.played && abs(mine.positionMs - s.positionMs) <= 1_500)) {
+            elsewhereMs = null
+            return false
+        }
+        // Seen twice in a row: not just a pause or seek whose place is being saved right now.
+        val target = if (mine.played) -1L else mine.positionMs
+        if (elsewhereMs != target) {
+            elsewhereMs = target
+            return false
+        }
+        elsewhereMs = null
+        if (!mine.played) {
+            audio.seek(mine.positionMs)
+            return false
+        }
+        audio.close()
+        lib.setNowPlaying(null)
+        _now.value = NowPlaying()
+        wasPlaying = false
+        return true
     }
 
     private fun duration(e: SyncEpisode): Long = e.durationMs ?: 0
@@ -260,6 +304,7 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
                 onPause()
             }
             wasPlaying = s.playing
+            if (followLibrary(e, s)) continue
             if (ads?.first != e.key || adsVersion != Net.resultsChanged.value) {
                 val key = e.key
                 kotlinx.coroutines.withContext(Dispatchers.IO) { runCatching { loadAds(key) } }

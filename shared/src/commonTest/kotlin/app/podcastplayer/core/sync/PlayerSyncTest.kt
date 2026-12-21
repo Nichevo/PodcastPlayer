@@ -98,4 +98,16 @@ class PlayerSyncTest {
     fun mergeAddsAtTheTopWhenNothingCameBefore() {
         assertEquals(listOf("n", "a"), PlayerSync.mergeUpNext(listOf("a"), listOf("n", "a"), otherBase = listOf("a")))
     }
+
+    @Test
+    fun oneShowChangeThatFailsDoesNotHoldUpTheRest() {
+        val bad = PodcastChange("https://example.com/bad", at = 10, subscribe = true)
+        val good = PodcastChange("https://example.com/good", autoAdd = true, at = 20)
+        val pc = SyncSnapshot(device = SyncFiles.DEVICE_PC, writtenAt = 30, podcastChanges = listOf(good, bad))
+        assertEquals(listOf(bad, good), PlayerSync.dueChanges(pc, 0, emptySet()))
+        // Applied out of order: the older one is still due.
+        assertEquals(listOf(bad), PlayerSync.dueChanges(pc, 0, setOf(PlayerSync.changeId(good))))
+        assertEquals(listOf(good), PlayerSync.dueChanges(pc, 10, emptySet()))
+        assertEquals(emptyList(), PlayerSync.dueChanges(null, 0, emptySet()))
+    }
 }

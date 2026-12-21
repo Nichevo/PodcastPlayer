@@ -111,9 +111,9 @@ object PartialTranscripts {
     private fun dir(context: Context) = File(context.filesDir, "transcribe-partial").apply { mkdirs() }
     private fun file(context: Context, id: Long) = File(dir(context), "$id.json")
 
-    fun load(context: Context, id: Long, model: String): PartialTranscript? = runCatching {
+    fun load(context: Context, id: Long, model: String, fileBytes: Long): PartialTranscript? = runCatching {
         json.decodeFromString(PartialTranscript.serializer(), file(context, id).readText())
-    }.getOrNull()?.takeIf { it.model == model }
+    }.getOrNull()?.takeIf { it.fits(model, fileBytes) }
 
     /** How far each episode got, in ms, for the status list. */
     fun progressMs(context: Context): Map<Long, Long> =

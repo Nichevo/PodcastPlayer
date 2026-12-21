@@ -105,10 +105,19 @@ class Engine {
 
     fun start() {
         refreshModelState()
+        scope.launch { runCatching { cleanWork() } }
         scope.launch { refreshOllama() }
         forge.start(scope) { p -> onForgePause(p) }
         scope.launch { forge.pause.collect { p -> _ui.update { it.copy(forgePause = p) }; wake.trySend(Unit) } }
         scope.launch { loop() }
+    }
+
+    /** Audio and half-done transcripts of episodes that left the list before they were finished. */
+    private fun cleanWork() {
+        val cutoff = System.currentTimeMillis() - KEEP_WORK_MS
+        (AppFiles.work.listFiles().orEmpty() + AppFiles.partial.listFiles().orEmpty())
+            .filter { it.isFile && it.lastModified() < cutoff }
+            .forEach { it.delete() }
     }
 
     fun stopAll() {
@@ -245,7 +254,8 @@ class Engine {
         if (own == null && sendLocal(dropbox, job, title)) return
         redoReason(job, own)?.let { log("Doing again: $title ($it)") }
         try {
-            val audio = if (own != null) own.audio.takeIf { it.exists() } ?: throw IOException("The file is gone") else audioFor(dropbox, job)
+            val (audio, fromBackup) = if (own != null) (own.audio.takeIf { it.exists() } ?: throw IOException("The file is gone")) to false
+            else audioFor(dropbox, job)
             val bytes = audio.length()
             val durationMs = Ffmpeg.durationMs(audio) ?: job.durationMs ?: throw IOException("Couldn't tell how long the episode is")
             val partialFile = File(AppFiles.partial, if (own != null) "${own.resultFile.parentFile.name}-${job.key}.json" else "${job.key}.json")
@@ -292,7 +302,7 @@ class Engine {
             }
             val out = PcResult(
                 key = job.key, feedUrl = job.feedUrl, guid = job.guid, audioBytes = bytes,
-                fromBackup = job.backupPath != null, model = m.id, createdAt = System.currentTimeMillis(),
+                fromBackup = fromBackup, model = m.id, createdAt = System.currentTimeMillis(),
                 computeMs = computeMs, audioMs = durationMs,
                 segments = merged.map { PcSegment(it.startMs, it.endMs, it.text) },
                 llmModel = insights?.model, ads = insights?.ads, chapters = insights?.chapters, summary = insights?.summary,
@@ -391,23 +401,34 @@ class Engine {
         }
     }
 
-    /** The phone's own backed-up file when there is one (same ads, same times), else the publisher's. */
-    private fun audioFor(dropbox: Dropbox, job: PcJob): File {
+    /**
+     * The phone's own backed-up file when there is one (same ads, same times), else the publisher's.
+     * The second value is true only when it really is the phone's file. An episode that's already
+     * done is only worth doing again from that file, so then a missing backup is an error (tried
+     * again later) rather than another run on the publisher's copy.
+     */
+    private fun audioFor(dropbox: Dropbox, job: PcJob): Pair<File, Boolean> {
         val ext = (job.backupPath ?: job.audioUrl).substringBefore('?').substringAfterLast('.', "mp3").take(5).lowercase()
             .takeIf { it.matches(Regex("[a-z0-9]{2,5}")) } ?: "mp3"
-        val file = File(AppFiles.work, "${job.key}.$ext")
-        if (file.exists() && file.length() > 0) return file
         val backup = job.backupPath
         if (backup != null) {
+            val file = File(AppFiles.work, "${job.key}-backup.$ext")
+            fun isPhones() = file.length() > 0 && (job.phoneBytes == null || file.length() == job.phoneBytes)
+            if (isPhones()) return file to true
             try {
                 dropbox.download(backup, file)
-                return file
+                if (isPhones()) return file to true
+                file.delete()
+                throw IOException("it isn't the phone's current download yet")
             } catch (e: IOException) {
+                if (Done.has(job.key)) throw IOException("The phone's copy isn't available (${e.message}); trying again later")
                 log("Backup copy not available, using the publisher's: ${e.message}")
             }
         }
+        val file = File(AppFiles.work, "${job.key}.$ext")
+        if (file.length() > 0) return file to false
         downloadUrl(job.audioUrl, file) { _, _ -> }
-        return file
+        return file to false
     }
 
     /**
@@ -511,11 +532,24 @@ class Engine {
             }.getOrDefault(mutableMapOf())
         }
 
-        /** Done keys; one made from the publisher's copy is redone once the phone's own copy is offered. */
+        /** Size of the audio each kept result was made from, read once per version of the file. */
+        private val usedBytes = HashMap<String, Pair<Long, Long?>>()
+
+        private fun usedBytes(key: String): Long? {
+            val f = File(AppFiles.results, "$key.json")
+            val at = f.lastModified()
+            if (at == 0L) return null
+            usedBytes[key]?.takeIf { it.first == at }?.let { return it.second }
+            val bytes = runCatching { PcResult.parse(f.readText()) }.getOrNull()?.audioBytes
+            usedBytes[key] = at to bytes
+            return bytes
+        }
+
+        /** Done keys, without the ones to do again from the phone's own copy (see [PcQueue.redo]). */
         @Synchronized
         fun keys(jobs: List<PcJob>): Set<String> {
-            val offeredBackup = jobs.filter { it.backupPath != null }.map { it.key }.toSet()
-            return map.filter { (k, fromBackup) -> fromBackup || k !in offeredBackup }.keys
+            val redo = jobs.filter { j -> map[j.key]?.let { PcQueue.redo(j, it, if (it) usedBytes(j.key) else null) } == true }.map { it.key }.toSet()
+            return map.keys - redo
         }
 
         @Synchronized
@@ -542,6 +576,7 @@ class Engine {
         const val REFRESH_MS = 60_000L
         const val STATUS_EVERY_MS = 5 * 60_000L
         const val IDLE_UNLOAD_MS = 10 * 60_000L
+        const val KEEP_WORK_MS = 7 * 24 * 60 * 60_000L
         const val OLLAMA_CHECK_MS = 5 * 60_000L
     }
 }

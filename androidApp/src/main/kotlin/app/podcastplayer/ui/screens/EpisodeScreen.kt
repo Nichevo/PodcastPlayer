@@ -222,6 +222,7 @@ fun EpisodeScreen(
                         TranscriptStatus.DONE -> "Transcript ready" + when (transcript!!.source) {
                             TranscriptSource.ON_DEVICE -> " (made on this phone)"
                             TranscriptSource.PC, TranscriptSource.PC_TEXT -> " (made on your PC)"
+                            TranscriptSource.OTHER_COPY -> " (from an earlier download)"
                             else -> ""
                         }
                         TranscriptStatus.WORKING -> "Transcribing… ${(transcript!!.progress * 100).toInt()}%"

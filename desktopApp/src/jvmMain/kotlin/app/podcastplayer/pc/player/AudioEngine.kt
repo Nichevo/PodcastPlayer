@@ -161,7 +161,10 @@ class AudioEngine {
             val end = position()
             line = null
             runCatching { l.stop(); l.close() }
-            val failed = wrote == 0L
+            // Nothing to play from here, but no error either: the place is past the end of this copy
+            // (it can be shorter than the one it was left in, with fewer ads).
+            val pastEnd = wrote == 0L && exit == 0 && startMs > 0
+            val failed = wrote == 0L && !pastEnd
             val broke = !failed && exit != 0
             _state.update {
                 it.copy(

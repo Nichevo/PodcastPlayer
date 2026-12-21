@@ -745,6 +745,7 @@ private fun PodcastPage(p: SyncPodcast, lib: Library, now: NowPlaying, onBack: (
             f.isFailure -> Text("Couldn't load the feed: ${f.exceptionOrNull()?.message}", color = Color(0xFFB3261E))
             else -> {
                 val eps = f.getOrThrow().episodes.sortedByDescending { it.publishedAtMillis ?: 0 }.take(150).map { lib.fromFeed(p, it) }
+                    .distinctBy { it.key } // some feeds repeat an id, and list keys must be unique
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     items(eps, key = { it.key }) { e0 ->
                         val e = data.episodes[e0.key] ?: e0

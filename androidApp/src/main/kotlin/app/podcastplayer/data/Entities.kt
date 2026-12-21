@@ -168,6 +168,8 @@ data class EpisodeWithPodcast(
     val artworkUrl: String? get() = episode.imageUrl ?: podcastImageUrl
 }
 
+data class QueuedFile(val episodeId: Long, val path: String?)
+
 data class QueuedEpisode(
     @androidx.room.Embedded val episode: EpisodeEntity,
     @ColumnInfo(name = "podcastTitle") val podcastTitle: String,

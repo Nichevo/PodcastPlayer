@@ -23,7 +23,8 @@ class MainActivity : ComponentActivity() {
         (application as PodcastApp).player.connect()
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
             .launch(Manifest.permission.POST_NOTIFICATIONS)
-        handleIntent(intent)
+        // Only for a fresh start: the same intent comes again when the activity is rebuilt (theme change, app restored).
+        if (savedInstanceState == null) handleIntent(intent)
         setContent {
             PodcastPlayerTheme {
                 AppRoot(

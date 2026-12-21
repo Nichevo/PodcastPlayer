@@ -118,4 +118,17 @@ class PcLinkTest {
         assertEquals(listOf(PcSegment(10, 1510, "One."), PcSegment(1510, 3010, "Two.")), WhisperOutput.parse(cli, 10))
         assertEquals(emptyList(), WhisperOutput.parse("oops", 0))
     }
+
+    @Test
+    fun finishedEpisodesAreRedoneOnlyForThePhonesOwnCopy() {
+        val plain = job("a").copy(phoneBytes = 500)
+        val offered = plain.copy(backupPath = "audio/Show/a.mp3")
+        assertFalse(PcQueue.redo(plain, fromBackup = false, usedBytes = 400))
+        assertTrue(PcQueue.redo(offered, fromBackup = false, usedBytes = 400))
+        assertFalse(PcQueue.redo(offered, fromBackup = true, usedBytes = 500))
+        // The phone downloaded another copy since.
+        assertTrue(PcQueue.redo(offered, fromBackup = true, usedBytes = 400))
+        assertFalse(PcQueue.redo(offered, fromBackup = true, usedBytes = null))
+        assertFalse(PcQueue.redo(offered.copy(phoneBytes = null), fromBackup = true, usedBytes = 400))
+    }
 }

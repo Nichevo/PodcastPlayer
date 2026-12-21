@@ -9,13 +9,16 @@ import android.os.StatFs
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
+import androidx.work.WorkInfo
 import androidx.work.WorkerParameters
 import app.podcastplayer.PodcastApp
 import app.podcastplayer.R
 import app.podcastplayer.data.DownloadState
 import app.podcastplayer.data.Http
 import app.podcastplayer.transcribe.Transcription
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -23,6 +26,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 
 class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
@@ -80,7 +84,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     else -> "mp3"
                 }
                 val target = File(dir, "$id.$ext")
-                val part = File(dir, "$id.$ext.part")
+                // Its own name: "Get now" can start a second run while this one is still stopping, and
+                // this one's clean-up mustn't delete the new run's file. (Leftovers are found by "$id.".)
+                val part = File(dir, "$id.$ext.${UUID.randomUUID()}.part")
                 dao.setDownload(id, DownloadState.DOWNLOADING, 0f, null, 0, null)
 
                 try {
@@ -88,6 +94,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     Http.downloadClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
                         val body = resp.body
+                        // A Wi-Fi sign-in page answers in place of the publisher.
+                        if (body.contentType()?.subtype == "html") throw IOException("Got a web page instead of audio (does this Wi-Fi need a sign-in?)")
                         val total = body.contentLength().takeIf { it > 0 } ?: episode.sizeBytes ?: -1
                         var read = 0L
                         var lastPct = 0
@@ -117,15 +125,23 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                             }
                         }
                     }
+                    coroutineContext.ensureActive()
                     if (!part.renameTo(target)) throw IOException("Could not save file")
+                    // Before it's marked downloaded, so a player that switches to the file never sees the old file's ads.
+                    repo.downloaded(id, target.length())
                     dao.setDownload(id, DownloadState.DONE, 1f, target.path, target.length(), null)
                     afterDownload(id)
                     Result.success()
                 } catch (e: Exception) {
                     part.delete()
-                    if (isStopped) {
-                        val pausedNow = !getNow && repo.settings.current().download.autoPaused(System.currentTimeMillis())
-                        dao.setDownload(id, if (pausedNow) DownloadState.NONE else DownloadState.QUEUED, 0f, null, 0, null)
+                    if (isStopped || e is CancellationException) {
+                        // Cancelled by the app (deleted, paused, or replaced by "Get now"): whoever did that has
+                        // set the state. Stopped by the system: it runs again later. This coroutine is already
+                        // cancelled, so the write needs NonCancellable to happen at all.
+                        if (stopReason != WorkInfo.STOP_REASON_CANCELLED_BY_APP) withContext(NonCancellable) {
+                            val pausedNow = !getNow && repo.settings.current().download.autoPaused(System.currentTimeMillis())
+                            dao.downloadStopped(id, if (pausedNow) DownloadState.NONE else DownloadState.QUEUED)
+                        }
                         Result.retry()
                     } else if (runAttemptCount < 3) {
                         dao.setDownload(id, DownloadState.QUEUED, 0f, null, 0, e.message)

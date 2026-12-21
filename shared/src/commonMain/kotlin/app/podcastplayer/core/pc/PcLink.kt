@@ -182,6 +182,14 @@ object PcQueue {
     const val RETRY_MS = 6L * 60 * 60 * 1000
 
     /**
+     * True when an episode the PC finished should be done again: the phone now offers its own copy,
+     * and what the PC used was another one ([usedBytes], null if not known).
+     */
+    fun redo(job: PcJob, fromBackup: Boolean, usedBytes: Long?): Boolean =
+        job.backupPath != null &&
+            (!fromBackup || (usedBytes != null && job.phoneBytes != null && usedBytes != job.phoneBytes))
+
+    /**
      * Jobs in the phone's order, leaving out ones already done and ones that failed recently.
      * [failedAt] maps a key to when it last failed.
      */

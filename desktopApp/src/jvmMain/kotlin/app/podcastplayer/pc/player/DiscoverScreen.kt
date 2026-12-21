@@ -86,7 +86,7 @@ fun DiscoverPage(discover: Discover, lib: Library, scope: CoroutineScope, onOpen
                 r.exceptionOrNull()?.let { Text("Search didn't work: ${it.message}", color = Color(0xFFB3261E), fontSize = 13.sp) }
                 if (r.getOrNull()?.isEmpty() == true) Text("Nothing found.", color = Quiet)
             }
-            items(r.getOrNull().orEmpty(), key = { "r-" + it.feedUrl }) { s ->
+            items(r.getOrNull().orEmpty().distinctBy { it.feedUrl }, key = { "r-" + it.feedUrl }) { s ->
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { open(s) }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     ArtworkBox(s.imageUrl, 48.dp, Lavender)
                     Spacer(Modifier.width(12.dp))
@@ -118,7 +118,7 @@ fun DiscoverPage(discover: Discover, lib: Library, scope: CoroutineScope, onOpen
                 Text(row.title, fontWeight = FontWeight.SemiBold, color = Indigo)
                 Spacer(Modifier.height(6.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(row.items.filter { it.show.feedUrl !in subscribed }, key = { it.show.feedUrl }) { s ->
+                    items(row.items.filter { it.show.feedUrl !in subscribed }.distinctBy { it.show.feedUrl }, key = { it.show.feedUrl }) { s ->
                         Column(Modifier.width(150.dp).clip(RoundedCornerShape(10.dp)).clickable { open(s.show) }.padding(6.dp)) {
                             ArtworkBox(s.show.imageUrl, 138.dp, Lavender)
                             Spacer(Modifier.height(6.dp))

@@ -26,7 +26,9 @@ is off or paused, the phone transcribes by itself as before.
 The helper avoids running the models twice for the same episode: a saved video reuses the
 transcript of its podcast audio (and the other way round) when both are the same length, and an
 episode the PC already did for itself is sent to the phone as it is. When an episode is done again
-(for example once the phone's own copy arrives, so ad times match), the log says why.
+(for example once the phone's own copy arrives, so ad times match), the log says why. The phone
+offers its backed-up copy only when that is the very file it has downloaded; after a new download
+(which can have other ads) the backup is sent again and the PC does the episode again from it.
 
 Closing the window keeps the helper working in the system tray. Use the tray icon to open it again,
 pause it or quit.

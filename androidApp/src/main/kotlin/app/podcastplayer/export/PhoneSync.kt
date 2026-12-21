@@ -23,6 +23,7 @@ import app.podcastplayer.data.ExportSettings
 import app.podcastplayer.data.ExportTargetKind
 import app.podcastplayer.data.PlaybackEventEntity
 import app.podcastplayer.data.PodcastEntity
+import app.podcastplayer.data.Repository
 import app.podcastplayer.data.TranscriptStatus
 import app.podcastplayer.data.isSubscribed
 import app.podcastplayer.data.toModel
@@ -69,6 +70,21 @@ object PhoneSync {
             val published = SyncSnapshot.parse(p.getString("published", null))
             val publishedEpisodes = published?.episodes.orEmpty().associateBy { it.key }.toMutableMap()
             val pc = SyncSnapshot.parse(target.readText(SyncFiles.PC))
+
+            // 0. Show settings changed on the PC ("always add new episodes to Up Next") and shows
+            // subscribed to there. First, so the rest already knows those shows.
+            val appliedChanges = p.getStringSet("podcast_changes_done", null).orEmpty().toMutableSet()
+            for (c in PlayerSync.dueChanges(pc, p.getLong("podcast_changes_at", 0), appliedChanges)) {
+                // Subscribing needs the show's feed: if that fails it's tried again next time, for a few days.
+                if (c.subscribe && runCatching { repo.subscribe(c.feedUrl) }.isFailure && now - c.at < PlayerSync.CHANGE_RETRY_MS) continue
+                c.autoAdd?.let { db.podcasts().setAutoAdd(c.feedUrl, it) }
+                appliedChanges += PlayerSync.changeId(c)
+            }
+            // Only the ones the PC still lists need remembering.
+            if (pc != null) {
+                val listed = pc.podcastChanges.map(PlayerSync::changeId).toSet()
+                p.edit().putStringSet("podcast_changes_done", appliedChanges.filterTo(HashSet()) { it in listed }).apply()
+            }
 
             val podcasts = db.podcasts().all()
             val byFeed = podcasts.associateBy { it.feedUrl }
@@ -122,6 +138,8 @@ object PhoneSync {
                         }
                         else -> db.episodes().savePosition(e.id, r.positionMs, r.updatedAt)
                     }
+                    // The player keeps its own place while the episode is loaded, so it's told too.
+                    repo.movedElsewhere.emit(Repository.MovedElsewhere(e.id, if (r.played) 0 else r.positionMs, r.played))
                     // Recorded as already published, so it isn't sent back as the phone's own change.
                     publishedEpisodes[r.key] = mine.copy(positionMs = r.positionMs, played = r.played, updatedAt = r.updatedAt)
                     cache.remove(r.key)
@@ -168,7 +186,8 @@ object PhoneSync {
                 val byKey = pc?.episodes.orEmpty().associateBy { it.key }
                 val rows = fresh.mapNotNull { ev ->
                     val ep = byKey[ev.key] ?: return@mapNotNull null
-                    val e = find(ep.feedUrl, ep.guid) ?: return@mapNotNull null
+                    // Fetched if the phone hasn't read that far in the feed yet: each event is only looked at once.
+                    val e = findOrFetch(ep) ?: return@mapNotNull null
                     PlaybackEventEntity(
                         episodeId = e.id, type = ev.type, atMillis = ev.atMillis, positionMs = ev.positionMs,
                         toPositionMs = ev.toPositionMs, speed = ev.speed, output = AudioOutput.UNKNOWN.name, device = DEVICE,
@@ -178,22 +197,9 @@ object PhoneSync {
                 p.edit().putLong("events_taken_at", fresh.last().atMillis).apply()
             }
 
-            // 3b. Show settings changed on the PC ("always add new episodes to Up Next").
-            val changesAt = p.getLong("podcast_changes_at", 0)
-            val changes = pc?.podcastChanges.orEmpty().filter { it.at > changesAt }.sortedBy { it.at }
-            var changesApplied = 0
-            for (c in changes) {
-                // A show picked on the PC's Discover page: subscribe (needs its feed; tried again next time if it fails).
-                if (c.subscribe && runCatching { repo.subscribe(c.feedUrl) }.isFailure) break
-                c.autoAdd?.let { db.podcasts().setAutoAdd(c.feedUrl, it) }
-                p.edit().putLong("podcast_changes_at", c.at).apply()
-                changesApplied++
-            }
-            val podcastsNow = if (changesApplied > 0) db.podcasts().all() else podcasts
-
             // 4. Publish the phone's state.
             val settings = repo.settings.current()
-            val queuedNow = if (upNextTaken) db.queue().observe().first() else queued
+            val queuedNow = db.queue().observe().first()
             val recent = db.episodes().touchedSince(now - PlayerSync.RECENT_MS, PlayerSync.MAX_EPISODES)
             val podById = podcasts.associateBy { it.id }
             val all = ArrayList<SyncEpisode>()
@@ -213,7 +219,7 @@ object PhoneSync {
             val snapshot = SyncSnapshot(
                 device = SyncFiles.DEVICE_PHONE,
                 writtenAt = now,
-                podcasts = podcastsNow.filter { it.isSubscribed }.sortedBy { it.title.lowercase() }
+                podcasts = podcasts.filter { it.isSubscribed }.sortedBy { it.title.lowercase() }
                     .map { SyncPodcast(it.feedUrl, it.title, it.author, it.imageUrl, it.speed, it.autoAddToUpNext) },
                 upNext = upNow,
                 upNextUpdatedAt = if (upNow == upKeys) upStamp else now,
