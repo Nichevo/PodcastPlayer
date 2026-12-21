@@ -121,18 +121,21 @@ fun PodcastSettingsDialog(
                     }
                 }
 
-                TextButton(onClick = { confirmUnsub = true }) {
-                    Text(if (confirmUnsub) "Tap again to unsubscribe" else "Unsubscribe", color = MaterialTheme.colorScheme.error)
+                // One button: the first tap arms it, the second tap unsubscribes. (It used to reveal a
+                // second button lower down, which sat below the fold of this scrolling dialog, so
+                // "tap again" did nothing visible.)
+                if (confirmUnsub && upNextCount > 0) {
+                    Text(
+                        "This also takes $upNextCount episode${if (upNextCount == 1) "" else "s"} out of Up Next.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
-                if (confirmUnsub) {
-                    if (upNextCount > 0) {
-                        Text(
-                            "This also takes $upNextCount episode${if (upNextCount == 1) "" else "s"} out of Up Next.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    TextButton(onClick = onUnsubscribe) { Text("Unsubscribe and delete downloads", color = MaterialTheme.colorScheme.error) }
+                TextButton(onClick = { if (confirmUnsub) onUnsubscribe() else confirmUnsub = true }) {
+                    Text(
+                        if (confirmUnsub) "Tap again to unsubscribe and delete downloads" else "Unsubscribe",
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
             }
         },
