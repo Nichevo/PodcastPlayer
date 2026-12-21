@@ -115,7 +115,7 @@ class Engine {
     /** Audio and half-done transcripts of episodes that left the list before they were finished. */
     private fun cleanWork() {
         val cutoff = System.currentTimeMillis() - KEEP_WORK_MS
-        (AppFiles.work.listFiles().orEmpty() + AppFiles.partial.listFiles().orEmpty())
+        listOf(AppFiles.work, AppFiles.partial).flatMap { it.listFiles().orEmpty().toList() }
             .filter { it.isFile && it.lastModified() < cutoff }
             .forEach { it.delete() }
     }
