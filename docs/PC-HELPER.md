@@ -163,9 +163,10 @@ one. Audio plays through the bundled ffmpeg, which keeps voices natural at any s
   with resume and listen again.
 - **Settings**: skip lengths, how many Up Next episodes and videos are kept on the PC, video
   quality, the New page's window, the YouTube account, Dropbox, the Whisper and Ollama models.
-- **Offline copies**: the top five of Up Next (Settings) are kept on disk in `offline\` (an episode the helper
+- **Offline copies**: all of Up Next (or fewer, in Settings) is kept on disk in `offline\` (an episode the helper
   has just transcribed keeps that very file, so its ad times match). Copies are deleted once an
-  episode drops below eighth place.
+  episode leaves Up Next (with a limit set, once it's three places below it). Each copy's sound and voices are
+  measured by themselves; the Sound tab can also fetch an episode that isn't in Up Next.
 - **Stats**: the phone's stats pages (Overview, Rhythm, Shows, Habits and the yearly recaps),
   worked out on the PC from the phone's listening history. With sync on, the phone uploads
   `sync/listening-log.json.gz` (every event plus the episodes they belong to) when it changed, at

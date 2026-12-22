@@ -854,7 +854,7 @@ private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player, videos:
                         Transcript(publisher, emptyList(), pos, isCurrent && now.playing, ::jump)
                     }
                     else -> Text(
-                        "No transcript for this episode yet. The PC makes one once it has the episode offline (the top of Up Next), " +
+                        "No transcript for this episode yet. The PC makes one once it has the episode offline (Up Next, once downloaded), " +
                             "and the phone shares the ones it has.",
                         color = Quiet, fontSize = 13.sp,
                     )

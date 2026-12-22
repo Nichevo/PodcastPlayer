@@ -1,5 +1,6 @@
 package app.podcastplayer.pc.player
 
+import app.podcastplayer.core.sync.SyncEpisode
 import app.podcastplayer.pc.AppFiles
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -8,6 +9,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -22,7 +24,7 @@ import java.nio.file.StandardCopyOption
  */
 object Offline {
     /** How many episodes at the top of Up Next get a copy (Settings). */
-    val KEEP: Int get() = Prefs.value.offlineKeep
+    val KEEP: Int get() = Prefs.value.upNextKept
     /** Copies are only deleted once an episode is further down than this (a little slack for reordering). */
     private val PRUNE_BELOW: Int get() = KEEP + 3
 
@@ -33,7 +35,21 @@ object Offline {
     /** Keys with an offline copy. */
     val have: StateFlow<Set<String>> = _have
     private val wake = Channel<Unit>(Channel.CONFLATED)
-    private val failedAt = HashMap<String, Long>()
+    private val failedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** Episodes asked for by hand (the Sound tab), downloaded first and kept while the app runs. */
+    private val _asked = MutableStateFlow<Map<String, SyncEpisode>>(emptyMap())
+    val asked: StateFlow<Map<String, SyncEpisode>> = _asked
+    /** Why the last download of an episode failed. */
+    private val _failed = MutableStateFlow<Map<String, String>>(emptyMap())
+    val failed: StateFlow<Map<String, String>> = _failed
+
+    /** Gets an offline copy of any episode, in Up Next or not. */
+    fun ask(e: SyncEpisode) {
+        failedAt.remove(e.key)
+        _failed.update { it - e.key }
+        _asked.update { it + (e.key to e) }
+        soon()
+    }
 
     private fun scan(): Set<String> =
         AppFiles.offline.listFiles().orEmpty().filter { it.isFile && !it.name.endsWith(".part") }.map { it.nameWithoutExtension }.toSet()
@@ -67,10 +83,10 @@ object Offline {
     /** Keeps copies of the top of Up Next, checking every 10 minutes and soon after a change. */
     fun start(lib: Library, scope: CoroutineScope, playing: () -> String?) = scope.launch(Dispatchers.IO) {
         launch { lib.data.map { it.upNext.take(KEEP) }.distinctUntilChanged().collect { soon() } }
-        launch { Prefs.flow.map { it.offlineKeep }.distinctUntilChanged().collect { soon() } }
+        launch { Prefs.flow.map { it.upNextKept }.distinctUntilChanged().collect { soon() } }
         while (isActive) {
             runCatching { prune(lib, playing()) }
-            val next = lib.data.value.queue().take(KEEP).firstOrNull { e ->
+            val next = (_asked.value.values + lib.data.value.queue().take(KEEP)).firstOrNull { e ->
                 e.audioUrl.isNotBlank() && file(e.key) == null &&
                     (failedAt[e.key]?.let { System.currentTimeMillis() - it > 60 * 60_000 } ?: true)
             }
@@ -82,6 +98,7 @@ object Offline {
                     Net.download(next.audioUrl, File(AppFiles.offline, "${next.key}.$ext"))
                 } catch (e: Exception) {
                     failedAt[next.key] = System.currentTimeMillis()
+                    _failed.update { it + (next.key to (e.message ?: "The download failed")) }
                 } finally {
                     _downloading.value = null
                     _have.value = scan()
@@ -93,7 +110,7 @@ object Offline {
     }
 
     private fun prune(lib: Library, playing: String?) {
-        val keep = lib.data.value.upNext.take(PRUNE_BELOW).toSet() + listOfNotNull(playing, lib.data.value.nowPlaying)
+        val keep = lib.data.value.upNext.take(PRUNE_BELOW).toSet() + listOfNotNull(playing, lib.data.value.nowPlaying) + _asked.value.keys
         AppFiles.offline.listFiles().orEmpty().forEach { f ->
             val key = f.name.substringBefore('.')
             // A leftover .part from a run that was cut off is deleted too.

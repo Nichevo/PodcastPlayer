@@ -12,8 +12,10 @@ import java.io.File
 data class PlayerPrefs(
     val skipBackSec: Int = 15,
     val skipForwardSec: Int = 30,
-    /** Episodes at the top of Up Next kept on this PC. */
+    /** The old setting, still read for people who chose fewer than its default of 5. */
     val offlineKeep: Int = 5,
+    /** Episodes at the top of Up Next kept on this PC; null until chosen in Settings. */
+    val keepUpNext: Int? = null,
     /** Videos at the top of Up Next saved ahead. */
     val videoSaveAhead: Int = 3,
     /** Highest video resolution saved. */
@@ -42,7 +44,15 @@ data class PlayerPrefs(
     val youtubeAccount: Boolean = true,
     /** Skip ad breaks by themselves (only in offline copies: the ads were found in that very file). */
     val autoSkipAds: Boolean = true,
-)
+) {
+    /** How many Up Next episodes get an offline copy (and so their sound and voices measured). */
+    val upNextKept: Int get() = keepUpNext ?: if (offlineKeep < 5) offlineKeep else ALL
+
+    companion object {
+        /** "All of Up Next". */
+        const val ALL = 1000
+    }
+}
 
 object Prefs {
     private val file: File get() = File(AppFiles.dir, "player-settings.json")

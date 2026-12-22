@@ -71,8 +71,6 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
             (result.audioMs > 0 && Ffmpeg.durationMs(file)?.let { TranscriptReuse.sameLength(result.audioMs, it) } == true))
         val found = if (fits) result?.ads.orEmpty() else emptyList()
         ads = key to AdSkipState(LlmPass.toAdSegments(found), autoSkip = Prefs.value.autoSkipAds)
-        // Measure the episode's sound for the graph while it plays, once.
-        if (Offline.file(key) != null) scope.launch(Dispatchers.IO) { runCatching { Sound.measure(key) } }
     }
 
     /** The ad break playing at [positionMs] (the whole run of back-to-back ads), if any. */
