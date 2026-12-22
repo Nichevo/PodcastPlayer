@@ -9,9 +9,18 @@ import app.podcastplayer.core.audio.VoicePrintMaker
 import app.podcastplayer.core.audio.VoicePrints
 import app.podcastplayer.pc.AppFiles
 import app.podcastplayer.pc.Ffmpeg
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 import java.net.URI
@@ -79,6 +88,44 @@ object Sound {
         _profiles.value[key] ?: file(key).takeIf { it.exists() }
             ?.let { runCatching { SoundProfile.decode(it.readBytes()) }.getOrNull() }
             ?.also { p -> _profiles.update { it + (key to p) } }
+
+    private fun complete(key: String) = file(key).exists() && printsFile(key).exists()
+
+    /**
+     * Measures the episode in the player and the top of Up Next by themselves, as soon as each has
+     * an offline copy, so the sound and voices are there before anyone looks. Episodes measured
+     * before there were voiceprints get theirs too.
+     */
+    fun start(lib: Library, scope: CoroutineScope, playing: Flow<String?>) = scope.launch(Dispatchers.IO) {
+        val wake = Channel<Unit>(Channel.CONFLATED)
+        val current = MutableStateFlow<String?>(null)
+        launch { playing.distinctUntilChanged().collect { current.value = it; wake.trySend(Unit) } }
+        launch { lib.data.map { it.upNext.take(Offline.KEEP) }.distinctUntilChanged().collect { wake.trySend(Unit) } }
+        launch { Offline.have.collect { wake.trySend(Unit) } }
+        // Tried and still not complete (no voice model, unreadable file): left alone for an hour.
+        val triedAt = HashMap<String, Long>()
+        while (isActive) {
+            val now = System.currentTimeMillis()
+            val next = (listOfNotNull(current.value) + lib.data.value.upNext.take(Offline.KEEP)).firstOrNull { key ->
+                !complete(key) && Offline.file(key) != null && (triedAt[key]?.let { now - it > 60 * 60_000 } ?: true)
+            }
+            if (next == null) {
+                withTimeoutOrNull(10 * 60_000L) { wake.receive() }
+                continue
+            }
+            runCatching { measure(next) }.onFailure { log("Couldn't measure an episode's sound: $it") }
+            if (complete(next)) triedAt.remove(next) else triedAt[next] = System.currentTimeMillis()
+        }
+    }
+
+    /** Forgets a measurement: the offline copy was swapped for another download, with other ads in it. */
+    @Synchronized
+    fun forget(key: String) {
+        file(key).delete()
+        printsFile(key).delete()
+        _profiles.update { it - key }
+        _prints.update { it - key }
+    }
 
     /** Measures the episode's offline file, if there is one and it isn't measured yet. Blocking; one at a time. */
     @Synchronized

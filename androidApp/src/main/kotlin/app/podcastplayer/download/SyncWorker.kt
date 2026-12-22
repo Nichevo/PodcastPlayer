@@ -28,6 +28,8 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         repo.expireOld()
         applyStoragePlan(app)
         runCatching { Transcription.schedule(app) }
+        // Also catches episodes that were waiting for Wi-Fi to get the voice model.
+        runCatching { SoundWorker.schedule(app) }
         return Result.success()
     }
 

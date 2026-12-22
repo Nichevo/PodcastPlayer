@@ -6,6 +6,7 @@ import app.podcastplayer.diagnostics.CrashLog
 import app.podcastplayer.data.Repository
 import app.podcastplayer.data.SettingsStore
 import app.podcastplayer.download.Downloads
+import app.podcastplayer.download.SoundWorker
 import app.podcastplayer.export.Exports
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import app.podcastplayer.widget.PlayerWidgets
 import app.podcastplayer.playback.PlayerConnection
 
@@ -36,6 +38,10 @@ class PodcastApp : Application() {
         // Keep the widgets' Up Next list current while the app is open.
         appScope.launch {
             repository.db.queue().observeIds().distinctUntilChanged().drop(1).collect { PlayerWidgets.requestUpdate(this@PodcastApp) }
+        }
+        // Sound and voices for the top of Up Next, at the start and whenever its first episodes change.
+        appScope.launch {
+            repository.db.queue().observeIds().map { it.take(5) }.distinctUntilChanged().collect { SoundWorker.schedule(this@PodcastApp) }
         }
     }
 
