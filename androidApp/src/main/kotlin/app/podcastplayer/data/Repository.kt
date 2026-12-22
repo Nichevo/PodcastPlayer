@@ -65,7 +65,7 @@ class Repository(
     /** The app's private files folder. */
     val filesDir: java.io.File get() = context.filesDir
 
-    val sound: SoundStore by lazy { SoundStore(db, context.filesDir) }
+    val sound: SoundStore by lazy { SoundStore(db, context) }
 
     /** Transcripts, transcript search and detected ads. */
     val transcripts: TranscriptStore by lazy { TranscriptStore(db, this) }

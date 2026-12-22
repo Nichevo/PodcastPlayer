@@ -764,19 +764,21 @@ private fun Player(
     LaunchedEffect(Unit) { vm.checkAi() }
     val podcastOfEpisode by remember(episode?.podcastId) { vm.podcast(episode?.podcastId ?: 0) }.collectAsStateWithLifecycle(null)
     val sound by remember(id) { vm.sound(id) }.collectAsStateWithLifecycle(null)
+    val prints by remember(id) { vm.voicePrints(id) }.collectAsStateWithLifecycle(null)
     val soundWork by vm.soundWork.collectAsStateWithLifecycle()
     // A downloaded episode's sound is measured by itself when it's missing (streamed at first,
-    // downloaded later, or a measurement cut short when the app closed).
+    // downloaded later, a measurement cut short when the app closed, or no voice model at the time).
     val downloadedNow = episode?.downloadState == app.podcastplayer.data.DownloadState.DONE
     LaunchedEffect(id, downloadedNow, sound == null) {
-        if (downloadedNow && sound == null) vm.measureSound(id)
+        if (downloadedNow) vm.measureSound(id)
     }
     val adModels = remember(ads) { ads.map { app.podcastplayer.core.ads.AdSegment(it.startMs, it.endMs, it.source, it.confidence) } }
     // Grouping voices takes a moment on a long episode: do it off the main thread.
-    val voices by androidx.compose.runtime.produceState<app.podcastplayer.core.audio.VoiceSummary?>(null, sound, adModels, lines) {
+    val voices by androidx.compose.runtime.produceState<app.podcastplayer.core.audio.VoiceSummary?>(null, sound, prints, adModels, lines) {
         val p = sound
+        val v = prints
         value = if (p == null) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            app.podcastplayer.core.audio.Voices.summarise(p, adModels, lines.filter { it.startMs >= 0 }.map { it.startMs to it.endMs })
+            app.podcastplayer.core.audio.Voices.summarise(p, adModels, lines.filter { it.startMs >= 0 }.map { it.startMs to it.endMs }, v)
         }
     }
     val adReasons = remember(sound, adModels, voices) { app.podcastplayer.core.audio.Voices.adReasons(sound, adModels, voices) }
@@ -871,6 +873,8 @@ private fun Player(
                 measuring = soundWork?.takeIf { it.episodeId == id }?.fraction,
                 onSeek = vm.player::seekTo,
                 onMeasure = { vm.measureSound(id) },
+                voicesSorted = prints != null,
+                onSortVoices = { vm.measureSound(id, anyNetwork = true) },
             )
             else -> NotesPage(episode, podcastOfEpisode?.link) { vm.playFrom(id, it, PlaybackEventType.SEEK) }
         }

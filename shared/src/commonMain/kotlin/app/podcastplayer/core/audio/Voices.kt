@@ -21,9 +21,10 @@ data class VoiceSummary(val turns: List<VoiceTurn>, val voices: Int) {
 data class AdReason(val ad: AdSegment, val reasons: List<String>, val count: Int)
 
 /**
- * Guesses who is talking when, from a [SoundProfile]'s voice fingerprints. Not real speaker
- * recognition: it groups stretches (transcript lines, or a few seconds each when there's no
- * transcript) whose voices sound alike, and picks how many voices there seem to be (one to four).
+ * Works out who is talking when. With [VoicePrints] (a speaker recognition model) it can tell
+ * similar voices apart. Without them it falls back to a rough guess from the [SoundProfile]'s
+ * overall tone, which can merge people who sound alike: it groups stretches (transcript lines,
+ * or a few seconds each when there's no transcript) whose voices sound alike, and picks how many voices there seem to be (one to four).
  * Ads are left out of the grouping (they bring voices of their own) and shown as ads.
  */
 object Voices {
@@ -33,7 +34,8 @@ object Voices {
     private const val MIN_VOICE_GAP = 1.5
 
     /** [units]: stretches to label, usually transcript lines (start, end in ms). */
-    fun summarise(profile: SoundProfile, ads: List<AdSegment>, units: List<Pair<Long, Long>> = emptyList()): VoiceSummary {
+    fun summarise(profile: SoundProfile, ads: List<AdSegment>, units: List<Pair<Long, Long>> = emptyList(), prints: VoicePrints? = null): VoiceSummary {
+        if (prints != null && prints.prints.any { it != null }) return fromPrints(prints, ads)
         val total = profile.seconds * 1000L
         val spans = (units.takeIf { it.size >= 8 } ?: (0 until total step WINDOW_MS).map { it to minOf(total, it + WINDOW_MS) })
             .filter { it.second > it.first }
@@ -59,7 +61,25 @@ object Voices {
             talk.forEachIndexed { i, idx -> labels[idx] = rank[assign[i]] }
         }
         spans.indices.forEach { if (isAd[it]) labels[it] = VoiceTurn.AD }
-        // Join neighbouring stretches of the same voice; quiet stretches take their neighbour's.
+        return VoiceSummary(turns(spans, labels), k)
+    }
+
+    /** Each voiceprint's stretch, sorted into people. Prints that touch an ad are left out, as above. */
+    private fun fromPrints(prints: VoicePrints, ads: List<AdSegment>): VoiceSummary {
+        val w = VoicePrints.WINDOW_MS
+        val spans = prints.prints.indices.map { it * w to (it + 1) * w }
+        val talk = spans.indices.filter { i -> prints.prints[i] != null && ads.none { it.startMs < spans[i].second && spans[i].first < it.endMs } }
+        val (group, k) = VoiceGroups.group(talk.map { prints.prints[it]!! }, MAX_VOICES)
+        // Voice 0 talks most.
+        val order = (0 until k).sortedByDescending { g -> group.count { it == g } }
+        val labels = IntArray(spans.size) { -2 }
+        talk.forEachIndexed { i, idx -> labels[idx] = order.indexOf(group[i]) }
+        spans.forEachIndexed { i, (a, b) -> if (ads.any { (a + b) / 2 in it }) labels[i] = VoiceTurn.AD }
+        return VoiceSummary(turns(spans, labels), k)
+    }
+
+    /** Joins neighbouring stretches of the same voice; quiet stretches (label -2) take their neighbour's. */
+    private fun turns(spans: List<Pair<Long, Long>>, labels: IntArray): List<VoiceTurn> {
         val turns = ArrayList<VoiceTurn>()
         spans.forEachIndexed { i, (a, b) ->
             val v = if (labels[i] == -2) turns.lastOrNull()?.voice ?: return@forEachIndexed else labels[i]
@@ -67,7 +87,7 @@ object Voices {
             if (last != null && last.voice == v && a - last.endMs < 3_000) turns[turns.lastIndex] = last.copy(endMs = b)
             else turns += VoiceTurn(a, b, v)
         }
-        return VoiceSummary(turns, k)
+        return turns
     }
 
     /**

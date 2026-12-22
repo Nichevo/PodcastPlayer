@@ -354,11 +354,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return repo.sound.observe(episodeId)
     }
 
+    /** The episode's voiceprints, for telling its speakers apart; null until measured. */
+    fun voicePrints(episodeId: Long): kotlinx.coroutines.flow.Flow<app.podcastplayer.core.audio.VoicePrints?> {
+        scope.launch { repo.sound.loadPrints(episodeId) }
+        return repo.sound.observePrints(episodeId)
+    }
+
     val soundWork = repo.sound.work
 
     /** Measures a downloaded episode's sound now (the player also does this when it starts playing). */
-    fun measureSound(episodeId: Long) {
-        repo.sound.measureLater(episodeId)
+    fun measureSound(episodeId: Long, anyNetwork: Boolean = false) {
+        repo.sound.measureLater(episodeId, anyNetwork)
     }
     val transcribedCount = repo.db.transcripts().observeDoneCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
     /** Transcript state (TranscriptStatus) by episode id, for list badges and the "Has transcript" filter. */

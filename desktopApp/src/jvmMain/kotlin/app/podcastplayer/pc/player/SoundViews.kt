@@ -96,6 +96,8 @@ fun SoundPane(
     measuring: Float?,
     onSeek: (Long) -> Unit,
     onMeasure: () -> Unit,
+    /** Voices were told apart by the speaker recognition model, not just guessed from their tone. */
+    voicesSorted: Boolean,
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         if (profile == null) {
@@ -157,11 +159,17 @@ fun SoundPane(
             }
         }
         if (voices != null && voices.voices > 0) {
-            InfoCard("Who's talking", "guessed from voices") {
+            InfoCard("Who's talking", if (voicesSorted) "told apart by voice" else "rough guess") {
                 val talk = voices.talkMs()
                 val total = (talk.sum() + voices.adMs).coerceAtLeast(1)
                 talk.forEachIndexed { v, ms -> ShareRow(VoiceColors[v.coerceAtMost(VoiceColors.lastIndex)], "Voice ${v + 1}", ms, total) }
                 if (voices.adMs > 0) ShareRow(ad, "Ads", voices.adMs, total)
+                if (!voicesSorted) Text(
+                    if (measuring != null) "Telling the voices apart… ${(measuring * 100).toInt()}%" else "People who sound alike may show as one voice.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Quiet,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
             }
         }
         if (reasons.isNotEmpty()) {
@@ -186,7 +194,7 @@ fun SoundPane(
             }
         }
         Text(
-            "Measured on this PC from the episode's audio. Voices are a guess from how they sound.",
+            "Measured on this PC from the episode's audio. Voices can still be mixed up now and then.",
             style = MaterialTheme.typography.labelSmall,
             color = Quiet,
             modifier = Modifier.padding(16.dp),
@@ -332,22 +340,24 @@ private fun DrawScope.drawVoices(v: VoiceSummary, dur: Long, from: Long, to: Lon
 }
 
 /** An episode's measured sound, its ads, and the voices and ad reasons worked out from them. */
-class EpisodeSoundState(val profile: SoundProfile?, val voices: VoiceSummary?, val ads: List<AdSegment>, val reasons: List<AdReason>)
+class EpisodeSoundState(val profile: SoundProfile?, val voices: VoiceSummary?, val ads: List<AdSegment>, val reasons: List<AdReason>, val voicesSorted: Boolean)
 
 @Composable
 fun rememberSound(key: String, result: app.podcastplayer.core.pc.PcResult?): EpisodeSoundState {
     val profiles by Sound.profiles.collectAsState()
-    androidx.compose.runtime.LaunchedEffect(key) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Sound.load(key) } }
+    androidx.compose.runtime.LaunchedEffect(key) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Sound.load(key); Sound.loadPrints(key) } }
     val profile = profiles[key]
+    val allPrints by Sound.prints.collectAsState()
+    val prints = allPrints[key]
     val ads = remember(result) { app.podcastplayer.core.pc.LlmPass.toAdSegments(result?.ads.orEmpty()) }
-    val voices by androidx.compose.runtime.produceState<VoiceSummary?>(null, profile, ads, result) {
+    val voices by androidx.compose.runtime.produceState<VoiceSummary?>(null, profile, prints, ads, result) {
         val p = profile
         value = if (p == null) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            app.podcastplayer.core.audio.Voices.summarise(p, ads, result?.segments.orEmpty().map { it.startMs to it.endMs })
+            app.podcastplayer.core.audio.Voices.summarise(p, ads, result?.segments.orEmpty().map { it.startMs to it.endMs }, prints)
         }
     }
     val reasons = remember(profile, ads, voices) { app.podcastplayer.core.audio.Voices.adReasons(profile, ads, voices) }
-    return EpisodeSoundState(profile, voices, ads, reasons)
+    return EpisodeSoundState(profile, voices, ads, reasons, voicesSorted = prints != null)
 }
 
 /** The episode panel's Sound tab. */
@@ -360,7 +370,7 @@ fun EpisodeSound(key: String, result: app.podcastplayer.core.pc.PcResult?, posit
     // Measured by itself once the offline copy is there (it may arrive after the episode started).
     val offline = key in have
     androidx.compose.runtime.LaunchedEffect(key, offline, s.profile == null) {
-        if (offline && s.profile == null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { Sound.measure(key) } }
+        if (offline) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { Sound.measure(key) } }
     }
     SoundPane(
         profile = s.profile,
@@ -373,5 +383,6 @@ fun EpisodeSound(key: String, result: app.podcastplayer.core.pc.PcResult?, posit
         measuring = measuring?.takeIf { it.first == key }?.second,
         onSeek = onJump,
         onMeasure = { scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { Sound.measure(key) } } },
+        voicesSorted = s.voicesSorted,
     )
 }

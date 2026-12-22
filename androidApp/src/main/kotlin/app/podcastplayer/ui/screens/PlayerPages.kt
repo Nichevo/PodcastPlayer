@@ -15,6 +15,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -33,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.podcastplayer.ai.AiAvailability
 import app.podcastplayer.core.feed.Chapter
 import app.podcastplayer.core.insights.AutoChapters
@@ -57,8 +59,17 @@ fun PlayerPages(pager: PagerState, page: @Composable (Int) -> Unit) {
                 Tab(
                     selected = pager.currentPage == i,
                     onClick = { scope.launch { pager.animateScrollToPage(i) } },
-                    text = { Text(title, maxLines = 1) },
-                )
+                ) {
+                    // Not Tab's own text slot: its side padding cuts "Transcript" and "Chapters" short on a phone.
+                    Text(
+                        title,
+                        modifier = Modifier.padding(horizontal = 2.dp, vertical = 14.dp),
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        softWrap = false,
+                        autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 14.sp),
+                    )
+                }
             }
         }
         HorizontalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth(), beyondViewportPageCount = 1) { i -> page(i) }

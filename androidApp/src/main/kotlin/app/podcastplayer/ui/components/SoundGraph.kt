@@ -25,6 +25,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -93,6 +94,9 @@ fun SoundPage(
     measuring: Float?,
     onSeek: (Long) -> Unit,
     onMeasure: () -> Unit,
+    /** Voices were told apart by the speaker recognition model, not just guessed from their tone. */
+    voicesSorted: Boolean,
+    onSortVoices: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
         if (profile == null) {
@@ -154,11 +158,24 @@ fun SoundPage(
             }
         }
         if (voices != null && voices.voices > 0) {
-            InfoCard("Who's talking", "guessed from voices") {
+            InfoCard("Who's talking", if (voicesSorted) "told apart by voice" else "rough guess") {
                 val talk = voices.talkMs()
                 val total = (talk.sum() + voices.adMs).coerceAtLeast(1)
                 talk.forEachIndexed { v, ms -> ShareRow(VoiceColors[v.coerceAtMost(VoiceColors.lastIndex)], "Voice ${v + 1}", ms, total) }
                 if (voices.adMs > 0) ShareRow(ad, "Ads", voices.adMs, total)
+                if (!voicesSorted) {
+                    Text(
+                        when {
+                            measuring != null -> "Telling the voices apart… ${(measuring * 100).toInt()}%"
+                            downloaded -> "People who sound alike may show as one voice until the voice model is here. It downloads once, by itself on Wi-Fi."
+                            else -> "People who sound alike may show as one voice. Download the episode to tell them apart."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    if (downloaded && measuring == null) TextButton(onClick = onSortVoices) { Text("Tell voices apart now (up to 29 MB)") }
+                }
             }
         }
         if (reasons.isNotEmpty()) {
@@ -183,7 +200,7 @@ fun SoundPage(
             }
         }
         Text(
-            "Measured on this phone from the episode's audio. Voices are a guess from how they sound.",
+            "Measured on this phone from the episode's audio. Voices can still be mixed up now and then.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(16.dp),
