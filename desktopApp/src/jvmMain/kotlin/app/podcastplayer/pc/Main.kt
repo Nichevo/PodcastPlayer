@@ -136,11 +136,12 @@ fun main() = application {
     }
     remember {
         engine.keepAudio = { key -> Offline.wanted(library, key) }
+        fun job(e: SyncEpisode) = PcJob(
+            key = e.key, feedUrl = e.feedUrl, guid = e.guid, podcastTitle = e.podcastTitle, title = e.title,
+            publishedAt = e.publishedAt, durationMs = e.durationMs, audioUrl = e.audioUrl, reason = PcReason.UP_NEXT,
+        )
+        engine.nameJobs = { library.data.value.queue().take(25).map(::job) }
         engine.ownJobs = {
-            fun job(e: SyncEpisode) = PcJob(
-                key = e.key, feedUrl = e.feedUrl, guid = e.guid, podcastTitle = e.podcastTitle, title = e.title,
-                publishedAt = e.publishedAt, durationMs = e.durationMs, audioUrl = e.audioUrl, reason = PcReason.UP_NEXT,
-            )
             val audio = library.data.value.queue().take(Offline.KEEP).mapNotNull { e ->
                 val f = Offline.file(e.key) ?: return@mapNotNull null
                 val out = File(AppFiles.results, "${e.key}.json")

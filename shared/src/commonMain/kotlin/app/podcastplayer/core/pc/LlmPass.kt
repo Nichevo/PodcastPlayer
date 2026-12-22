@@ -2,6 +2,7 @@ package app.podcastplayer.core.pc
 
 import app.podcastplayer.core.ads.AdDetector
 import app.podcastplayer.core.ads.AdSegment
+import app.podcastplayer.core.audio.VoiceNaming
 import app.podcastplayer.core.insights.AutoChapter
 import app.podcastplayer.core.insights.ChapterChunk
 import app.podcastplayer.core.transcript.TranscriptSegment
@@ -27,6 +28,15 @@ data class PcAd(
     /** [LlmPass.KIND_SPONSOR], [LlmPass.KIND_PROMO] or [LlmPass.KIND_SELF]. */
     val kind: String,
     val confidence: Float,
+)
+
+/** Someone who speaks in an episode. */
+@Serializable
+data class PcPerson(
+    val name: String,
+    val host: Boolean = false,
+    /** Moments (in the transcribed file's times) when this person is speaking, for matching a voice to the name. */
+    val spoken: List<Long> = emptyList(),
 )
 
 /** One request to the model: instructions, the text, and the JSON shape the answer must have. */
@@ -245,6 +255,76 @@ object LlmPass {
             if (c.ad) AutoChapter(c.startMs, "Ad break", ad = true)
             else AutoChapter(c.startMs, titles.getOrNull(i)?.title ?: "Part ${i + 1}")
         }
+
+    // ---------- People ----------
+
+    /** Enough of the start to hear everyone introduced. */
+    private const val PEOPLE_CHARS = 16_000
+    const val NOTES_CHARS = 1_500
+
+    private val peopleSystem = """
+        You work out who speaks in a podcast episode, so its voices can be labelled with names.
+        List only people who speak in the episode itself: its hosts and guests. Leave out people who are only talked about, and voices in ads.
+        Use each person's full name as given in the title, show notes or transcript. Never invent a name; leave a person out if they are not named.
+        For each person give up to six numbers of transcript lines that are clearly spoken by that person all the way through. Good ones: a line where they say their own name, a long answer right after they are asked something by name, a question they ask as the interviewer. The transcript has no speaker labels, so think about who asks and who answers, and give fewer lines, or none, rather than guess.
+    """.trimIndent()
+
+    private val peopleSchema: JsonObject = buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("people") {
+                put("type", "array")
+                putJsonObject("items") {
+                    put("type", "object")
+                    putJsonObject("properties") {
+                        putJsonObject("name") { put("type", "string") }
+                        putJsonObject("role") {
+                            put("type", "string")
+                            putJsonArray("enum") { add(JsonPrimitive("host")); add(JsonPrimitive("guest")) }
+                        }
+                        putJsonObject("lines") {
+                            put("type", "array")
+                            putJsonObject("items") { put("type", "integer") }
+                        }
+                    }
+                    putJsonArray("required") { add(JsonPrimitive("name")); add(JsonPrimitive("role")); add(JsonPrimitive("lines")) }
+                }
+            }
+        }
+        putJsonArray("required") { add(JsonPrimitive("people")) }
+    }
+
+    /** The lines the model reads to tell who's who, with their numbers: the start of the episode, without ads. */
+    private fun peopleLines(all: List<TranscriptSegment>, ads: List<PcAd>): List<Int> {
+        var chars = 0
+        return all.indices.filter { i -> ads.none { all[i].startMs >= it.startMs && all[i].startMs < it.endMs } }
+            .takeWhile { chars += all[it].text.length + 16; chars <= PEOPLE_CHARS }
+    }
+
+    fun peopleAsk(all: List<TranscriptSegment>, ads: List<PcAd>, podcast: String, title: String, notes: String?): LlmAsk {
+        val text = peopleLines(all, ads).joinToString("\n") { "[$it] ${all[it].text.trim()}" }
+        val user = buildString {
+            append("Podcast: ").append(podcast).append("\nEpisode: ").append(title).append('\n')
+            if (!notes.isNullOrBlank()) append("Show notes: ").append(notes.take(NOTES_CHARS)).append('\n')
+            append("\nThe start of the transcript, by line number:\n").append(text)
+            append("\n\nReturn JSON: {\"people\": [{\"name\": \"...\", \"role\": \"host\" | \"guest\", \"lines\": [line numbers]}]}")
+        }
+        return LlmAsk(peopleSystem, user, peopleSchema)
+    }
+
+    /** Reads the model's answer. A name that is nowhere in the title, notes or transcript was made up, and is dropped. */
+    fun parsePeople(answer: String, all: List<TranscriptSegment>, ads: List<PcAd>, podcast: String, title: String, notes: String?): List<PcPerson>? {
+        val list = jsonObject(answer)?.get("people") as? JsonArray ?: return null
+        val shown = peopleLines(all, ads).toSet()
+        val said = (listOf(podcast, title, notes.orEmpty()) + all.map { it.text }).joinToString("\n").lowercase()
+        return list.mapNotNull { e ->
+            val o = e as? JsonObject ?: return@mapNotNull null
+            val name = o["name"].str()?.trim()?.takeIf { VoiceNaming.isName(it) } ?: return@mapNotNull null
+            if (name.lowercase().split(' ').filter { it.length > 1 }.any { it !in said }) return@mapNotNull null
+            val lines = (o["lines"] as? JsonArray).orEmpty().mapNotNull { it.int() }.filter { it in shown }.distinct().take(6)
+            PcPerson(name, o["role"].str()?.lowercase() == "host", lines.map { (all[it].startMs + maxOf(all[it].endMs, all[it].startMs)) / 2 })
+        }.distinctBy { it.name.lowercase() }.take(8)
+    }
 
     /** Ad stretches the model found, as the chunker expects them. */
     fun adsForChapters(ads: List<PcAd>): List<AdSegment> = toAdSegments(ads.filter { it.kind != KIND_SELF })

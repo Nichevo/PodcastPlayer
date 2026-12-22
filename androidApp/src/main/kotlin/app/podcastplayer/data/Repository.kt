@@ -65,7 +65,9 @@ class Repository(
     /** The app's private files folder. */
     val filesDir: java.io.File get() = context.filesDir
 
-    val sound: SoundStore by lazy { SoundStore(db, context.filesDir) }
+    /** Names for the voices in episodes, and each show's known voices. */
+    val voiceNames: VoiceNamesStore by lazy { VoiceNamesStore(this, context.filesDir) }
+    val sound: SoundStore by lazy { SoundStore(db, context) }
 
     /** Transcripts, transcript search and detected ads. */
     val transcripts: TranscriptStore by lazy { TranscriptStore(db, this) }
@@ -239,6 +241,8 @@ class Repository(
         val ids = eps.map { it.id }.toSet()
         db.transcripts().all().filter { it.episodeId in ids }.forEach { transcripts.delete(it.episodeId) }
         ids.forEach { sound.delete(it) }
+        voiceNames.forgetEpisodes(ids)
+        voiceNames.forgetShow(podcastId)
         downloadSizes.forget(ids)
         db.episodes().deleteForPodcast(podcastId)
         db.podcasts().delete(podcastId)

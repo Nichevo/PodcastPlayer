@@ -126,6 +126,7 @@ dependencies {
 
     implementation(libs.glance.appwidget)
     implementation(libs.mlkit.genai.summarization)
+    implementation(libs.onnxruntime.android)
     implementation(libs.okhttp)
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)

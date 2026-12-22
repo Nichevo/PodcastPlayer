@@ -20,6 +20,7 @@ kotlin {
             implementation(compose.desktop.currentOs)
             implementation(libs.compose.mp.material3)
             implementation(libs.kotlinx.coroutines.swing)
+            implementation(libs.onnxruntime)
         }
     }
 }

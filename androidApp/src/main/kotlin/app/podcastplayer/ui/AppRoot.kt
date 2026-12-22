@@ -607,6 +607,10 @@ fun AppRoot(
                     val transcript by remember(id) { vm.transcript(id) }.collectAsStateWithLifecycle(null)
                     val lines by remember(id) { vm.transcriptLines(id) }.collectAsStateWithLifecycle(emptyList())
                     val ads by remember(id) { vm.ads(id) }.collectAsStateWithLifecycle(emptyList())
+                    val adModels = remember(ads) { ads.map { app.podcastplayer.core.ads.AdSegment(it.startMs, it.endMs, it.source, it.confidence) } }
+                    val heard = androidx.compose.runtime.key(id) { rememberEpisodeVoices(vm, id, transcript, lines, adModels) }
+                    var naming by remember(id) { mutableStateOf<Int?>(null) }
+                    NameVoice(vm, id, heard.named, naming, item?.episode?.downloadState == app.podcastplayer.data.DownloadState.DONE) { naming = null }
                     TranscriptScreen(
                         item = item,
                         transcript = transcript,
@@ -621,6 +625,8 @@ fun AppRoot(
                         onTranscribeOnDevice = { vm.transcribeOnDevice(id) },
                         onDelete = { vm.deleteTranscript(id) },
                         onSaveClip = { start, end, text -> vm.saveClip(id, start, end, text) },
+                        people = heard.people,
+                        onNameVoice = { naming = it },
                     )
                 }
                 composable(
@@ -763,23 +769,19 @@ private fun Player(
     LaunchedEffect(episode?.id) { feedChapters = episode?.let { vm.chapters(it) } ?: emptyList() }
     LaunchedEffect(Unit) { vm.checkAi() }
     val podcastOfEpisode by remember(episode?.podcastId) { vm.podcast(episode?.podcastId ?: 0) }.collectAsStateWithLifecycle(null)
-    val sound by remember(id) { vm.sound(id) }.collectAsStateWithLifecycle(null)
     val soundWork by vm.soundWork.collectAsStateWithLifecycle()
     // A downloaded episode's sound is measured by itself when it's missing (streamed at first,
-    // downloaded later, or a measurement cut short when the app closed).
+    // downloaded later, a measurement cut short when the app closed, or no voice model at the time).
     val downloadedNow = episode?.downloadState == app.podcastplayer.data.DownloadState.DONE
-    LaunchedEffect(id, downloadedNow, sound == null) {
-        if (downloadedNow && sound == null) vm.measureSound(id)
+    LaunchedEffect(id, downloadedNow) {
+        if (downloadedNow) vm.measureSound(id)
     }
     val adModels = remember(ads) { ads.map { app.podcastplayer.core.ads.AdSegment(it.startMs, it.endMs, it.source, it.confidence) } }
-    // Grouping voices takes a moment on a long episode: do it off the main thread.
-    val voices by androidx.compose.runtime.produceState<app.podcastplayer.core.audio.VoiceSummary?>(null, sound, adModels, lines) {
-        val p = sound
-        value = if (p == null) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            app.podcastplayer.core.audio.Voices.summarise(p, adModels, lines.filter { it.startMs >= 0 }.map { it.startMs to it.endMs })
-        }
-    }
+    val heard = androidx.compose.runtime.key(id) { rememberEpisodeVoices(vm, id, transcript, lines, adModels) }
+    val sound = heard.sound
+    val voices = heard.named?.summary
     val adReasons = remember(sound, adModels, voices) { app.podcastplayer.core.audio.Voices.adReasons(sound, adModels, voices) }
+    var naming by remember(id) { mutableStateOf<Int?>(null) }
     val pager = rememberPagerState { PLAYER_PAGES.size }
     val scope = rememberCoroutineScope()
     val toPage: (Int) -> Unit = { p -> scope.launch { pager.animateScrollToPage(p) } }
@@ -846,6 +848,8 @@ private fun Player(
                 onTranscribeOnDevice = { vm.transcribeOnDevice(id) },
                 onDelete = { vm.deleteTranscript(id) },
                 onSaveClip = { start, end, text -> vm.saveClip(id, start, end, text) },
+                people = heard.people,
+                onNameVoice = { naming = it },
             )
             2 -> ChaptersPage(
                 feedChapters = feedChapters,
@@ -862,7 +866,8 @@ private fun Player(
             )
             3 -> app.podcastplayer.ui.components.SoundPage(
                 profile = sound,
-                voices = voices,
+                named = heard.named,
+                onNameVoice = { naming = it },
                 reasons = adReasons,
                 ads = adModels,
                 positionMs = player.positionMs,
@@ -871,8 +876,67 @@ private fun Player(
                 measuring = soundWork?.takeIf { it.episodeId == id }?.fraction,
                 onSeek = vm.player::seekTo,
                 onMeasure = { vm.measureSound(id) },
+                voicesSorted = heard.sorted,
+                onSortVoices = { vm.measureSound(id, anyNetwork = true) },
             )
             else -> NotesPage(episode, podcastOfEpisode?.link) { vm.playFrom(id, it, PlaybackEventType.SEEK) }
         }
     }
+    NameVoice(vm, id, heard.named, naming, downloadedNow) { naming = null }
+}
+
+/** An episode's sound, its voices with their names, and its transcript laid out by person. */
+private class HeardEpisode(
+    val sound: app.podcastplayer.core.audio.SoundProfile?,
+    val named: app.podcastplayer.core.audio.NamedVoices?,
+    /** The voices were told apart by the speaker recognition model, not guessed from their tone. */
+    val sorted: Boolean,
+    val people: app.podcastplayer.core.audio.PeopleTranscript?,
+)
+
+@Composable
+private fun rememberEpisodeVoices(
+    vm: MainViewModel,
+    id: Long,
+    transcript: app.podcastplayer.data.TranscriptEntity?,
+    lines: List<app.podcastplayer.data.TranscriptSegmentEntity>,
+    ads: List<app.podcastplayer.core.ads.AdSegment>,
+): HeardEpisode {
+    val sound by remember(id) { vm.sound(id) }.collectAsStateWithLifecycle(null)
+    val prints by remember(id) { vm.voicePrints(id) }.collectAsStateWithLifecycle(null)
+    val version by vm.voiceNamesVersion.collectAsStateWithLifecycle()
+    val timesMatch = app.podcastplayer.core.transcript.TranscriptSource.matchesFile(transcript?.source)
+    // Grouping voices takes a moment on a long episode: do it off the main thread.
+    val summary by androidx.compose.runtime.produceState<app.podcastplayer.core.audio.VoiceSummary?>(null, id, sound, prints, ads, lines) {
+        val p = sound
+        val v = prints
+        value = if (p == null) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            app.podcastplayer.core.audio.Voices.summarise(p, ads, lines.filter { it.startMs >= 0 }.map { it.startMs to it.endMs }, v)
+        }
+    }
+    val named by androidx.compose.runtime.produceState<app.podcastplayer.core.audio.NamedVoices?>(null, id, summary, lines, timesMatch, version) {
+        value = summary?.let { vm.nameVoices(id, it, if (timesMatch) lines else emptyList(), ads) }
+    }
+    val people by androidx.compose.runtime.produceState<app.podcastplayer.core.audio.PeopleTranscript?>(null, lines, named, timesMatch) {
+        val n = named
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            app.podcastplayer.core.audio.PeopleTranscript.of(lines.map { it.toModel() }, n, timesMatch)
+        }
+    }
+    return HeardEpisode(sound, named, prints != null, people)
+}
+
+/** The sheet for naming a voice, while [voice] is set. */
+@Composable
+private fun NameVoice(vm: MainViewModel, id: Long, named: app.podcastplayer.core.audio.NamedVoices?, voice: Int?, downloaded: Boolean, onDone: () -> Unit) {
+    if (voice == null || named == null || !named.canName(voice)) return
+    val sample = named.sample(voice)
+    fun close() { vm.stopSample(); onDone() }
+    app.podcastplayer.ui.components.VoiceNameSheet(
+        voices = named,
+        voice = voice,
+        onHear = if (downloaded && sample != null) ({ vm.hearSample(id, sample) }) else null,
+        onName = { name, remember -> vm.chooseVoiceName(id, named, voice, name, remember); close() },
+        onDismiss = ::close,
+    )
 }

@@ -17,6 +17,10 @@ kotlin {
             implementation(libs.kotlinx.coroutines.core)
             api(libs.kotlinx.serialization.json)
         }
+        jvmMain.dependencies {
+            // Same classes in the Android and desktop builds of ONNX Runtime; each app adds its own.
+            compileOnly(libs.onnxruntime)
+        }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
         }

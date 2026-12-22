@@ -2,6 +2,7 @@ package app.podcastplayer.pc.player
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -28,7 +29,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import kotlinx.coroutines.launch
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -48,12 +48,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.podcastplayer.core.ads.AdSegment
 import app.podcastplayer.core.audio.AdReason
+import app.podcastplayer.core.audio.NameSource
+import app.podcastplayer.core.audio.NamedVoices
 import app.podcastplayer.core.audio.SoundProfile
 import app.podcastplayer.core.audio.VoiceSummary
 import app.podcastplayer.core.audio.VoiceTurn
+import app.podcastplayer.core.sync.SyncEpisode
+import kotlinx.coroutines.launch
 
 /** Colours for voice 1, 2, 3, 4. Ads use the theme's tertiary (amber). */
-private val VoiceColors = listOf(Color(0xFF5B54C9), Color(0xFF1F9D8B), Color(0xFFC2417A), Color(0xFF7A8F1E))
+val VoiceColors = listOf(Color(0xFF5B54C9), Color(0xFF1F9D8B), Color(0xFFC2417A), Color(0xFF7A8F1E))
 
 private val AdAmber = Color(0xFFE08A1E)
 
@@ -87,7 +91,8 @@ fun SoundStrip(profile: SoundProfile, voices: VoiceSummary?, ads: List<AdSegment
 @Composable
 fun SoundPane(
     profile: SoundProfile?,
-    voices: VoiceSummary?,
+    named: NamedVoices?,
+    onNameVoice: (Int) -> Unit,
     reasons: List<AdReason>,
     ads: List<AdSegment>,
     positionMs: Long,
@@ -96,7 +101,10 @@ fun SoundPane(
     measuring: Float?,
     onSeek: (Long) -> Unit,
     onMeasure: () -> Unit,
+    /** Voices were told apart by the speaker recognition model, not just guessed from their tone. */
+    voicesSorted: Boolean,
 ) {
+    val voices = named?.summary
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         if (profile == null) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -156,12 +164,24 @@ fun SoundPane(
                 )
             }
         }
-        if (voices != null && voices.voices > 0) {
-            InfoCard("Who's talking", "guessed from voices") {
+        if (named != null && voices != null && voices.voices > 0) {
+            InfoCard("Who's talking", if (voicesSorted) "click a name to change it" else "rough guess") {
                 val talk = voices.talkMs()
                 val total = (talk.sum() + voices.adMs).coerceAtLeast(1)
-                talk.forEachIndexed { v, ms -> ShareRow(VoiceColors[v.coerceAtMost(VoiceColors.lastIndex)], "Voice ${v + 1}", ms, total) }
+                // A voice joined to another under one name has no time of its own.
+                talk.forEachIndexed { v, ms ->
+                    if (ms > 0) {
+                        if (named.canName(v)) PersonRow(named, v, ms) { onNameVoice(v) }
+                        else ShareRow(VoiceColors[v.coerceAtMost(VoiceColors.lastIndex)], "Voice ${v + 1}", ms, total)
+                    }
+                }
                 if (voices.adMs > 0) ShareRow(ad, "Ads", voices.adMs, total)
+                if (!voicesSorted) Text(
+                    if (measuring != null) "Telling the voices apart… ${(measuring * 100).toInt()}%" else "People who sound alike may show as one voice.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Quiet,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
             }
         }
         if (reasons.isNotEmpty()) {
@@ -186,7 +206,7 @@ fun SoundPane(
             }
         }
         Text(
-            "Measured on this PC from the episode's audio. Voices are a guess from how they sound.",
+            "Measured on this PC from the episode's audio. Voices can still be mixed up now and then.",
             style = MaterialTheme.typography.labelSmall,
             color = Quiet,
             modifier = Modifier.padding(16.dp),
@@ -246,6 +266,37 @@ private fun InfoCard(title: String, hint: String, content: @Composable () -> Uni
             }
             content()
         }
+    }
+}
+
+/** Someone who talks: their name, how it's known, and for how long. */
+@Composable
+private fun PersonRow(named: NamedVoices, voice: Int, ms: Long, onClick: () -> Unit) {
+    val name = named.names[voice]
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+        PersonBadge(named.label(voice), voice, 30.dp)
+        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(named.label(voice), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f, fill = false))
+                if (name?.likely == true) Text("  likely", style = MaterialTheme.typography.labelSmall, color = AdAmber)
+            }
+            Text(
+                listOfNotNull(
+                    if (name?.host == true) "Host" else null,
+                    when (name?.source) {
+                        null -> "Click to say who this is"
+                        NameSource.LISTENER -> "named by you"
+                        NameSource.SHOW -> if (name.episodes > 1) "voice known from ${name.episodes} episodes" else "voice known from this podcast"
+                        NameSource.TRANSCRIPT -> "from what's said"
+                        NameSource.INTRODUCED -> "says their name"
+                        NameSource.LEFT_OVER -> "the only name left for this voice"
+                    },
+                ).joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall,
+                color = Quiet,
+            )
+        }
+        Text("${(ms / 60_000).coerceAtLeast(1)} min", style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -332,39 +383,48 @@ private fun DrawScope.drawVoices(v: VoiceSummary, dur: Long, from: Long, to: Lon
 }
 
 /** An episode's measured sound, its ads, and the voices and ad reasons worked out from them. */
-class EpisodeSoundState(val profile: SoundProfile?, val voices: VoiceSummary?, val ads: List<AdSegment>, val reasons: List<AdReason>)
+class EpisodeSoundState(val profile: SoundProfile?, val named: NamedVoices?, val voices: VoiceSummary?, val ads: List<AdSegment>, val reasons: List<AdReason>, val voicesSorted: Boolean)
 
 @Composable
-fun rememberSound(key: String, result: app.podcastplayer.core.pc.PcResult?): EpisodeSoundState {
+fun rememberSound(e: SyncEpisode, result: app.podcastplayer.core.pc.PcResult?): EpisodeSoundState = androidx.compose.runtime.key(e.key) {
+    val key = e.key
     val profiles by Sound.profiles.collectAsState()
-    androidx.compose.runtime.LaunchedEffect(key) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Sound.load(key) } }
+    androidx.compose.runtime.LaunchedEffect(key) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Sound.load(key); Sound.loadPrints(key) } }
     val profile = profiles[key]
+    val allPrints by Sound.prints.collectAsState()
+    val prints = allPrints[key]
     val ads = remember(result) { app.podcastplayer.core.pc.LlmPass.toAdSegments(result?.ads.orEmpty()) }
-    val voices by androidx.compose.runtime.produceState<VoiceSummary?>(null, profile, ads, result) {
+    val grouped by androidx.compose.runtime.produceState<VoiceSummary?>(null, profile, prints, ads, result) {
         val p = profile
         value = if (p == null) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            app.podcastplayer.core.audio.Voices.summarise(p, ads, result?.segments.orEmpty().map { it.startMs to it.endMs })
+            app.podcastplayer.core.audio.Voices.summarise(p, ads, result?.segments.orEmpty().map { it.startMs to it.endMs }, prints)
         }
     }
+    val version by VoiceNames.version.collectAsState()
+    val named by androidx.compose.runtime.produceState<NamedVoices?>(null, grouped, result, version) {
+        value = grouped?.let { g -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { VoiceNames.name(e, g, result) } }
+    }
+    val voices = named?.summary
     val reasons = remember(profile, ads, voices) { app.podcastplayer.core.audio.Voices.adReasons(profile, ads, voices) }
-    return EpisodeSoundState(profile, voices, ads, reasons)
+    EpisodeSoundState(profile, named, voices, ads, reasons, voicesSorted = prints != null)
 }
 
 /** The episode panel's Sound tab. */
 @Composable
-fun EpisodeSound(key: String, result: app.podcastplayer.core.pc.PcResult?, positionMs: Long, durationMs: Long, onJump: (Long) -> Unit) {
-    val s = rememberSound(key, result)
+fun EpisodeSound(e: SyncEpisode, s: EpisodeSoundState, positionMs: Long, durationMs: Long, onJump: (Long) -> Unit, onNameVoice: (Int) -> Unit) {
+    val key = e.key
     val measuring by Sound.measuring.collectAsState()
     val have by Offline.have.collectAsState()
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // Measured by itself once the offline copy is there (it may arrive after the episode started).
     val offline = key in have
     androidx.compose.runtime.LaunchedEffect(key, offline, s.profile == null) {
-        if (offline && s.profile == null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { Sound.measure(key) } }
+        if (offline) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { Sound.measure(key) } }
     }
     SoundPane(
         profile = s.profile,
-        voices = s.voices,
+        named = s.named,
+        onNameVoice = onNameVoice,
         reasons = s.reasons,
         ads = s.ads,
         positionMs = positionMs,
@@ -373,5 +433,6 @@ fun EpisodeSound(key: String, result: app.podcastplayer.core.pc.PcResult?, posit
         measuring = measuring?.takeIf { it.first == key }?.second,
         onSeek = onJump,
         onMeasure = { scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { Sound.measure(key) } } },
+        voicesSorted = s.voicesSorted,
     )
 }

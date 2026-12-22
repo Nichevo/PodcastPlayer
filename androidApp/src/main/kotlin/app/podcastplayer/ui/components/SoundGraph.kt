@@ -2,6 +2,7 @@ package app.podcastplayer.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +26,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +48,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.podcastplayer.core.ads.AdSegment
 import app.podcastplayer.core.audio.AdReason
+import app.podcastplayer.core.audio.NameSource
+import app.podcastplayer.core.audio.NamedVoices
 import app.podcastplayer.core.audio.SoundProfile
 import app.podcastplayer.core.audio.VoiceSummary
 import app.podcastplayer.core.audio.VoiceTurn
@@ -84,7 +88,8 @@ fun SoundStrip(profile: SoundProfile, voices: VoiceSummary?, ads: List<AdSegment
 @Composable
 fun SoundPage(
     profile: SoundProfile?,
-    voices: VoiceSummary?,
+    named: NamedVoices?,
+    onNameVoice: (Int) -> Unit,
     reasons: List<AdReason>,
     ads: List<AdSegment>,
     positionMs: Long,
@@ -93,7 +98,11 @@ fun SoundPage(
     measuring: Float?,
     onSeek: (Long) -> Unit,
     onMeasure: () -> Unit,
+    /** Voices were told apart by the speaker recognition model, not just guessed from their tone. */
+    voicesSorted: Boolean,
+    onSortVoices: () -> Unit,
 ) {
+    val voices = named?.summary
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
         if (profile == null) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -153,12 +162,31 @@ fun SoundPage(
                 )
             }
         }
-        if (voices != null && voices.voices > 0) {
-            InfoCard("Who's talking", "guessed from voices") {
+        if (named != null && voices != null && voices.voices > 0) {
+            InfoCard("Who's talking", if (voicesSorted) "tap a name to change it" else "rough guess") {
                 val talk = voices.talkMs()
                 val total = (talk.sum() + voices.adMs).coerceAtLeast(1)
-                talk.forEachIndexed { v, ms -> ShareRow(VoiceColors[v.coerceAtMost(VoiceColors.lastIndex)], "Voice ${v + 1}", ms, total) }
+                // A voice joined to another under one name has no time of its own.
+                talk.forEachIndexed { v, ms ->
+                    if (ms > 0) {
+                        if (named.canName(v)) PersonRow(named, v, ms) { onNameVoice(v) }
+                        else ShareRow(VoiceColors[v.coerceAtMost(VoiceColors.lastIndex)], "Voice ${v + 1}", ms, total)
+                    }
+                }
                 if (voices.adMs > 0) ShareRow(ad, "Ads", voices.adMs, total)
+                if (!voicesSorted) {
+                    Text(
+                        when {
+                            measuring != null -> "Telling the voices apart… ${(measuring * 100).toInt()}%"
+                            downloaded -> "People who sound alike may show as one voice until the voice model is here. It downloads once, by itself on Wi-Fi."
+                            else -> "People who sound alike may show as one voice. Download the episode to tell them apart."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    if (downloaded && measuring == null) TextButton(onClick = onSortVoices) { Text("Tell voices apart now (up to 29 MB)") }
+                }
             }
         }
         if (reasons.isNotEmpty()) {
@@ -183,7 +211,7 @@ fun SoundPage(
             }
         }
         Text(
-            "Measured on this phone from the episode's audio. Voices are a guess from how they sound.",
+            "Measured on this phone from the episode's audio. Voices can still be mixed up now and then.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(16.dp),
@@ -243,6 +271,37 @@ private fun InfoCard(title: String, hint: String, content: @Composable () -> Uni
             }
             content()
         }
+    }
+}
+
+/** Someone who talks: their name, how it's known, and for how long. */
+@Composable
+private fun PersonRow(named: NamedVoices, voice: Int, ms: Long, onClick: () -> Unit) {
+    val name = named.names[voice]
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+        PersonBadge(named.label(voice), voice, 30.dp)
+        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(named.label(voice), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f, fill = false))
+                if (name?.likely == true) Text("  likely", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+            }
+            Text(
+                listOfNotNull(
+                    if (name?.host == true) "Host" else null,
+                    when (name?.source) {
+                        null -> "Tap to say who this is"
+                        NameSource.LISTENER -> "named by you"
+                        NameSource.SHOW -> if (name.episodes > 1) "voice known from ${name.episodes} episodes" else "voice known from this podcast"
+                        NameSource.TRANSCRIPT -> "from what's said"
+                        NameSource.INTRODUCED -> "says their name"
+                        NameSource.LEFT_OVER -> "the only name left for this voice"
+                    },
+                ).joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text("${(ms / 60_000).coerceAtLeast(1)} min", style = MaterialTheme.typography.bodyMedium)
     }
 }
 

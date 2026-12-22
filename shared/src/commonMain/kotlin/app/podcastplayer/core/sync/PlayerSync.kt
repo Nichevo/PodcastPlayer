@@ -19,6 +19,9 @@ object SyncFiles {
     const val FOLDER = "sync/"
     const val PHONE = FOLDER + "phone.json"
     const val PC = FOLDER + "pc.json"
+    /** Each side's saved voices by show (VoiceBook), so a voice named on one is known on the other. */
+    const val PHONE_VOICES = FOLDER + "voices-phone.json"
+    const val PC_VOICES = FOLDER + "voices-pc.json"
     /** The phone's transcripts of Up Next episodes, for the PC's transcript pane (PcResult format). */
     const val TRANSCRIPTS = FOLDER + "transcripts/"
     fun transcript(key: String) = "$TRANSCRIPTS$key.json"

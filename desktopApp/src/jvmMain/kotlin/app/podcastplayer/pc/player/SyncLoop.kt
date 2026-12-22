@@ -54,6 +54,7 @@ class SyncLoop(
                     _status.value = SyncStatus(System.currentTimeMillis(), lib.data.value.phone?.writtenAt ?: 0)
                     stats.sync(dropbox)
                     runCatching { phoneTranscripts(dropbox) }
+                    runCatching { VoiceNames.sync(dropbox) }
                 } catch (e: Exception) {
                     _status.value = _status.value.copy(error = e.message ?: e.javaClass.simpleName)
                 }

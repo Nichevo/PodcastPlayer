@@ -12,6 +12,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.podcastplayer.PodcastApp
 import app.podcastplayer.core.export.AudioBackupMode
+import app.podcastplayer.core.export.HtmlText
 import app.podcastplayer.core.insights.AutoChapters
 import app.podcastplayer.core.pc.LlmPass
 import app.podcastplayer.core.pc.PcAiAds
@@ -28,6 +29,7 @@ import app.podcastplayer.core.transcript.TranscribePlan.Tier
 import app.podcastplayer.core.transcript.TranscriptSegment
 import app.podcastplayer.core.transcript.TranscriptSource
 import app.podcastplayer.data.DownloadState
+import app.podcastplayer.data.EpisodeEntity
 import app.podcastplayer.data.EpisodeInsightEntity
 import app.podcastplayer.data.ExportSettings
 import app.podcastplayer.data.ExportTargetKind
@@ -176,6 +178,7 @@ object PcHelper {
                         backupPath = backups[e.id],
                         phoneBytes = fileBytes(en),
                         reason = if (en.tier == Tier.UP_NEXT) PcReason.UP_NEXT else PcReason.USUAL,
+                        notes = HtmlText.toMarkdown(e.showNotes).take(LlmPass.NOTES_CHARS).ifBlank { null },
                     ) to e.id
                 }
             val wanted = PcWanted(writtenAt = System.currentTimeMillis(), jobs = jobs.map { it.first })
@@ -197,7 +200,11 @@ object PcHelper {
         val podcast = db.podcasts().byFeedUrl(r.feedUrl) ?: return false
         val e = db.episodes().find(podcast.id, r.guid, "\u0000") ?: return false
         val have = db.transcripts().get(e.id)
-        if (have?.status == TranscriptStatus.DONE && TranscriptSource.matchesFile(have.source)) return false
+        if (have?.status == TranscriptStatus.DONE && TranscriptSource.matchesFile(have.source)) {
+            // The PC went back to say who's in an episode it had already done.
+            if (r.people != null && have.source == TranscriptSource.PC && app.repository.voiceNames.people(e.id) == null) savePeople(app, e, r)
+            return false
+        }
         val bytes = e.downloadPath?.let(::File)?.takeIf { e.downloadState == DownloadState.DONE && it.exists() }?.length()
         val segments = r.segments.map { TranscriptSegment(it.startMs, it.endMs, it.text) }
         if (segments.isEmpty()) return false
@@ -208,6 +215,7 @@ object PcHelper {
                 store.save(e.id, segments, TranscriptSource.PC, PcAiAds.detail(r.model, r.llmModel.takeIf { ads != null }))
                 if (ads != null) store.saveAiAds(e.id, LlmPass.toAdSegments(ads))
                 saveInsights(app, e.id, r, withChapters = true)
+                savePeople(app, e, r)
                 true
             }
             PcMatch.OTHER_COPY -> {
@@ -215,10 +223,19 @@ object PcHelper {
                 if (have?.status != TranscriptStatus.DONE) store.save(e.id, segments, TranscriptSource.PC_TEXT, r.model)
                 // The summary holds for any copy; chapter times would be off by the other copy's ads.
                 saveInsights(app, e.id, r, withChapters = false)
+                savePeople(app, e, r)
                 true
             }
             PcMatch.WAIT -> null
         }
+    }
+
+    /** Who the PC's model says is in the episode; when they speak only counts for the phone's own file. */
+    private suspend fun savePeople(app: PodcastApp, e: EpisodeEntity, r: PcResult) {
+        val people = r.people ?: return
+        val bytes = e.downloadPath?.let(::File)?.takeIf { e.downloadState == DownloadState.DONE && it.exists() }?.length()
+        val exact = PcImport.match(r, bytes) == PcMatch.EXACT
+        app.repository.voiceNames.savePeople(e.id, if (exact) people else people.map { it.copy(spoken = emptyList()) })
     }
 
     /** True when a PC transcript the phone used is gone (replaced by an unfinished run). */

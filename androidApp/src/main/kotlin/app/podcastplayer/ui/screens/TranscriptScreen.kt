@@ -2,7 +2,9 @@ package app.podcastplayer.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,8 +19,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -35,6 +38,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -51,12 +55,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import app.podcastplayer.core.audio.PeopleTranscript
 import app.podcastplayer.core.transcript.TranscriptSearch
 import app.podcastplayer.core.transcript.TranscriptSource
 import app.podcastplayer.core.transcript.Transcripts
@@ -67,6 +74,8 @@ import app.podcastplayer.data.TranscriptEntity
 import app.podcastplayer.data.TranscriptSegmentEntity
 import app.podcastplayer.data.TranscriptStatus
 import app.podcastplayer.data.toModel
+import app.podcastplayer.ui.components.PersonBadge
+import app.podcastplayer.ui.components.personColor
 
 /**
  * Follow-along transcript: the line being spoken is highlighted and kept in view,
@@ -90,10 +99,17 @@ fun TranscriptScreen(
     onTranscribeOnDevice: () -> Unit,
     onDelete: () -> Unit,
     onSaveClip: (startMs: Long, endMs: Long, text: String) -> Unit,
+    /** The same transcript laid out by person, when it's known who speaks. */
+    people: PeopleTranscript? = null,
+    onNameVoice: (voice: Int) -> Unit = {},
 ) {
     var finding by remember { mutableStateOf(false) }
     var find by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
+    // By person, a line with two people in it is two lines.
+    val laidOut = remember(lines, people) {
+        people?.lines?.mapIndexed { i, s -> TranscriptSegmentEntity(i + 1L, item?.episode?.id ?: 0, i, s.startMs, s.endMs, s.text) } ?: lines
+    }
 
     Column(Modifier.fillMaxSize()) {
         val actions: @Composable RowScope.() -> Unit = {
@@ -126,7 +142,9 @@ fun TranscriptScreen(
         when (transcript?.status) {
             TranscriptStatus.DONE -> TranscriptBody(
                 transcript = transcript!!,
-                lines = lines,
+                lines = laidOut,
+                people = people,
+                onNameVoice = onNameVoice,
                 ads = ads,
                 positionMs = positionMs,
                 find = if (finding) find else "",
@@ -171,6 +189,8 @@ fun TranscriptScreen(
 private fun TranscriptBody(
     transcript: TranscriptEntity,
     lines: List<TranscriptSegmentEntity>,
+    people: PeopleTranscript?,
+    onNameVoice: (Int) -> Unit,
     ads: List<AdSegmentEntity>,
     positionMs: Long?,
     find: String,
@@ -192,16 +212,35 @@ private fun TranscriptBody(
         else lines.indices.filter { TranscriptSearch.highlights(lines[it].text, find).isNotEmpty() }
     }
     var matchIdx by remember(find) { mutableIntStateOf(0) }
+    /** By person only: show just this person's words. */
+    var only by remember(people == null) { mutableStateOf<Int?>(null) }
+    /** By person only: ads are one row each until tapped. */
+    var openAds by remember(ads) { mutableStateOf(emptySet<Long>()) }
+    val adOf = remember(lines, ads) { lines.map { l -> ads.firstOrNull { l.startMs >= it.startMs && l.startMs < it.endMs } } }
+    // The lines on screen, as indices into [lines]: all of them, except where a person is picked or an ad is folded.
+    val rows = remember(lines, people, only, openAds, adOf, matches.isEmpty()) {
+        lines.indices.filter { i ->
+            val ad = adOf[i]
+            when {
+                people == null || matches.isNotEmpty() -> true
+                ad != null -> only == null && (ad.id in openAds || adOf.getOrNull(i - 1)?.id != ad.id)
+                else -> only == null || people.who.getOrNull(i)?.index == only
+            }
+        }
+    }
+    /** Where line [i] is on screen: its own row, or the one before it when it's hidden. */
+    fun rowOf(i: Int): Int = rows.binarySearch(i).let { if (it >= 0) it else (-it - 2).coerceAtLeast(0) }
 
     // Stop following when the listener scrolls by hand.
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect { if (it is DragInteraction.Start) follow = false }
     }
-    LaunchedEffect(current, follow) {
-        if (follow && current >= 0 && !selecting) {
+    LaunchedEffect(current, follow, rows) {
+        if (follow && current >= 0 && !selecting && rows.isNotEmpty()) {
+            val row = rowOf(current)
             val visible = listState.layoutInfo.visibleItemsInfo
-            if (visible.none { it.index == current } || visible.lastOrNull()?.index == current) {
-                listState.animateScrollToItem((current - 2).coerceAtLeast(0))
+            if (visible.none { it.index == row } || visible.lastOrNull()?.index == row) {
+                listState.animateScrollToItem((row - 2).coerceAtLeast(0))
             }
         }
     }
@@ -209,11 +248,11 @@ private fun TranscriptBody(
         if (startAtMs != null && lines.isNotEmpty()) {
             follow = false
             val i = Transcripts.indexAt(models, startAtMs).coerceAtLeast(0)
-            listState.scrollToItem((i - 2).coerceAtLeast(0))
+            listState.scrollToItem((rowOf(i) - 2).coerceAtLeast(0))
         }
     }
     LaunchedEffect(matchIdx, matches) {
-        matches.getOrNull(matchIdx)?.let { follow = false; listState.animateScrollToItem((it - 2).coerceAtLeast(0)) }
+        matches.getOrNull(matchIdx)?.let { follow = false; listState.animateScrollToItem((rowOf(it) - 2).coerceAtLeast(0)) }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -239,13 +278,60 @@ private fun TranscriptBody(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
+            if (people != null) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterChip(selected = only == null, onClick = { only = null }, label = { Text("Everyone") })
+                    people.people.forEach { (p, ms) ->
+                        FilterChip(
+                            selected = only == p.index,
+                            onClick = { only = if (only == p.index) null else p.index },
+                            leadingIcon = { PersonBadge(p.label, p.index) },
+                            label = { Text("${p.label} · ${(ms / 60_000).coerceAtLeast(1)} min") },
+                        )
+                    }
+                }
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 96.dp),
             ) {
-                itemsIndexed(lines, key = { _, l -> l.id }) { i, line ->
-                    val inAd = ads.any { line.startMs >= it.startMs && line.startMs < it.endMs }
+                items(rows, key = { lines[it].id }) { i ->
+                    val line = lines[i]
+                    val inAd = adOf[i] != null
+                    val ad = adOf[i]
+                    val person = people?.who?.getOrNull(i)
+                    val before = rows.getOrNull(rowOf(i) - 1)
+                    if (people != null && ad != null && adOf.getOrNull(i - 1)?.id != ad.id) {
+                        val open = ad.id in openAds
+                        Text(
+                            "Ad · ${Durations.clock(ad.startMs / 1000)} · ${(ad.endMs - ad.startMs) / 1000} s · tap to ${if (open) "hide" else "show"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+                                .clickable { openAds = if (open) openAds - ad.id else openAds + ad.id }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                        if (!open && matches.isEmpty()) return@items
+                    }
+                    if (person != null && (before == null || adOf[before] != null || people.who.getOrNull(before) != person)) {
+                        Row(
+                            Modifier.padding(top = 10.dp).clickable(enabled = person.fromVoice) { onNameVoice(person.index) }.padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PersonBadge(person.label, person.index)
+                            Text("  ${person.label}", style = MaterialTheme.typography.titleSmall, color = personColor(person.index))
+                            if (line.startMs >= 0) Text(
+                                "  ${Durations.clock(line.startMs / 1000)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     val selected = selecting && i in minOf(selStart, selEnd)..maxOf(selStart, selEnd)
                     val showSpeaker = line.speaker != null && line.speaker != lines.getOrNull(i - 1)?.speaker
                     val bg = when {
@@ -257,7 +343,11 @@ private fun TranscriptBody(
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 2.dp)
+                            .drawBehind {
+                                // Each person's words hang off a line in their colour.
+                                if (person != null) drawRect(personColor(person.index), size = Size(3.dp.toPx(), size.height))
+                            }
+                            .padding(start = if (person != null) 8.dp else 0.dp, top = 2.dp, bottom = 2.dp)
                             .background(bg, RoundedCornerShape(8.dp))
                             .combinedClickable(
                                 onClick = {
@@ -270,7 +360,7 @@ private fun TranscriptBody(
                             )
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (person == null) Row(verticalAlignment = Alignment.CenterVertically) {
                             if (line.startMs >= 0) {
                                 Text(
                                     Durations.clock(line.startMs / 1000),

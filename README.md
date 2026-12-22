@@ -109,6 +109,15 @@ platforms can reuse the core later.
   (MIT) built into the app. Pick and download a model in Settings (Tiny, Base, Small, or a
   multilingual Base). Downloaded episodes are transcribed in the background, Up Next first,
   only while charging by default; "Transcribe" on an episode does it right away.
+- **Who's talking**: the player's Sound page tells speakers apart with a small speaker recognition
+  model, [WeSpeaker CAM++](https://github.com/wenet-e2e/wespeaker) (VoxCeleb, CC BY 4.0), run on the
+  device with ONNX Runtime. The model (29 MB) downloads once, by itself on Wi-Fi only.
+- **Names for the voices**: from people saying their own name, the episode title, the feed's person tags,
+  or the PC's language model. A show's hosts are remembered by voice, so later episodes know them
+  without being told. Tap a name to correct it. With "Sync with the PC player" on, saved voices are shared
+  with your own PC through your own Dropbox.
+- **Transcript by person**: each turn has a name and colour, one person's words can be shown alone, and
+  ads fold to one line.
 - **Follow-along transcript**: the current line is highlighted and kept in view, tap a line to
   play from there, find within the episode, and the current line shows under the player title.
 - **Search across every transcript** (SQLite full-text index): words, prefixes or "a phrase";
