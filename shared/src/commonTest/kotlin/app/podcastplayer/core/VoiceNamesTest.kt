@@ -96,6 +96,50 @@ class VoiceNamesTest {
         assertTrue(VoiceNaming.name(summary, EpisodeClues(people = listOf(PcPerson("Priya Nair", false, listOf(5_000, 40_000)), PcPerson("Maya Torres", true))), VoiceBook()).isEmpty())
     }
 
+    /** Two hosts open in one line; a listener's recorded question then lands in the voice nearest to it. */
+    private val mailbag = EpisodeClues(
+        podcastTitle = "City Talk", title = "Your Questions Answered",
+        lines = listOf(
+            line(0, 4, "Hi, everyone. This is City Talk from the Example Network."),
+            line(4, 10, "I'm Maya Torres. And I'm Priya Nair. And Priya, this is our listener mail episode."),
+            line(90, 96, "Let's kick off with a question from a listener."),
+            line(96, 100, "Let's listen. I'm Carl Benton from Springfield. And here's my question."),
+        ),
+    )
+
+    @Test fun aListenersRecordedQuestionDoesNotNameTheHost() {
+        val people = listOf(PcPerson("Maya Torres", true, listOf(7_000, 12_000, 15_000)), PcPerson("Priya Nair", true, listOf(7_000, 40_000, 50_000)))
+        for (c in listOf(mailbag, mailbag.copy(people = people))) {
+            val names = VoiceNaming.name(summary, c, VoiceBook())
+            assertEquals("Maya Torres", names[1]!!.name)
+            assertTrue(names[1]!!.host)
+            assertTrue(names.values.none { it.name == "Carl Benton" })
+        }
+        assertEquals("Priya Nair", VoiceNaming.name(summary, mailbag.copy(people = people), VoiceBook())[0]!!.name)
+        // Without the words that give a recording away, the known people still settle it.
+        val plain = mailbag.copy(people = people, lines = mailbag.lines.take(2) + line(96, 100, "I'm Carl Benton from Springfield."))
+        assertEquals("Maya Torres", VoiceNaming.name(summary, plain, VoiceBook())[1]!!.name)
+    }
+
+    @Test fun aWrongNameSavedEarlierIsNoLongerUsed() {
+        val old = VoiceBook().with("Carl Benton", maya, "ep1", host = false, confirmed = false, now = 1)
+        val names = VoiceNaming.name(summary, mailbag, old)
+        assertEquals("Maya Torres", names[1]!!.name)
+        val book = VoiceNaming.learn(old, summary, names, mailbag, "ep1", 2)
+        assertTrue("Maya Torres" in book.sure.map { it.name } && "Carl Benton" !in book.sure.map { it.name })
+        // One the listener named is kept, host or not.
+        val told = VoiceBook().with("Carl Benton", maya, "ep1", host = false, confirmed = true, now = 1)
+        assertEquals("Carl Benton", VoiceNaming.name(summary, mailbag, told)[1]!!.name)
+    }
+
+    @Test fun aNameEndsWithItsSentence() {
+        fun said(text: String) = VoiceNaming.introductions(listOf(line(0, 10, text)), emptyList()).map { it.name }
+        assertEquals(listOf("Ed Marlow"), said("I'm Ed Marlow. One more thing."))
+        assertEquals(listOf("Ann Lee", "Bo Diaz"), said("I'm Ann Lee. And I'm Bo Diaz. And Bo, welcome."))
+        assertEquals(listOf("John F. Reed"), said("My name is John F. Reed."))
+        assertEquals(listOf("Dr. Ann Lee"), said("I'm Dr. Ann Lee."))
+    }
+
     @Test fun publisherLabelsNameTheVoices() {
         val lines = listOf(line(0, 20, "Hello.", "Maya Torres"), line(30, 90, "Hi.", "Speaker 2"))
         val names = VoiceNaming.name(summary, EpisodeClues(lines = lines), VoiceBook())
