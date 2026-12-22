@@ -49,6 +49,31 @@ object Sound {
     private val _measuring = MutableStateFlow<Pair<String, Float>?>(null)
     val measuring: StateFlow<Pair<String, Float>?> = _measuring
 
+    /** The episode someone is waiting for (its Sound tab is open): measured before all others. */
+    private val _asked = MutableStateFlow<String?>(null)
+    val asked: StateFlow<String?> = _asked
+
+    /** Why an episode couldn't be measured, for its Sound tab. */
+    private val _failed = MutableStateFlow<Map<String, String>>(emptyMap())
+    val failed: StateFlow<Map<String, String>> = _failed
+
+    /** Tried and still not complete (no voice model, unreadable file): left alone for an hour. */
+    private val triedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+
+    /** Measure this one now, ahead of the rest; [again] tries once more after a failure. */
+    fun ask(key: String, again: Boolean = false) {
+        if (again) {
+            triedAt.remove(key)
+            _failed.update { it - key }
+        }
+        _asked.value = key
+        wake.trySend(Unit)
+    }
+
+    /** Another episode is wanted first: this one is measured from the start later. */
+    private class Superseded : Exception()
+
     private fun file(key: String) = File(File(AppFiles.dir, "sound").apply { mkdirs() }, "$key.bin")
 
     private fun printsFile(key: String) = File(File(AppFiles.dir, "sound").apply { mkdirs() }, "$key.voices")
@@ -97,24 +122,32 @@ object Sound {
      * before there were voiceprints get theirs too.
      */
     fun start(lib: Library, scope: CoroutineScope, playing: Flow<String?>) = scope.launch(Dispatchers.IO) {
-        val wake = Channel<Unit>(Channel.CONFLATED)
         val current = MutableStateFlow<String?>(null)
         launch { playing.distinctUntilChanged().collect { current.value = it; wake.trySend(Unit) } }
         launch { lib.data.map { it.upNext.take(Offline.KEEP) }.distinctUntilChanged().collect { wake.trySend(Unit) } }
         launch { Offline.have.collect { wake.trySend(Unit) } }
-        // Tried and still not complete (no voice model, unreadable file): left alone for an hour.
-        val triedAt = HashMap<String, Long>()
         while (isActive) {
             val now = System.currentTimeMillis()
-            val next = (listOfNotNull(current.value) + lib.data.value.upNext.take(Offline.KEEP)).firstOrNull { key ->
+            val next = (listOfNotNull(_asked.value, current.value) + Offline.asked.value.keys + lib.data.value.upNext.take(Offline.KEEP)).firstOrNull { key ->
                 !complete(key) && Offline.file(key) != null && (triedAt[key]?.let { now - it > 60 * 60_000 } ?: true)
             }
+            if (next != _asked.value && _asked.value?.let { Offline.file(it) != null } == true) _asked.value = null
             if (next == null) {
                 withTimeoutOrNull(10 * 60_000L) { wake.receive() }
                 continue
             }
-            runCatching { measure(next) }.onFailure { log("Couldn't measure an episode's sound: $it") }
-            if (complete(next)) triedAt.remove(next) else triedAt[next] = System.currentTimeMillis()
+            try {
+                if (measure(next) == null) _failed.update { it + (next to "There was no sound to read in the file") }
+            } catch (e: Superseded) {
+                continue
+            } catch (e: Throwable) { // Whatever goes wrong with one episode mustn't stop the rest.
+                log("Couldn't measure an episode's sound: $e")
+                _failed.update { it + (next to (e.message ?: e.toString())) }
+            }
+            if (complete(next)) {
+                triedAt.remove(next)
+                _failed.update { it - next }
+            } else triedAt[next] = System.currentTimeMillis()
         }
     }
 
@@ -129,7 +162,7 @@ object Sound {
 
     /** Measures the episode's offline file, if there is one and it isn't measured yet. Blocking; one at a time. */
     @Synchronized
-    fun measure(key: String): SoundProfile? {
+    private fun measure(key: String): SoundProfile? {
         val before = load(key)
         if (before != null && printsFile(key).exists()) return before
         val audio = Offline.file(key) ?: return before
@@ -141,7 +174,7 @@ object Sound {
             // Trouble with the voices mustn't cost the rest of the measurement.
             try {
                 voices?.add(chunk, atMs)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 log("Couldn't tell voices apart: $e")
                 voices = null
             }
@@ -149,8 +182,9 @@ object Sound {
         val durationMs = runCatching { Ffmpeg.durationMs(audio) }.getOrNull() ?: 0L
         val analyzer = SoundAnalyzer(16_000)
         _measuring.value = key to 0f
+        var p: Process? = null
         try {
-            val p = ProcessBuilder(
+            p = ProcessBuilder(
                 Ffmpeg.tool("ffmpeg"), "-nostdin", "-v", "error", "-i", audio.absolutePath,
                 "-ac", "1", "-ar", "16000", "-f", "f32le", "-",
             ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
@@ -163,6 +197,8 @@ object Sound {
                     if (n < 0) break
                     filled += n
                     if (filled < buf.size) continue
+                    val first = _asked.value
+                    if (first != null && first != key && !complete(first) && triedAt[first] == null && Offline.file(first) != null) throw Superseded()
                     samples += feed(analyzer, buf, filled, samples, ::hear)
                     filled = 0
                     if (durationMs > 0) _measuring.value = key to (samples * 1000f / 16_000 / durationMs).coerceIn(0f, 0.99f)
@@ -181,6 +217,7 @@ object Sound {
             return profile
         } finally {
             _measuring.value = null
+            p?.destroy()
             embedder?.close()
         }
     }

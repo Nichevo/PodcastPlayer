@@ -72,6 +72,7 @@ import app.podcastplayer.pc.player.NewEpisodes
 import app.podcastplayer.pc.player.Offline
 import app.podcastplayer.pc.player.Player
 import app.podcastplayer.pc.player.PlayerApp
+import app.podcastplayer.pc.player.PlayerPrefs
 import app.podcastplayer.pc.player.Sound
 import app.podcastplayer.pc.player.StatsData
 import app.podcastplayer.pc.player.SyncLoop
@@ -254,7 +255,7 @@ private fun SettingsScreen(engine: Engine, ui: HelperUi, youtube: YouTube) {
         Section("Playback") {
             Choice("Skip back", prefs.skipBackSec, listOf(5, 10, 15, 30, 60), { "$it s" }) { v -> Prefs.change { it.copy(skipBackSec = v) } }
             Choice("Skip forward", prefs.skipForwardSec, listOf(10, 15, 30, 45, 60, 90), { "$it s" }) { v -> Prefs.change { it.copy(skipForwardSec = v) } }
-            Choice("Keep on this PC", prefs.offlineKeep, listOf(0, 3, 5, 8, 10, 15), { if (it == 0) "none" else "top $it of Up Next" }) { v -> Prefs.change { it.copy(offlineKeep = v) } }
+            Choice("Keep on this PC", prefs.upNextKept, listOf(PlayerPrefs.ALL, 25, 10, 5, 3, 0), { if (it == 0) "none" else if (it >= PlayerPrefs.ALL) "all of Up Next" else "top $it of Up Next" }) { v -> Prefs.change { it.copy(keepUpNext = v) } }
             Text("Speed follows the phone: each show's own speed, else the phone's default. Shift+← / → changes it while playing.", color = Quiet, fontSize = 12.sp)
         }
         Section("New page") {

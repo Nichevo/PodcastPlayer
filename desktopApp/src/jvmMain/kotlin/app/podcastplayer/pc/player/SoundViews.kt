@@ -99,6 +99,10 @@ fun SoundPane(
     durationMs: Long,
     downloaded: Boolean,
     measuring: Float?,
+    /** Its turn hasn't come: what's going on instead, and how far along if known. */
+    waiting: Pair<String, Float?>?,
+    /** Why it couldn't be downloaded or measured. */
+    problem: String?,
     onSeek: (Long) -> Unit,
     onMeasure: () -> Unit,
     /** Voices were told apart by the speaker recognition model, not just guessed from their tone. */
@@ -114,6 +118,16 @@ fun SoundPane(
                         Text("Measuring loudness, tone and voices… ${(measuring * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
                         LinearProgressIndicator(progress = { measuring }, modifier = Modifier.fillMaxWidth())
                     }
+                    waiting != null -> {
+                        Text(waiting.first, style = MaterialTheme.typography.bodyMedium)
+                        val at = waiting.second
+                        if (at != null) LinearProgressIndicator(progress = { at }, modifier = Modifier.fillMaxWidth())
+                        else LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    problem != null -> {
+                        Text("This episode couldn't be measured: $problem", style = MaterialTheme.typography.bodyMedium)
+                        Button(onClick = onMeasure) { Text("Try again") }
+                    }
                     downloaded -> {
                         Text(
                             "See how loud and bright the episode is, who's talking when, and where the ads are. " +
@@ -122,10 +136,14 @@ fun SoundPane(
                         )
                         Button(onClick = onMeasure) { Text("Measure this episode") }
                     }
-                    else -> Text(
-                        "Keep an offline copy of the episode (it's near the top of Up Next, or play it) to see its sound.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    else -> {
+                        Text(
+                            "The sound is measured from a copy of the episode on this PC. Episodes in Up Next get one by themselves; " +
+                                "this one doesn't have one yet.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Button(onClick = onMeasure) { Text("Get the episode and measure it") }
+                    }
                 }
             }
             return@Column
@@ -415,11 +433,15 @@ fun EpisodeSound(e: SyncEpisode, s: EpisodeSoundState, positionMs: Long, duratio
     val key = e.key
     val measuring by Sound.measuring.collectAsState()
     val have by Offline.have.collectAsState()
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val downloading by Offline.downloading.collectAsState()
+    val getting by Offline.asked.collectAsState()
+    val noDownload by Offline.failed.collectAsState()
+    val asked by Sound.asked.collectAsState()
+    val failed by Sound.failed.collectAsState()
     // Measured by itself once the offline copy is there (it may arrive after the episode started).
     val offline = key in have
     androidx.compose.runtime.LaunchedEffect(key, offline, s.profile == null) {
-        if (offline) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { Sound.measure(key) } }
+        if (offline) Sound.ask(key)
     }
     SoundPane(
         profile = s.profile,
@@ -431,8 +453,15 @@ fun EpisodeSound(e: SyncEpisode, s: EpisodeSoundState, positionMs: Long, duratio
         durationMs = durationMs.takeIf { it > 0 } ?: ((s.profile?.seconds ?: 0) * 1000L),
         downloaded = offline,
         measuring = measuring?.takeIf { it.first == key }?.second,
+        waiting = when {
+            downloading == key -> "Downloading the episode to this PC…" to null
+            !offline && key in getting && key !in noDownload -> "Waiting for another download to finish…" to null
+            offline && asked == key && key !in failed -> "Up next to be measured. Finishing another episode first…" to measuring?.second
+            else -> null
+        },
+        problem = if (offline) failed[key] else noDownload[key],
         onSeek = onJump,
-        onMeasure = { scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { Sound.measure(key) } } },
+        onMeasure = { Sound.ask(key, again = true); if (!offline) Offline.ask(e) },
         voicesSorted = s.voicesSorted,
     )
 }
