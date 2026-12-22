@@ -86,4 +86,16 @@ class AudioBackupTest {
         assertTrue(finish.startsWith("""{"cursor":{"session_id":"abc","offset":10},"commit":{"path":"/audio/Caf\u00e9.mp3","mode":"overwrite""""), finish)
         assertTrue(finish.all { it.code < 128 })
     }
+
+    @Test
+    fun aNewDownloadIsSentAgainOverTheOldCopy() {
+        val path = "audio/Show/2026-03-07 Ep 1.mp3"
+        val m = AudioManifest(mapOf(path to AudioRecord(1, 1000)))
+        fun plan(fileBytes: Long?) = AudioBackup.plan(listOf(c(1, AudioReason.UP_NEXT).copy(fileBytes = fileBytes)), m, zone, day).upload.map { it.first }
+        assertEquals(emptyList(), plan(1000))
+        // Not downloaded now: what was sent is as good as anything.
+        assertEquals(emptyList(), plan(null))
+        // Another size means another copy, with other ads.
+        assertEquals(listOf(path), plan(1200))
+    }
 }

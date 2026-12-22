@@ -6,6 +6,18 @@ object SessionBuilder {
         PlaybackEventType.PAUSE, PlaybackEventType.COMPLETED, PlaybackEventType.SLEEP_TIMER_STOP,
     )
 
+    /** Playback jumped or changed speed: the session is split so each part is continuous at one speed. */
+    private val jumps = setOf(
+        PlaybackEventType.SPEED_CHANGE, PlaybackEventType.SEEK, PlaybackEventType.SKIP_FORWARD, PlaybackEventType.SKIP_BACK,
+        PlaybackEventType.SKIP_AD, PlaybackEventType.AD_AUTO_SKIPPED, PlaybackEventType.AD_SKIP_UNDONE, PlaybackEventType.SKIP_INTRO,
+    )
+
+    /**
+     * Events that come from the player itself. The rest (queued, starred, clipped, marked played,
+     * expired...) can be about any episode, by hand or by a rule, while another one keeps playing.
+     */
+    private val fromPlayer = stops + jumps + setOf(PlaybackEventType.SKIP_OUTRO, PlaybackEventType.OUTPUT_CHANGED)
+
     fun build(events: List<PlaybackEvent>): List<ListeningSession> {
         val out = mutableListOf<ListeningSession>()
         var open: PlaybackEvent? = null
@@ -18,7 +30,8 @@ object SessionBuilder {
                     }
                     open = e
                 }
-                start != null && e.episodeId != start.episodeId -> {
+                start != null && e.episodeId != start.episodeId -> if (e.type in fromPlayer) {
+                    // The player moved on without a stop event.
                     out += close(start, e, estimate(start, e))
                     open = null
                 }
@@ -37,10 +50,7 @@ object SessionBuilder {
                         device = e.device,
                     )
                 }
-                start != null && (e.type == PlaybackEventType.SPEED_CHANGE || e.type == PlaybackEventType.SEEK ||
-                    e.type == PlaybackEventType.SKIP_FORWARD || e.type == PlaybackEventType.SKIP_BACK ||
-                    e.type == PlaybackEventType.SKIP_AD) -> {
-                    // Split the session so each part has one speed and a continuous position.
+                start != null && e.type in jumps -> {
                     out += close(start, e, e.positionMs)
                     open = start.copy(
                         type = PlaybackEventType.PLAY,

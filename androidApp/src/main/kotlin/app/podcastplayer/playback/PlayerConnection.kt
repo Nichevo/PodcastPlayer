@@ -12,6 +12,7 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,6 +52,7 @@ class PlayerConnection(private val context: Context) {
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
     private var controller: MediaController? = null
+    private var polling: Job? = null
     @Volatile private var connecting = false
 
     fun connect() {
@@ -59,6 +61,13 @@ class PlayerConnection(private val context: Context) {
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val future = MediaController.Builder(context, token)
             .setListener(object : MediaController.Listener {
+                /** The service was stopped: this controller is dead, and the next tap connects a new one. */
+                override fun onDisconnected(controller: MediaController) {
+                    if (this@PlayerConnection.controller !== controller) return
+                    this@PlayerConnection.controller = null
+                    _state.value = _state.value.copy(connected = false, isPlaying = false, isBuffering = false)
+                }
+
                 override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
                     _state.value = _state.value.copy(
                         sleepAtMillis = extras.getLong(Commands.EXTRA_SLEEP_AT, 0),
@@ -80,7 +89,8 @@ class PlayerConnection(private val context: Context) {
                 override fun onEvents(player: Player, events: Player.Events) = publish()
             })
             publish()
-            scope.launch {
+            polling?.cancel()
+            polling = scope.launch {
                 while (isActive) {
                     delay(500)
                     if (controller?.isPlaying == true) publish()
@@ -106,18 +116,29 @@ class PlayerConnection(private val context: Context) {
         )
     }
 
+    /** Runs [block] now, or after connecting again if the service had stopped ([loaded]: and has Up Next loaded). */
+    private fun withController(loaded: Boolean = false, block: (MediaController) -> Unit) {
+        controller?.let { block(it); return }
+        scope.launch {
+            if (!awaitConnected()) return@launch
+            var waited = 0
+            while (loaded && !hasMedia && waited < 2000) {
+                delay(100)
+                waited += 100
+            }
+            controller?.let(block)
+        }
+    }
+
     /** Plays [episodeId] from Up Next (the service adds it after the current episode if needed). */
-    fun play(episodeId: Long) {
-        val c = controller ?: return
+    fun play(episodeId: Long) = withController { c ->
         c.setMediaItem(MediaItem.Builder().setMediaId(episodeId.toString()).build())
         c.prepare()
         c.play()
     }
 
-    fun togglePlayPause() {
-        val c = controller ?: return
-        if (c.isPlaying) c.pause() else {
-            if (c.mediaItemCount == 0) return
+    fun togglePlayPause() = withController(loaded = true) { c ->
+        if (c.isPlaying) c.pause() else if (c.mediaItemCount > 0) {
             if (c.playbackState == Player.STATE_IDLE) c.prepare()
             c.play()
         }

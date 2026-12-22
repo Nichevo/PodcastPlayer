@@ -144,16 +144,23 @@ object PcHelper {
 
             // 3. What the phone wants next, in its own order.
             val usual = TranscribeQueue.usualShows(context)
-            val backups = AudioBackupRunner(context, repo).backedUp(target)
+            val backedUp = AudioBackupRunner(context, repo).backedUp(target)
             val podcasts = repo.db.podcasts().all().associateBy { it.id }
             val waitForCopy = settings.export.audio == AudioBackupMode.KEPT_AND_UP_NEXT.name
-            val jobs = TranscribeQueue.build(context, settings, usual)
+            val queue = TranscribeQueue.build(context, settings, usual)
+            fun fileBytes(en: TranscribeQueue.Entry): Long? = en.episode.downloadPath?.let(::File)?.takeIf { en.downloaded }?.length()
+            // A backup made before the episode was downloaded (again) can be another copy, with other ads:
+            // it's only offered once the phone's own file has been sent.
+            val backups = queue.mapNotNull { en ->
+                backedUp[en.episode.id]?.takeIf { (_, sent) -> sent.sameFile(fileBytes(en)) }?.let { (path, _) -> en.episode.id to path }
+            }.toMap()
+            val jobs = queue
                 .filter { it.need == Need.TRANSCRIBE || it.need == Need.UPGRADE }
                 // With Up Next audio backed up, the PC waits for the phone's own copy of a downloaded
                 // episode: the publisher's copy has other ads, so its ad times wouldn't fit the phone's file.
                 .filterNot { waitForCopy && it.tier == Tier.UP_NEXT && it.downloaded && it.episode.id !in backups }
-                // Already done by the PC from another copy: only worth redoing from the phone's own file.
-                .filterNot { it.transcript?.source == TranscriptSource.PC_TEXT && it.episode.id !in backups }
+                // Already has a transcript of another copy: only worth redoing from the phone's own file.
+                .filterNot { (it.transcript?.source == TranscriptSource.PC_TEXT || it.transcript?.source == TranscriptSource.OTHER_COPY) && it.episode.id !in backups }
                 .mapNotNull { en ->
                     val e = en.episode
                     val feed = podcasts[e.podcastId]?.feedUrl ?: return@mapNotNull null
@@ -167,7 +174,7 @@ object PcHelper {
                         durationMs = e.durationSec?.let { it * 1000 },
                         audioUrl = e.audioUrl,
                         backupPath = backups[e.id],
-                        phoneBytes = e.downloadPath?.let(::File)?.takeIf { en.downloaded }?.length(),
+                        phoneBytes = fileBytes(en),
                         reason = if (en.tier == Tier.UP_NEXT) PcReason.UP_NEXT else PcReason.USUAL,
                     ) to e.id
                 }

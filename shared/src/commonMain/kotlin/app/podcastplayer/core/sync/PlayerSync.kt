@@ -198,6 +198,19 @@ object PlayerSync {
         return result
     }
 
+    /** A PC show change the phone can't apply (its feed won't load, say) is tried for this long. */
+    const val CHANGE_RETRY_MS = 3L * 24 * 60 * 60 * 1000
+
+    /** Names one change, for remembering that it was applied. */
+    fun changeId(c: PodcastChange): String = "${c.at} ${c.feedUrl}"
+
+    /**
+     * Show changes still to apply, oldest first. Each is tracked by itself, so one show whose feed
+     * won't load doesn't hold up the others.
+     */
+    fun dueChanges(remote: SyncSnapshot?, appliedUpTo: Long, applied: Set<String>): List<PodcastChange> =
+        remote?.podcastChanges.orEmpty().filter { it.at > appliedUpTo && changeId(it) !in applied }.sortedBy { it.at }
+
     /** Events not yet copied: newer than the last one taken. */
     fun newEvents(remote: SyncSnapshot?, lastTakenAt: Long): List<SyncEvent> =
         remote?.events.orEmpty().filter { it.atMillis > lastTakenAt }.sortedBy { it.atMillis }

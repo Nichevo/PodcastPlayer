@@ -4,7 +4,16 @@ import kotlinx.serialization.Serializable
 
 /** Transcription done so far on one episode, kept so an interruption can resume from [doneMs]. */
 @Serializable
-data class PartialTranscript(val model: String, val doneMs: Long, val segments: List<TranscriptSegment>, val computeMs: Long = 0)
+data class PartialTranscript(
+    val model: String,
+    val doneMs: Long,
+    val segments: List<TranscriptSegment>,
+    val computeMs: Long = 0,
+    /** Size of the file it was made from, so a new download (which may have other ads) starts over; 0 = not recorded. */
+    val audioBytes: Long = 0,
+) {
+    fun fits(model: String, fileBytes: Long): Boolean = this.model == model && (audioBytes == 0L || audioBytes == fileBytes)
+}
 
 /**
  * Decides which episodes get transcribed on the phone, and in what order, so the shows

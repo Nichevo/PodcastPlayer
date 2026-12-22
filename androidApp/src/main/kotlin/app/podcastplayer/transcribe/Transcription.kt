@@ -171,6 +171,10 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         if (isStopped || conditionsLost) Result.retry() else Result.success()
     }
 
+    /** The PC helper is running and has this one: it's much faster there. */
+    private suspend fun leftToPc(entry: TranscribeQueue.Entry): Boolean =
+        entry.need != Need.FEED_FIRST && PcHelper.leaveToPc(applicationContext, entry.episode.id)
+
     private suspend fun fail(id: Long, message: String) {
         app.repository.db.transcripts().upsert(TranscriptEntity(id, TranscriptStatus.FAILED, TranscriptSource.ON_DEVICE, error = message))
     }
@@ -182,8 +186,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             val entry = TranscribeQueue.build(applicationContext, settings, usual)
                 .firstOrNull {
                     it.workable && it.episode.id !in tried && !(it.need == Need.FEED_FIRST && it.episode.id in fetched) &&
-                        // The PC helper is running and has this one: it's much faster there.
-                        !(it.need != Need.FEED_FIRST && PcHelper.leaveToPc(applicationContext, it.episode.id))
+                        !leftToPc(it)
                 }
                 ?: return null
             if (entry.need != Need.FEED_FIRST) return entry
@@ -208,11 +211,11 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             fail(id, "Download the episode first")
             return@coroutineScope Outcome.FAILED
         }
-        // Redoing a publisher transcript for ads: keep showing that one until the new one is ready.
-        val upgrade = db.transcripts().get(id)?.let { it.status == TranscriptStatus.DONE && it.source == TranscriptSource.FEED } == true
+        // Redoing a transcript of another copy (the publisher's, say) for ads: keep showing that one until the new one is ready.
+        val upgrade = db.transcripts().get(id)?.let { it.status == TranscriptStatus.DONE && !TranscriptSource.matchesFile(it.source) } == true
         if (!upgrade) db.transcripts().upsert(TranscriptEntity(id, TranscriptStatus.WORKING, TranscriptSource.ON_DEVICE, model.id))
         val durationMs = (e.durationSec ?: 0) * 1000
-        val partial = PartialTranscripts.load(applicationContext, id, model.id)
+        val partial = PartialTranscripts.load(applicationContext, id, model.id, file.length())
         val segments = ArrayList<TranscriptSegment>(partial?.segments.orEmpty())
         val resumeMs = partial?.doneMs ?: 0L
         var computeMs = partial?.computeMs ?: 0L
@@ -250,7 +253,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                         segments += if (firstChunk && resumeMs > 0) result.filter { it.startMs >= resumeMs - 1_000 } else result
                         firstChunk = false
                         val doneMs = offsetMs + samples.size * 1000L / AudioDecoder.RATE
-                        PartialTranscripts.save(applicationContext, id, PartialTranscript(model.id, doneMs, segments, computeMs))
+                        PartialTranscripts.save(applicationContext, id, PartialTranscript(model.id, doneMs, segments, computeMs, file.length()))
                         TranscribeSpeed.record(
                             applicationContext, samples.size * 1000L / AudioDecoder.RATE, System.currentTimeMillis() - started,
                             threads, WhisperNative.usableCores(), model.id,
@@ -299,7 +302,8 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val settings = app.repository.settings.current()
         for (entry in TranscribeQueue.build(applicationContext, settings, usual)) {
             if (entry.episode.id == current) return false
-            if (entry.workable && entry.episode.id !in tried) return true
+            // Not for one the PC is doing: it would be passed over, and this one stopped for nothing.
+            if (entry.workable && entry.episode.id !in tried && !leftToPc(entry)) return true
         }
         return false
     }

@@ -53,11 +53,11 @@ class AudioBackupRunner(private val context: Context, private val repo: Reposito
         return File(File(context.filesDir, "export").apply { mkdirs() }, "audio-$name.json")
     }
 
-    /** Episodes whose audio is already in the backup, with the file's path there. */
-    fun backedUp(target: ExportTarget): Map<Long, String> =
+    /** Episodes whose audio is already in the backup, with the file's path there and what was sent. */
+    fun backedUp(target: ExportTarget): Map<Long, Pair<String, AudioRecord>> =
         AudioManifest.parse(manifestFile(target).takeIf { it.exists() }?.readText()).files
             .filterValues { it.unwantedSince == null }
-            .entries.associate { (path, r) -> r.episodeId to path }
+            .entries.associate { (path, r) -> r.episodeId to (path to r) }
 
     suspend fun candidates(mode: AudioBackupMode): List<AudioCandidate> = withContext(Dispatchers.IO) {
         if (mode == AudioBackupMode.OFF) return@withContext emptyList()
@@ -79,6 +79,7 @@ class AudioBackupRunner(private val context: Context, private val repo: Reposito
                 ),
                 reasons = why,
                 extension = AudioBackup.extension(e.downloadPath, e.audioUrl, e.mimeType),
+                fileBytes = e.downloadPath?.takeIf { e.downloadState == DownloadState.DONE }?.let(::File)?.takeIf { it.isFile }?.length(),
             )
         }
     }

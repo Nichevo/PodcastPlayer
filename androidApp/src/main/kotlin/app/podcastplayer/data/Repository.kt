@@ -35,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -59,12 +60,14 @@ class Repository(
     /** Which version of each feed is stored, so unchanged feeds aren't downloaded again. */
     private val feedVersions = FeedValidators(context)
 
-    /** Transcripts, transcript search and detected ads. */
+    private val downloadSizes = DownloadSizes(context)
+
     /** The app's private files folder. */
     val filesDir: java.io.File get() = context.filesDir
 
     val sound: SoundStore by lazy { SoundStore(db, context.filesDir) }
 
+    /** Transcripts, transcript search and detected ads. */
     val transcripts: TranscriptStore by lazy { TranscriptStore(db, this) }
 
     /** Listening statistics. */
@@ -235,13 +238,55 @@ class Repository(
         // Clips keep their own copy of the episode details, so they stay.
         val ids = eps.map { it.id }.toSet()
         db.transcripts().all().filter { it.episodeId in ids }.forEach { transcripts.delete(it.episodeId) }
+        ids.forEach { sound.delete(it) }
+        downloadSizes.forget(ids)
         db.episodes().deleteForPodcast(podcastId)
         db.podcasts().delete(podcastId)
         feedVersions.set(podcastId, null)
         discover.forget(podcastId)
     }
 
-    suspend fun updatePodcast(p: PodcastEntity) = db.podcasts().update(p)
+    /**
+     * Saves a podcast's settings. Only those: [p] may have been read a while ago (the settings
+     * dialog was open), and its feed details may have been refreshed since.
+     */
+    suspend fun updatePodcast(p: PodcastEntity) {
+        val now = db.podcasts().get(p.id) ?: return
+        db.podcasts().update(
+            now.copy(
+                autoDownload = p.autoDownload,
+                networkOverride = p.networkOverride,
+                keepLatest = p.keepLatest,
+                speed = p.speed,
+                autoAddToUpNext = p.autoAddToUpNext,
+                trimIntroSec = p.trimIntroSec,
+                trimOutroSec = p.trimOutroSec,
+                expireAfterDays = p.expireAfterDays,
+                autoSkipAds = p.autoSkipAds,
+                folder = p.folder,
+                notifyNew = p.notifyNew,
+            )
+        )
+    }
+
+    /**
+     * A download of [episodeId] finished with [bytes]. If it isn't the same file as last time, what
+     * was measured from the old one is let go: the transcript stays readable but its times aren't
+     * trusted for ads any more, and the sound graph is made again.
+     */
+    suspend fun downloaded(episodeId: Long, bytes: Long) {
+        if (downloadSizes.get(episodeId) != bytes) {
+            transcripts.fileReplaced(episodeId)
+            sound.delete(episodeId)
+        }
+        downloadSizes.set(episodeId, bytes)
+    }
+
+    /** An episode's place or played state, changed on another device. */
+    data class MovedElsewhere(val episodeId: Long, val positionMs: Long, val played: Boolean)
+
+    /** Changes taken from the PC, so the player can follow when that episode is loaded here. */
+    val movedElsewhere = MutableSharedFlow<MovedElsewhere>(extraBufferCapacity = 64)
 
     // ---------- Import / export ----------
 

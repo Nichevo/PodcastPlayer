@@ -28,6 +28,8 @@ object TranscriptSource {
     const val PC = "pc"
     /** Made by the PC helper from another copy of the episode: good to read, times may be off. */
     const val PC_TEXT = "pc-text"
+    /** Made from an earlier download of the episode: the file has since been replaced by one with other ads. */
+    const val OTHER_COPY = "other-copy"
 
     /** Transcribed from the phone's own file, so its times can be trusted for ads and clips. */
     fun matchesFile(source: String?): Boolean = source == ON_DEVICE || source == PC

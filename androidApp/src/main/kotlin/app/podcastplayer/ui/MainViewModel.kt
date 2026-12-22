@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.podcastplayer.PodcastApp
+import app.podcastplayer.core.download.NetworkPolicy
 import app.podcastplayer.core.discovery.GuestEpisode
 import app.podcastplayer.core.discovery.SearchResult
 import app.podcastplayer.data.GuestFinder
@@ -184,6 +185,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             when {
                 getNow -> "Downloading now"
                 queued == 0 && s.download.autoPaused(System.currentTimeMillis()) -> "Auto-downloads are paused. Use Get now to download anyway."
+                queued == 0 && s.download.network == NetworkPolicy.NEVER -> "Downloads are set to Never in Settings. Use Get now to download anyway."
                 else -> "Queued for download"
             }
         )

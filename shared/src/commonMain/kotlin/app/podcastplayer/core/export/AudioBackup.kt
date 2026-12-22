@@ -23,7 +23,13 @@ enum class AudioBackupMode {
 enum class AudioReason { STARRED, CLIPPED, UP_NEXT }
 
 /** An episode that should have its audio backed up, in the order to send them. */
-data class AudioCandidate(val info: EpisodeInfo, val reasons: Set<AudioReason>, val extension: String) {
+data class AudioCandidate(
+    val info: EpisodeInfo,
+    val reasons: Set<AudioReason>,
+    val extension: String,
+    /** Size of the phone's downloaded file, or null when it has none (the audio is then streamed from the feed). */
+    val fileBytes: Long? = null,
+) {
     val keep: Boolean get() = AudioReason.STARRED in reasons || AudioReason.CLIPPED in reasons
 }
 
@@ -36,7 +42,10 @@ data class AudioRecord(
     val keep: Boolean = false,
     /** When an Up Next-only file stopped being wanted; it's removed [AudioBackup.GRACE_MS] later. */
     val unwantedSince: Long? = null,
-)
+) {
+    /** The backup holds the same file as the phone's download of [fileBytes] (ads differ per download, and so do sizes). */
+    fun sameFile(fileBytes: Long?): Boolean = fileBytes == null || bytes == fileBytes
+}
 
 @Serializable
 data class AudioManifest(val files: Map<String, AudioRecord> = emptyMap()) {
@@ -52,8 +61,8 @@ data class AudioManifest(val files: Map<String, AudioRecord> = emptyMap()) {
 
 /**
  * Plans the audio backup: episode audio in "audio/<Podcast>/<date> <title>.<ext>", named like
- * the transcript files so the two pair up on a computer. Only new episodes are sent; audio is
- * never re-sent. Starred and clipped episodes stay; Up Next-only ones go a week after they
+ * the transcript files so the two pair up on a computer. Audio is sent once, and again only when
+ * the phone has downloaded a different copy since: ad times only fit the file the phone plays. Starred and clipped episodes stay; Up Next-only ones go a week after they
  * leave Up Next, so there's time to use them without filling the Dropbox.
  */
 object AudioBackup {
@@ -70,7 +79,7 @@ object AudioBackup {
     )
 
     fun plan(candidates: List<AudioCandidate>, manifest: AudioManifest, zone: ZoneOffsets, now: Long): Plan {
-        val byEpisode = manifest.files.entries.associate { it.value.episodeId to it.key }
+        val byEpisode = manifest.files.entries.associateBy { it.value.episodeId }
         val wanted = candidates.associateBy { it.info.id }
         val next = mutableMapOf<String, AudioRecord>()
         val delete = mutableListOf<String>()
@@ -87,8 +96,15 @@ object AudioBackup {
         }
         val taken = manifest.files.keys.mapTo(mutableSetOf()) { it.lowercase() }
         val upload = candidates.distinctBy { it.info.id }
-            .filter { it.info.id !in byEpisode }
-            .map { path(it.info, it.extension, zone, taken) to it }
+            .mapNotNull { c ->
+                val sent = byEpisode[c.info.id]
+                when {
+                    sent == null -> path(c.info, c.extension, zone, taken) to c
+                    // Over the old copy, at the same path.
+                    !sent.value.sameFile(c.fileBytes) -> sent.key to c
+                    else -> null
+                }
+            }
         return Plan(upload, delete.sorted(), AudioManifest(next))
     }
 

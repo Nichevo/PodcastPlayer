@@ -216,6 +216,10 @@ interface EpisodeDao {
     @Query("UPDATE episodes SET downloadProgress = :progress WHERE id = :id")
     suspend fun setProgress(id: Long, progress: Float)
 
+    /** A download the system stopped: back to [state], unless something else has changed it since. */
+    @Query("UPDATE episodes SET downloadState = :state, downloadProgress = 0 WHERE id = :id AND downloadState = 2")
+    suspend fun downloadStopped(id: Long, state: Int)
+
     @Query("SELECT COALESCE(SUM(downloadedBytes), 0) FROM episodes")
     fun observeDownloadedBytes(): Flow<Long>
 
@@ -259,6 +263,10 @@ interface QueueDao {
 
     @Query("SELECT episodeId FROM up_next ORDER BY position")
     fun observeIds(): Flow<List<Long>>
+
+    /** Up Next episodes that are downloaded, and where. */
+    @Query("SELECT q.episodeId AS episodeId, e.downloadPath AS path FROM up_next q JOIN episodes e ON e.id = q.episodeId WHERE e.downloadState = 3")
+    fun observeFiles(): Flow<List<QueuedFile>>
 
     @Query("SELECT episodeId FROM up_next ORDER BY position")
     suspend fun ids(): List<Long>
@@ -411,6 +419,9 @@ interface TranscriptDao {
 
     @Query("UPDATE transcripts SET progress = :progress, updatedAt = :now WHERE episodeId = :episodeId")
     suspend fun setProgress(episodeId: Long, progress: Float, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE transcripts SET source = :source, updatedAt = :now WHERE episodeId = :episodeId")
+    suspend fun setSource(episodeId: Long, source: String, now: Long = System.currentTimeMillis())
 
     @Query("DELETE FROM transcripts WHERE episodeId = :episodeId")
     suspend fun delete(episodeId: Long)

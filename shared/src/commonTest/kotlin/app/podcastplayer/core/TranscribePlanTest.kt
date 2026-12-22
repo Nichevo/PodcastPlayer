@@ -1,12 +1,16 @@
 package app.podcastplayer.core
 
+import app.podcastplayer.core.transcript.PartialTranscript
 import app.podcastplayer.core.transcript.TranscribePlan
 import app.podcastplayer.core.transcript.TranscribePlan.Candidate
 import app.podcastplayer.core.transcript.TranscribePlan.Have
 import app.podcastplayer.core.transcript.TranscribePlan.Need
 import app.podcastplayer.core.transcript.TranscribePlan.Tier
+import app.podcastplayer.core.transcript.TranscriptSource
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class TranscribePlanTest {
     @Test fun upNextThenUsualShowsAndNothingElse() {
@@ -53,5 +57,21 @@ class TranscribePlanTest {
         assertEquals(Need.TRANSCRIBE, need(Have.FEED_FAILED, Tier.OTHER))
         assertEquals(Need.NONE, need(Have.ON_DEVICE, Tier.UP_NEXT))
         assertEquals(Need.NONE, need(Have.ON_DEVICE_FAILED, Tier.UP_NEXT))
+    }
+
+    @Test
+    fun unfinishedWorkIsOnlyResumedOnTheSameFile() {
+        val p = PartialTranscript("base.en", 60_000, emptyList(), audioBytes = 1000)
+        assertTrue(p.fits("base.en", 1000))
+        assertFalse(p.fits("base.en", 1001))
+        assertFalse(p.fits("small.en", 1000))
+        // Saved by an older version, which didn't record the size.
+        assertTrue(p.copy(audioBytes = 0).fits("base.en", 1001))
+    }
+
+    @Test
+    fun aTranscriptOfAnEarlierDownloadNoLongerMatchesTheFile() {
+        assertFalse(TranscriptSource.matchesFile(TranscriptSource.OTHER_COPY))
+        assertTrue(TranscriptSource.matchesFile(TranscriptSource.PC))
     }
 }

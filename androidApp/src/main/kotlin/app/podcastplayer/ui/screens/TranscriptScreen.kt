@@ -183,8 +183,9 @@ private fun TranscriptBody(
     val models = remember(lines) { lines.map { it.toModel() } }
     val current = if (positionMs != null && transcript.timed) Transcripts.indexAt(models, positionMs) else -1
     var follow by remember { mutableStateOf(true) }
-    var selStart by remember { mutableIntStateOf(-1) }
-    var selEnd by remember { mutableIntStateOf(-1) }
+    // Starts over when the text changes (the next episode, or a better transcript): old line numbers may not exist in it.
+    var selStart by remember(lines) { mutableIntStateOf(-1) }
+    var selEnd by remember(lines) { mutableIntStateOf(-1) }
     val selecting = selStart >= 0
     val matches = remember(find, lines) {
         if (TranscriptSearch.terms(find).isEmpty()) emptyList()
@@ -231,6 +232,7 @@ private fun TranscriptBody(
                     TranscriptSource.ON_DEVICE -> "Transcribed on this phone (${transcript.detail ?: "Whisper"}), may contain mistakes"
                     TranscriptSource.PC -> "Transcribed on your PC (${transcript.detail ?: "Whisper"}), may contain mistakes"
                     TranscriptSource.PC_TEXT -> "Transcribed on your PC from another copy of the episode: times may be a little off"
+                    TranscriptSource.OTHER_COPY -> "Made from an earlier download of the episode: times may be a little off"
                     else -> ""
                 } + if (!transcript.timed) " · no timings, so tap-to-play is off" else "",
                 style = MaterialTheme.typography.labelSmall,
