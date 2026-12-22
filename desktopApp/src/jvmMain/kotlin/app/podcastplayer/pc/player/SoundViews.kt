@@ -57,7 +57,7 @@ import app.podcastplayer.core.sync.SyncEpisode
 import kotlinx.coroutines.launch
 
 /** Colours for voice 1, 2, 3, 4. Ads use the theme's tertiary (amber). */
-private val VoiceColors = listOf(Color(0xFF5B54C9), Color(0xFF1F9D8B), Color(0xFFC2417A), Color(0xFF7A8F1E))
+val VoiceColors = listOf(Color(0xFF5B54C9), Color(0xFF1F9D8B), Color(0xFFC2417A), Color(0xFF7A8F1E))
 
 private val AdAmber = Color(0xFFE08A1E)
 
