@@ -65,6 +65,12 @@ data class VoiceBook(
 ) {
     fun toJson(): String = json.encodeToString(serializer(), this)
 
+    /**
+     * The voices to go by: hosts, and whoever the listener named. Earlier versions also saved
+     * anyone who said their name, such as a listener with a recorded question.
+     */
+    val sure: List<SavedVoice> get() = voices.filter { it.confirmed || it.host }
+
     /** Saves [voice] as [name], or adds this episode's hearing of it to what's known. */
     fun with(name: String, voice: FloatArray, episode: String, host: Boolean, confirmed: Boolean, now: Long): VoiceBook {
         val old = voices.firstOrNull { it.name.equals(name, ignoreCase = true) }
@@ -183,21 +189,40 @@ object VoiceNaming {
             }
         }
         recognise(chosen, NameSource.LISTENER)
-        recognise(book.voices, NameSource.SHOW)
+        recognise(book.sure, NameSource.SHOW)
 
-        // 2. Who is heard at the moments a name is tied to: labelled lines, the model's lines, "I'm …".
-        val hosts = clues.people.filter { it.host }.map { it.name }
+        // 2. Who is heard at the moments a name is tied to. The publisher's labels say it outright.
+        val intros = introductions(clues.lines, clues.ads, clues.podcastTitle)
+        val openers = intros.filter { it.opensShow }.map { it.name }
+        val hosts = clues.people.filter { it.host }.map { it.name } + openers
         fun isHost(name: String) = hosts.any { samePerson(it, name) } || mentions(clues.podcastTitle, name) || mentions(clues.author, name)
-        fun place(moments: Map<String, List<Long>>, source: NameSource) {
-            val votes = moments.flatMap { (name, times) ->
-                val heard = times.mapNotNull { summary.voiceAt(it) }
-                heard.groupingBy { it }.eachCount().filter { it.value * 2 > heard.size }.map { (v, n) -> Triple(v, name, n) }
+        class Vote(val voice: Int, val name: String, val weight: Int, val source: NameSource)
+        fun place(votes: List<Vote>) {
+            for (v in votes.sortedWith(compareByDescending<Vote> { isHost(it.name) }.thenByDescending { it.weight })) {
+                if (v.voice !in out && free(v.name)) out[v.voice] = VoiceName(v.name, v.source, isHost(v.name))
             }
-            for ((v, name, _) in votes.sortedByDescending { it.third }) if (v !in out && free(name)) out[v] = VoiceName(name, source, isHost(name))
         }
-        place(clues.lines.filter { it.speaker?.let(::isName) == true }.groupBy({ it.speaker!!.trim() }, { (it.startMs + it.endMs) / 2 }), NameSource.TRANSCRIPT)
-        place(introductions(clues.lines, clues.ads), NameSource.INTRODUCED)
-        place(clues.people.filter { it.spoken.isNotEmpty() }.associate { it.name to it.spoken }, NameSource.TRANSCRIPT)
+        /** The voice with more than half of the weight of what was heard, if there is one. */
+        fun clear(heard: List<Pair<Int, Int>>): Pair<Int, Int>? {
+            val sums = heard.groupBy({ it.first }, { it.second }).mapValues { it.value.sum() }
+            return sums.entries.firstOrNull { it.value * 2 > sums.values.sum() }?.toPair()
+        }
+        val labelled = clues.lines.filter { it.speaker?.let(::isName) == true }.groupBy({ it.speaker!!.trim() }, { (it.startMs + it.endMs) / 2 })
+        place(labelled.mapNotNull { (name, times) ->
+            clear(times.mapNotNull { t -> summary.voiceAt(t)?.let { it to 1 } })?.let { (v, w) -> Vote(v, name, w, NameSource.TRANSCRIPT) }
+        })
+
+        // Then "I'm …" and the model's lines, weighed together: one short introduction alone can fall in
+        // the wrong voice, and a listener's recorded question goes to whichever voice is nearest. So
+        // where the people are known, someone else saying their name isn't one of them.
+        val said = intros.filter { i -> clues.people.isEmpty() || isHost(i.name) || clues.people.any { samePerson(it.name, i.name) } }
+        val names = (clues.people.map { it.name } + said.map { it.name })
+            .fold(emptyList<String>()) { l, n -> if (l.any { samePerson(it, n) }) l else l + n }
+        place(names.mapNotNull { name ->
+            val own = said.filter { samePerson(it.name, name) }.mapNotNull { summary.voiceAt(it.atMs) }
+            val told = clues.people.filter { samePerson(it.name, name) }.flatMap { it.spoken }.mapNotNull { summary.voiceAt(it) }
+            clear(own.map { it to 2 } + told.map { it to 1 })?.let { (v, w) -> Vote(v, name, w, if (v in own) NameSource.INTRODUCED else NameSource.TRANSCRIPT) }
+        })
 
         // 3. One voice and one name left over: they probably belong together.
         val unnamed = (0 until summary.voices).filter { it !in out }
@@ -209,8 +234,8 @@ object VoiceNaming {
 
     /** Names worth offering when the listener names a voice, most likely first. */
     fun suggestions(clues: EpisodeClues, book: VoiceBook): List<String> =
-        (clues.people.map { it.name } + introductions(clues.lines, clues.ads).keys + guests(clues) +
-            book.voices.sortedByDescending { it.episodes.size }.map { it.name })
+        (clues.people.map { it.name } + introductions(clues.lines, clues.ads, clues.podcastTitle).map { it.name } + guests(clues) +
+            book.sure.sortedByDescending { it.episodes.size }.map { it.name })
             .fold(emptyList<String>()) { l, n -> if (l.any { samePerson(it, n) }) l else l + n }
             .take(8)
 
@@ -222,14 +247,14 @@ object VoiceNaming {
         var b = book
         for ((v, n) in names) {
             val voice = summary.centres.getOrNull(v) ?: continue
-            val sure = n.source == NameSource.SHOW ||
-                (n.source == NameSource.TRANSCRIPT || n.source == NameSource.INTRODUCED) && (n.host || n.source == NameSource.INTRODUCED && !mentions(clues.title, n.name))
-            if (sure) b = b.with(n.name, voice, episode, n.host, confirmed = false, now)
+            val heard = n.source == NameSource.SHOW || n.source == NameSource.TRANSCRIPT || n.source == NameSource.INTRODUCED
+            if (heard && (n.host || n.source == NameSource.SHOW)) b = b.with(n.name, voice, episode, n.host, confirmed = false, now)
         }
         return b
     }
 
-    private const val WORD = """\p{Lu}[\p{L}'’.-]*"""
+    /** A word of a name. A full stop only belongs to it after an initial or a title: "I'm Ann Lee. And" ends at Lee. */
+    private const val WORD = """(?:\p{Lu}\.|(?:Dr|Mr|Mrs|Ms|St)\.|\p{Lu}[\p{L}'’-]*)"""
     private val intro = Regex("""\b(?:I'm|I’m|I am|[Mm]y name is|[Mm]y name's)\s+($WORD(?:\s+$WORD){1,2})""")
     private val pair = Regex("""(?=(?<![\p{L}'’-])($WORD\s+$WORD))""")
     private val guestCue = Regex(
@@ -241,20 +266,35 @@ object VoiceNaming {
         "president", "senator", "professor", "doctor", "dr", "mr", "mrs", "ms", "ceo", "today", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
     )
 
-    /** Who says their own full name, and when. Ads are left out: their voices aren't in the show. */
-    internal fun introductions(lines: List<TranscriptSegment>, ads: List<AdSegment>): Map<String, List<Long>> {
-        val out = LinkedHashMap<String, MutableList<Long>>()
-        for (l in lines) {
-            if (!l.timed || l.text.isEmpty()) continue
+    /** Someone saying their own name. [opensShow]: while opening the show, as its host does. */
+    internal data class Introduction(val name: String, val atMs: Long, val opensShow: Boolean)
+
+    /** Before a recorded question: "let's listen", "a question from a listener". */
+    private val callerCue = Regex("""(?i)\b(let's (listen|hear|take a listen)|let’s (listen|hear|take a listen)|(question|voicemail|voice memo|message|call) (from|comes)|callers?|next question|listener (mail|question)s?)\b""")
+    private val openCue = Regex("""(?i)\b(your hosts?|welcome (back )?to)\b""")
+    private const val OPENING_MS = 10 * 60_000L
+
+    /**
+     * Who says their own full name, and when. Ads are left out (their voices aren't in the show),
+     * and so are listeners whose recorded questions are played.
+     */
+    internal fun introductions(lines: List<TranscriptSegment>, ads: List<AdSegment>, podcast: String = ""): List<Introduction> {
+        val out = ArrayList<Introduction>()
+        lines.forEachIndexed { i, l ->
+            if (!l.timed || l.text.isEmpty()) return@forEachIndexed
             for (m in intro.findAll(l.text)) {
-                val at = l.startMs + (l.endMs - l.startMs) * m.range.first / l.text.length
+                // The middle of the words: the start may still be the last speaker.
+                val at = l.startMs + (l.endMs - l.startMs) * (m.range.first + m.range.last) / 2 / l.text.length
                 val name = tidy(m.groupValues[1])
                 if (!isName(name) || name.split(' ').any { it.lowercase() in notNames } || ads.any { at in it }) continue
-                val key = out.keys.firstOrNull { samePerson(it, name) } ?: name
-                out.getOrPut(key) { mutableListOf() } += at
+                val before = lines.getOrNull(i - 1)?.text.orEmpty() + " " + l.text.take(m.range.first)
+                val opens = at < OPENING_MS && (openCue.containsMatchIn(l.text) || podcast.isNotBlank() && mentions(before, podcast))
+                if (!opens && callerCue.containsMatchIn(before)) continue
+                out += Introduction(out.firstOrNull { samePerson(it.name, name) }?.name ?: name, at, opens)
             }
         }
-        return out
+        // Two hosts opening the show together: "I'm Ann Lee. And I'm Bo Diaz."
+        return out.map { a -> if (a.opensShow || out.none { it.opensShow && a.atMs - it.atMs in 0..8_000 }) a else a.copy(opensShow = true) }
     }
 
     /** People in the episode's title who are welcomed or introduced as a guest near the start of the transcript. */

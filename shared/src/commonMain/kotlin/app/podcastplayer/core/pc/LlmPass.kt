@@ -264,7 +264,7 @@ object LlmPass {
 
     private val peopleSystem = """
         You work out who speaks in a podcast episode, so its voices can be labelled with names.
-        List only people who speak in the episode itself: its hosts and guests. Leave out people who are only talked about, and voices in ads.
+        List only people who speak in the episode itself: its hosts and guests. Leave out people who are only talked about, voices in ads, and listeners whose questions are played or read out.
         Use each person's full name as given in the title, show notes or transcript. Never invent a name; leave a person out if they are not named.
         For each person give up to six numbers of transcript lines that are clearly spoken by that person all the way through. Good ones: a line where they say their own name, a long answer right after they are asked something by name, a question they ask as the interviewer. The transcript has no speaker labels, so think about who asks and who answers, and give fewer lines, or none, rather than guess.
     """.trimIndent()
