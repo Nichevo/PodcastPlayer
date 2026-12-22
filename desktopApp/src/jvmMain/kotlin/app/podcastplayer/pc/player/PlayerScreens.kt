@@ -68,11 +68,13 @@ import app.podcastplayer.core.pc.LlmPass
 import app.podcastplayer.core.pc.PcAd
 import app.podcastplayer.core.pc.PcFiles
 import app.podcastplayer.core.pc.PcResult
-import app.podcastplayer.core.pc.PcSegment
 import app.podcastplayer.core.sync.SyncEpisode
 import app.podcastplayer.core.sync.SyncPodcast
+import app.podcastplayer.core.transcript.CopyLine
+import app.podcastplayer.core.transcript.TranscriptCopy
 import app.podcastplayer.core.transcript.TranscriptSegment
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.awt.Toolkit
@@ -86,6 +88,7 @@ val Accent = Color(0xFF5B52D6)
 val Soft = Color(0xFFF1EFFD)
 val Quiet = Color(0xFF6B6790)
 private val Line = Color(0xFFE6E3F5)
+private val Picked = Color(0xFFD9D4FA)
 private val AdTint = Color(0xFFFFF4E2)
 private val AdText = Color(0xFF8A5A12)
 private val Good = Color(0xFF1E7A4F)
@@ -137,13 +140,17 @@ class EpisodeActions(
             }
             add(ContextMenuItem("Go to $show") { openShow(e.feedUrl) })
             if (e.audioUrl.isNotBlank()) add(ContextMenuItem("Copy audio link") {
-                Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(e.audioUrl), null)
+                copyText(e.audioUrl)
             })
         }
     }
 }
 
 val LocalEpisodeActions = staticCompositionLocalOf<EpisodeActions?> { null }
+
+/** Puts [text] on the clipboard; false when another program is holding it. */
+private fun copyText(text: String): Boolean =
+    runCatching { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null) }.isSuccess
 
 /** Which text box has the keyboard, if any: the player keys (Space, arrows) leave typing alone. */
 object Typing {
@@ -780,9 +787,9 @@ private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player, videos:
     val feedEp by produceState<Result<ParsedEpisode?>?>(null, e.key) {
         value = withContext(Dispatchers.IO) { runCatching { Net.feedEpisode(e.feedUrl, e.guid) } }
     }
-    val feedTx by produceState<List<PcSegment>?>(null, e.key, result) {
+    val feedTx by produceState<List<TranscriptSegment>?>(null, e.key, result) {
         value = if (result != null) emptyList() else withContext(Dispatchers.IO) {
-            runCatching { Net.feedTranscript(e.key, e.feedUrl, e.guid) }.getOrDefault(emptyList()).map { PcSegment(it.startMs, it.endMs, it.text) }
+            runCatching { Net.feedTranscript(e.key, e.feedUrl, e.guid) }.getOrDefault(emptyList())
         }
     }
     var tab by remember(e.key) { mutableStateOf(PaneTab.TRANSCRIPT) }
@@ -846,12 +853,12 @@ private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player, videos:
             PaneTab.TRANSCRIPT -> {
                 val publisher = feedTx
                 when {
-                    r != null -> Transcript(r.segments, r.ads.orEmpty(), pos, isCurrent && now.playing, ::jump, named, remember(r) { VoiceNames.timesMatch(e.key, r) }) { naming = it }
+                    r != null -> Transcript(e, remember(r) { r.segments.map { TranscriptSegment(it.startMs, it.endMs, it.text) } }, r.ads.orEmpty(), pos, isCurrent && now.playing, ::jump, named, remember(r) { VoiceNames.timesMatch(e.key, r) }) { naming = it }
                     publisher == null -> Text("Looking for a transcript…", color = Quiet, fontSize = 13.sp)
                     publisher.isNotEmpty() -> Column {
                         Text("The publisher's transcript. Ads are marked once the helper has processed the episode.", color = Quiet, fontSize = 12.sp)
                         Spacer(Modifier.height(6.dp))
-                        Transcript(publisher, emptyList(), pos, isCurrent && now.playing, ::jump)
+                        Transcript(e, publisher, emptyList(), pos, isCurrent && now.playing, ::jump)
                     }
                     else -> Text(
                         "No transcript for this episode yet. The PC makes one once it has the episode offline (Up Next, once downloaded), " +
@@ -897,47 +904,106 @@ private fun notesText(html: String): String =
 
 @Composable
 private fun Transcript(
-    whole: List<PcSegment>, ads: List<PcAd>, positionMs: Long, follow: Boolean, onJump: (Long) -> Unit,
+    e: SyncEpisode, whole: List<TranscriptSegment>, ads: List<PcAd>, positionMs: Long, follow: Boolean, onJump: (Long) -> Unit,
     named: NamedVoices? = null, timesMatch: Boolean = false, onNameVoice: (Int) -> Unit = {},
 ) {
     // By person when it's known who speaks: a line with two people in it is two lines.
     val people = remember(whole, named, timesMatch) {
-        PeopleTranscript.of(whole.map { TranscriptSegment(it.startMs, it.endMs, it.text) }, named, timesMatch)
+        PeopleTranscript.of(whole, named, timesMatch)
     }
-    val segments = remember(whole, people) { people?.lines?.map { PcSegment(it.startMs, it.endMs, it.text) } ?: whole }
+    val segments = people?.lines ?: whole
     val state = rememberLazyListState()
     val timed = segments.any { it.startMs > 0 }
     val current = if (!timed) -1 else segments.indexOfLast { it.startMs <= positionMs }.coerceAtLeast(0)
-    LaunchedEffect(current, follow) { if (follow && current >= 0) state.animateScrollToItem((current - 2).coerceAtLeast(0)) }
-    LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        itemsIndexed(segments) { i, s ->
-            val ad = ads.firstOrNull { s.startMs >= it.startMs && s.startMs < it.endMs }
-            val bg = when {
-                i == current -> Soft
-                ad != null -> AdTint
-                else -> Color.Transparent
-            }
-            val person = people?.who?.getOrNull(i)
-            if (person != null && (i == 0 || people.who[i - 1] != person)) {
-                Row(
-                    Modifier.padding(top = 8.dp).clickable(enabled = person.fromVoice) { onNameVoice(person.index) }.padding(horizontal = 8.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    PersonBadge(person.label, person.index)
-                    Text("  ${person.label}", color = personColor(person.index), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    // Picking a part to copy: the first line clicked, then the line at its other end.
+    var picking by remember(e.key) { mutableStateOf(false) }
+    var from by remember(e.key, segments) { mutableStateOf<Int?>(null) }
+    var to by remember(e.key, segments) { mutableStateOf<Int?>(null) }
+    val picked = from?.let { a -> val b = to ?: a; minOf(a, b)..maxOf(a, b) }
+    fun adAt(s: TranscriptSegment) = ads.firstOrNull { s.startMs >= it.startMs && s.startMs < it.endMs }
+    fun copy(range: IntRange, heading: List<String>): Boolean = copyText(
+        TranscriptCopy.text(
+            range.map { i -> segments[i].let { s -> CopyLine(s.startMs, s.text, if (adAt(s) != null) "Ad" else people?.who?.getOrNull(i)?.label) } },
+            heading, times = timed && Prefs.value.copyTimes,
+        )
+    )
+    // The list stays put while picking, or the playing line would pull it away.
+    LaunchedEffect(current, follow, picking) { if (follow && !picking && current >= 0) state.animateScrollToItem((current - 2).coerceAtLeast(0)) }
+    Column {
+        CopyBar(
+            picking, picked?.count() ?: 0, timed,
+            onCopyAll = { copy(segments.indices, listOf(e.title, listOfNotNull(e.podcastTitle.ifBlank { null }, longDate(e.publishedAt)).joinToString(" · "))) },
+            onPick = { on -> picking = on; from = null; to = null },
+            onCopyPicked = { picked?.let { copy(it, emptyList()) } == true },
+        )
+        LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            itemsIndexed(segments) { i, s ->
+                val ad = adAt(s)
+                val bg = when {
+                    picked != null && i in picked -> Picked
+                    i == current -> Soft
+                    ad != null -> AdTint
+                    else -> Color.Transparent
                 }
-            }
-            Row(Modifier.fillMaxWidth().background(bg, RoundedCornerShape(8.dp)).clickable(enabled = timed) { onJump(s.startMs) }.padding(8.dp)) {
-                if (timed) Text(clock(s.startMs), color = Quiet, fontSize = 12.sp, modifier = Modifier.width(52.dp))
-                Column {
-                    val firstOfAd = ad != null && (i == 0 || segments[i - 1].startMs < ad.startMs)
-                    if (ad != null && firstOfAd) {
-                        Text("AD · ${hm(ad.endMs - ad.startMs)} · ${adKind(ad.kind)}", color = AdText, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                val person = people?.who?.getOrNull(i)
+                if (person != null && (i == 0 || people.who[i - 1] != person)) {
+                    Row(
+                        Modifier.padding(top = 8.dp).clickable(enabled = person.fromVoice) { onNameVoice(person.index) }.padding(horizontal = 8.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PersonBadge(person.label, person.index)
+                        Text("  ${person.label}", color = personColor(person.index), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
-                    Text(s.text, fontSize = 14.sp, color = if (ad != null) AdText else Color.Unspecified)
+                }
+                Row(Modifier.fillMaxWidth().background(bg, RoundedCornerShape(8.dp)).clickable(enabled = timed || picking) {
+                    if (!picking) onJump(s.startMs)
+                    else if (from == null || to != null) { from = i; to = null } // a third click starts over
+                    else to = i
+                }.padding(8.dp)) {
+                    if (timed) Text(clock(s.startMs), color = Quiet, fontSize = 12.sp, modifier = Modifier.width(52.dp))
+                    Column {
+                        val firstOfAd = ad != null && (i == 0 || segments[i - 1].startMs < ad.startMs)
+                        if (ad != null && firstOfAd) {
+                            Text("AD · ${hm(ad.endMs - ad.startMs)} · ${adKind(ad.kind)}", color = AdText, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text(s.text, fontSize = 14.sp, color = if (ad != null) AdText else Color.Unspecified)
+                    }
                 }
             }
         }
+    }
+}
+
+/** Above the transcript: copy all of it, or pick a part. [lines] is how many are picked. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CopyBar(picking: Boolean, lines: Int, timed: Boolean, onCopyAll: () -> Boolean, onPick: (Boolean) -> Unit, onCopyPicked: () -> Boolean) {
+    val prefs by Prefs.flow.collectAsState()
+    var said by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(said) { if (said != null) { delay(2_500); said = null } }
+    fun tell(ok: Boolean) { said = if (ok) "Copied" else "Couldn't copy, try again" }
+    @Composable
+    fun action(label: String, color: Color = Accent, enabled: Boolean = true, onClick: () -> Unit) = Text(
+        label, color = if (enabled) color else Quiet, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
+        modifier = Modifier.clickable(enabled = enabled, onClick = onClick).padding(vertical = 4.dp),
+    )
+    Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (picking) {
+                action(if (lines == 0) "Copy" else if (lines == 1) "Copy 1 line" else "Copy $lines lines", enabled = lines > 0) {
+                    val ok = onCopyPicked()
+                    tell(ok)
+                    if (ok) onPick(false)
+                }
+                action("Cancel", Quiet) { onPick(false) }
+            } else {
+                action("Copy all") { tell(onCopyAll()) }
+                action("Select part") { said = null; onPick(true) }
+            }
+            if (timed) action(if (prefs.copyTimes) "✓ With times" else "With times", if (prefs.copyTimes) Accent else Quiet) { Prefs.change { it.copy(copyTimes = !it.copyTimes) } }
+            said?.let { Text(it, color = Good, fontSize = 13.sp, maxLines = 1, softWrap = false, modifier = Modifier.padding(vertical = 4.dp)) }
+        }
+        if (picking) Text(if (lines == 0) "Click the first line, then the last." else "Click the last line, or copy.", color = Quiet, fontSize = 12.sp)
     }
 }
 
@@ -1049,6 +1115,8 @@ fun hm(ms: Long): String {
 }
 
 fun speedLabel(s: Float): String = (if (s % 1f == 0f) "%.1f" else "%.2f").format(s).trimEnd('0').let { if (it.endsWith('.')) it + "0" else it } + "x"
+
+private fun longDate(ms: Long): String? = if (ms <= 0) null else SimpleDateFormat("d MMM yyyy").format(Date(ms))
 
 fun date(ms: Long): String? = if (ms <= 0) null else SimpleDateFormat("d MMM").format(Date(ms))
 

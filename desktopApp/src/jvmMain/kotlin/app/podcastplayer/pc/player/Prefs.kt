@@ -44,6 +44,8 @@ data class PlayerPrefs(
     val youtubeAccount: Boolean = true,
     /** Skip ad breaks by themselves (only in offline copies: the ads were found in that very file). */
     val autoSkipAds: Boolean = true,
+    /** Copied transcripts have each paragraph's start time in front of it. */
+    val copyTimes: Boolean = false,
 ) {
     /** How many Up Next episodes get an offline copy (and so their sound and voices measured). */
     val upNextKept: Int get() = keepUpNext ?: if (offlineKeep < 5) offlineKeep else ALL
