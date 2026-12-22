@@ -57,6 +57,8 @@ data class PcJob(
     val reason: String = PcReason.UP_NEXT,
     /** "en" for English-only shows; null lets Whisper detect the language. */
     val language: String? = null,
+    /** The start of the show notes as plain text, which often says who is in the episode. */
+    val notes: String? = null,
 )
 
 @Serializable
@@ -106,6 +108,8 @@ data class PcResult(
     val chapters: List<AutoChapter>? = null,
     /** A few bullet points, one per line. */
     val summary: String? = null,
+    /** Who speaks in the episode, worked out by the model; null when it wasn't asked. */
+    val people: List<PcPerson>? = null,
 ) {
     fun toJson(): String = PcFiles.json.encodeToString(serializer(), this)
 

@@ -1,6 +1,7 @@
 package app.podcastplayer.pc
 
 import app.podcastplayer.core.ads.AdDetector
+import app.podcastplayer.core.export.HtmlText
 import app.podcastplayer.core.insights.AutoChapter
 import app.podcastplayer.core.insights.AutoChapters
 import app.podcastplayer.core.pc.GpuPause
@@ -9,14 +10,15 @@ import app.podcastplayer.core.pc.LlmPass
 import app.podcastplayer.core.pc.PcAd
 import app.podcastplayer.core.pc.PcFiles
 import app.podcastplayer.core.pc.PcJob
+import app.podcastplayer.core.pc.PcPerson
 import app.podcastplayer.core.pc.PcQueue
 import app.podcastplayer.core.pc.PcReason
 import app.podcastplayer.core.pc.PcResult
 import app.podcastplayer.core.pc.PcSegment
 import app.podcastplayer.core.pc.PcStatus
 import app.podcastplayer.core.pc.PcWanted
-import app.podcastplayer.core.transcript.Transcripts
 import app.podcastplayer.core.transcript.TranscriptSegment
+import app.podcastplayer.core.transcript.Transcripts
 import app.podcastplayer.pc.player.Net
 import app.podcastplayer.pc.player.Offline
 import kotlinx.coroutines.CoroutineScope
@@ -82,6 +84,9 @@ class Engine {
      * plays) and kept on the PC only.
      */
     @Volatile var ownJobs: () -> List<OwnJob> = { emptyList() }
+
+    /** Episodes (the top of the PC's Up Next) worth going back to when they were read before the model was asked who's in them. */
+    @Volatile var nameJobs: () -> List<PcJob> = { emptyList() }
 
     /** Work the PC does for itself: transcribe [audio] (an offline copy or a saved video) into [resultFile]. */
     class OwnJob(val job: PcJob, val audio: File, val resultFile: File)
@@ -213,6 +218,7 @@ class Engine {
         }
         val job = pending.firstOrNull()
         if (job == null) {
+            if (namePeople(dropbox, now)) return 0
             // Nothing to do: give the graphics memory back after a while.
             if (server?.running == true && now - serverIdleSince > IDLE_UNLOAD_MS) server?.stop()
             publishStatus(dropbox)
@@ -305,7 +311,7 @@ class Engine {
                 fromBackup = fromBackup, model = m.id, createdAt = System.currentTimeMillis(),
                 computeMs = computeMs, audioMs = durationMs,
                 segments = merged.map { PcSegment(it.startMs, it.endMs, it.text) },
-                llmModel = insights?.model, ads = insights?.ads, chapters = insights?.chapters, summary = insights?.summary,
+                llmModel = insights?.model, ads = insights?.ads, chapters = insights?.chapters, summary = insights?.summary, people = insights?.people,
             )
             runCatching { AppFiles.writeAtomic(own?.resultFile ?: File(AppFiles.results, "${job.key}.json"), out.toJson()) }
             Net.resultArrived()
@@ -361,7 +367,7 @@ class Engine {
         else -> null
     }
 
-    private class Insights(val model: String, val ads: List<PcAd>, val chapters: List<AutoChapter>, val summary: String?)
+    private class Insights(val model: String, val ads: List<PcAd>, val people: List<PcPerson>?, val chapters: List<AutoChapter>, val summary: String?)
 
     /**
      * Has the Ollama model read the transcript: ad breaks first (the chapters keep clear of them),
@@ -376,6 +382,7 @@ class Engine {
             found += LlmPass.parseAds(ask(model, LlmPass.adAsk(w, job.podcastTitle, job.title)), w, lines)
         }
         val ads = LlmPass.mergeAds(found, AdDetector.detect(lines))
+        val people = askPeople(model, job, lines, ads)
         val chunks = AutoChapters.chunks(lines, LlmPass.adsForChapters(ads), durationMs)
         val notes = chunks.mapIndexed { i, c ->
             _ui.update { it.copy(workingStep = "Naming chapters ($model)", workingProgress = i.toFloat() / chunks.size) }
@@ -387,7 +394,60 @@ class Engine {
         log("Read with $model: ${ads.size} ad breaks, ${chunks.size} chapters in ${(System.currentTimeMillis() - started) / 1000} s")
         // Give the graphics memory back now rather than holding the model for minutes after the last ask.
         ollama.unloadOurs()
-        return Insights(model, ads, LlmPass.chapters(chunks, notes), summary)
+        return Insights(model, ads, people, LlmPass.chapters(chunks, notes), summary)
+    }
+
+    /** Who speaks in the episode, for naming its voices. Null if the model couldn't say; the rest of the reading matters more. */
+    private fun askPeople(model: String, job: PcJob, lines: List<TranscriptSegment>, ads: List<PcAd>): List<PcPerson>? {
+        _ui.update { it.copy(workingStep = "Working out who's talking ($model)", workingProgress = 1f) }
+        val notes = job.notes ?: runCatching { Net.feedEpisode(job.feedUrl, job.guid)?.showNotesHtml?.let { HtmlText.toMarkdown(it).take(LlmPass.NOTES_CHARS) } }.getOrNull()
+        return try {
+            LlmPass.parsePeople(ask(model, LlmPass.peopleAsk(lines, ads, job.podcastTitle, job.title, notes)), lines, ads, job.podcastTitle, job.title, notes)
+        } catch (e: LlmStopped) {
+            throw e
+        } catch (e: IOException) {
+            log("Ollama couldn't say who's talking: ${e.message}")
+            null
+        }
+    }
+
+    /**
+     * With nothing else to do: one short question about an Up Next episode that was read before
+     * the model was asked who's in it. Each episode is only gone back to once. True if one was done.
+     */
+    private fun namePeople(dropbox: Dropbox, now: Long): Boolean {
+        if (!config.llmEnabled) return false
+        for (job in runCatching { nameJobs() }.getOrDefault(emptyList())) {
+            val file = File(AppFiles.results, "${job.key}.json").takeIf { it.exists() } ?: continue
+            val retry = "people-${job.key}"
+            if (failedAt[retry]?.let { now - it < PcQueue.RETRY_MS } == true) continue
+            val r = runCatching { PcResult.parse(file.readText()) }.getOrNull() ?: continue
+            if (r.llmModel == null || r.people != null) continue
+            if (now - lastOllamaCheck > OLLAMA_CHECK_MS) refreshOllama()
+            val model = _ui.value.llmModel ?: return false
+            _ui.update { it.copy(workingTitle = job.title.ifBlank { "Untitled episode" }) }
+            try {
+                val lines = r.segments.map { TranscriptSegment(it.startMs, it.endMs, it.text) }
+                val people = askPeople(model, job, lines, r.ads.orEmpty())
+                ollama.unloadOurs()
+                if (people == null) { failedAt[retry] = now; return true }
+                val out = r.copy(people = people)
+                // The phone needs it too when the transcript it has came from here.
+                if (Done.has(job.key)) dropbox.write(PcFiles.result(job.key), out.toJson())
+                AppFiles.writeAtomic(file, out.toJson())
+                Net.resultArrived()
+                log("Named ${people.size} people in ${job.title}")
+            } catch (e: LlmStopped) {
+                // Paused: asked again afterwards.
+            } catch (e: IOException) {
+                failedAt[retry] = now
+                log("Couldn't save who's talking in ${job.title}: ${e.message}")
+            } finally {
+                _ui.update { it.copy(workingTitle = null, workingStep = null, workingProgress = 0f) }
+            }
+            return true
+        }
+        return false
     }
 
     /** One request to Ollama, marked busy for Forge; stops before starting if a pause is on. */

@@ -362,6 +362,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val soundWork = repo.sound.work
 
+    /** Goes up when a voice is named, here or on the PC. */
+    val voiceNamesVersion = repo.voiceNames.version
+
+    suspend fun nameVoices(
+        episodeId: Long, summary: app.podcastplayer.core.audio.VoiceSummary, lines: List<app.podcastplayer.data.TranscriptSegmentEntity>,
+        ads: List<app.podcastplayer.core.ads.AdSegment>,
+    ) = repo.voiceNames.name(episodeId, summary, lines, ads)
+
+    fun chooseVoiceName(episodeId: Long, voices: app.podcastplayer.core.audio.NamedVoices, voice: Int, name: String, remember: Boolean) {
+        scope.launch { repo.voiceNames.choose(episodeId, voices, voice, name, remember) }
+    }
+
+    private var samplePlayer: android.media.MediaPlayer? = null
+    private var sampleStop: kotlinx.coroutines.Job? = null
+
+    /** Plays a few seconds of a downloaded episode beside the player, which keeps its place (and is paused). */
+    fun hearSample(episodeId: Long, fromMs: Long) {
+        stopSample()
+        sampleStop = scope.launch {
+            val path = repo.db.episodes().get(episodeId)?.downloadPath ?: return@launch
+            player.pause()
+            val mp = android.media.MediaPlayer()
+            samplePlayer = mp
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { mp.setDataSource(path); mp.prepare() }
+                mp.seekTo(fromMs, android.media.MediaPlayer.SEEK_CLOSEST)
+                mp.start()
+                kotlinx.coroutines.delay(app.podcastplayer.core.audio.NamedVoices.SAMPLE_MS)
+            } catch (e: java.io.IOException) {
+                // The file went away: nothing to hear.
+            } finally {
+                mp.release()
+                if (samplePlayer === mp) samplePlayer = null
+            }
+        }
+    }
+
+    fun stopSample() { sampleStop?.cancel(); sampleStop = null }
+
     /** Measures a downloaded episode's sound now (the player also does this when it starts playing). */
     fun measureSound(episodeId: Long, anyNetwork: Boolean = false) {
         repo.sound.measureLater(episodeId, anyNetwork)

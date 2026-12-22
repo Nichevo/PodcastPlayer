@@ -11,7 +11,31 @@ data class VoiceTurn(val startMs: Long, val endMs: Long, val voice: Int) {
     companion object { const val AD = -1 }
 }
 
-data class VoiceSummary(val turns: List<VoiceTurn>, val voices: Int) {
+data class VoiceSummary(
+    val turns: List<VoiceTurn>,
+    val voices: Int,
+    /** Each voice's average voiceprint, by voice; empty when voices were only guessed from their tone. */
+    val centres: List<FloatArray> = emptyList(),
+) {
+    /** The show voice heard at [ms], or null (nobody, or an ad). */
+    fun voiceAt(ms: Long): Int? = turnAt(ms)?.voice?.takeIf { it >= 0 }
+
+    private fun turnAt(ms: Long): VoiceTurn? {
+        val i = turns.binarySearch { if (it.endMs <= ms) -1 else if (it.startMs > ms) 1 else 0 }
+        return turns.getOrNull(i)
+    }
+
+    /** Who (or [VoiceTurn.AD]) is heard longest between two times, or null if nobody is. */
+    fun mostlyAt(startMs: Long, endMs: Long): Int? {
+        var i = turns.binarySearch { if (it.endMs <= startMs) -1 else 1 }.let { if (it < 0) -it - 1 else it }
+        val heard = HashMap<Int, Long>()
+        while (i < turns.size && turns[i].startMs < endMs) {
+            val t = turns[i++]
+            heard[t.voice] = (heard[t.voice] ?: 0) + minOf(t.endMs, endMs) - maxOf(t.startMs, startMs)
+        }
+        return heard.maxByOrNull { it.value }?.key
+    }
+
     /** Talk time per voice (index = voice), then ads last. */
     fun talkMs(): List<Long> = List(voices) { v -> turns.filter { it.voice == v }.sumOf { it.endMs - it.startMs } }
     val adMs: Long get() = turns.filter { it.voice == VoiceTurn.AD }.sumOf { it.endMs - it.startMs }
@@ -75,7 +99,8 @@ object Voices {
         val labels = IntArray(spans.size) { -2 }
         talk.forEachIndexed { i, idx -> labels[idx] = order.indexOf(group[i]) }
         spans.forEachIndexed { i, (a, b) -> if (ads.any { (a + b) / 2 in it }) labels[i] = VoiceTurn.AD }
-        return VoiceSummary(turns(spans, labels), k)
+        val centres = order.map { g -> VoiceGroups.centre(talk.indices.filter { group[it] == g }.map { prints.prints[talk[it]]!! }) }
+        return VoiceSummary(turns(spans, labels), k, centres)
     }
 
     /** Joins neighbouring stretches of the same voice; quiet stretches (label -2) take their neighbour's. */

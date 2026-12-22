@@ -144,6 +144,7 @@ class PlayerConnection(private val context: Context) {
         }
     }
 
+    fun pause() { controller?.pause() }
     fun seekTo(ms: Long) { controller?.seekTo(ms); publish() }
     fun skipBack() { controller?.seekBack(); publish() }
     fun skipForward() { controller?.seekForward(); publish() }

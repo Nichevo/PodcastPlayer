@@ -4,6 +4,7 @@ import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,11 +24,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -40,9 +40,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +49,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
@@ -58,6 +58,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.podcastplayer.core.audio.NamedVoices
+import app.podcastplayer.core.audio.PeopleTranscript
 import app.podcastplayer.core.export.HtmlText
 import app.podcastplayer.core.feed.ParsedEpisode
 import app.podcastplayer.core.feed.ParsedPodcast
@@ -69,6 +71,7 @@ import app.podcastplayer.core.pc.PcResult
 import app.podcastplayer.core.pc.PcSegment
 import app.podcastplayer.core.sync.SyncEpisode
 import app.podcastplayer.core.sync.SyncPodcast
+import app.podcastplayer.core.transcript.TranscriptSegment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -789,6 +792,17 @@ private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player, videos:
     // other episode playing, and the seek landed in that one.
     fun jump(ms: Long) { if (isCurrent) player.seekTo(ms) else { player.play(e); if (player.now.value.episode?.key == e.key) player.seekTo(ms) } }
 
+    val heard = rememberSound(e, result)
+    var naming by remember(e.key) { mutableStateOf<Int?>(null) }
+    val talk = rememberCoroutineScope()
+    val named = heard.named
+    val asked = naming
+    if (named != null && asked != null && named.canName(asked)) VoiceNameDialog(
+        named, asked, onHear = { naming = null; jump(it) },
+        onName = { name, keep -> naming = null; talk.launch(Dispatchers.IO) { VoiceNames.choose(e, named, asked, name, keep) } },
+        onDismiss = { naming = null },
+    )
+
     Column(Modifier.width(400.dp).fillMaxHeight().background(Color.White).padding(start = 20.dp, end = 20.dp, bottom = 20.dp, top = 4.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(onClick = { Prefs.change { it.copy(paneHidden = true) } }) { Text("Hide panel ›", color = Quiet, fontSize = 12.sp) }
@@ -832,7 +846,7 @@ private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player, videos:
             PaneTab.TRANSCRIPT -> {
                 val publisher = feedTx
                 when {
-                    r != null -> Transcript(r.segments, r.ads.orEmpty(), pos, isCurrent && now.playing, ::jump)
+                    r != null -> Transcript(r.segments, r.ads.orEmpty(), pos, isCurrent && now.playing, ::jump, named, remember(r) { VoiceNames.timesMatch(e.key, r) }) { naming = it }
                     publisher == null -> Text("Looking for a transcript…", color = Quiet, fontSize = 13.sp)
                     publisher.isNotEmpty() -> Column {
                         Text("The publisher's transcript. Ads are marked once the helper has processed the episode.", color = Quiet, fontSize = 12.sp)
@@ -854,7 +868,7 @@ private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player, videos:
                 val feedChapters = feedEp?.getOrNull()?.inlineChapters.orEmpty().map { AutoChapter((it.startSeconds * 1000).toLong(), it.title) }
                 Chapters(r?.chapters?.takeIf { it.isNotEmpty() } ?: feedChapters, pos, ::jump)
             }
-            PaneTab.SOUND -> EpisodeSound(e.key, r, pos, (e.durationMs ?: 0), ::jump)
+            PaneTab.SOUND -> EpisodeSound(e, heard, pos, (e.durationMs ?: 0), ::jump) { naming = it }
             PaneTab.NOTES -> Notes(feedEp)
         }
     }
@@ -882,7 +896,15 @@ private fun notesText(html: String): String =
         .replace(Regex("""(?m)^- """), "• ")
 
 @Composable
-private fun Transcript(segments: List<PcSegment>, ads: List<PcAd>, positionMs: Long, follow: Boolean, onJump: (Long) -> Unit) {
+private fun Transcript(
+    whole: List<PcSegment>, ads: List<PcAd>, positionMs: Long, follow: Boolean, onJump: (Long) -> Unit,
+    named: NamedVoices? = null, timesMatch: Boolean = false, onNameVoice: (Int) -> Unit = {},
+) {
+    // By person when it's known who speaks: a line with two people in it is two lines.
+    val people = remember(whole, named, timesMatch) {
+        PeopleTranscript.of(whole.map { TranscriptSegment(it.startMs, it.endMs, it.text) }, named, timesMatch)
+    }
+    val segments = remember(whole, people) { people?.lines?.map { PcSegment(it.startMs, it.endMs, it.text) } ?: whole }
     val state = rememberLazyListState()
     val timed = segments.any { it.startMs > 0 }
     val current = if (!timed) -1 else segments.indexOfLast { it.startMs <= positionMs }.coerceAtLeast(0)
@@ -894,6 +916,16 @@ private fun Transcript(segments: List<PcSegment>, ads: List<PcAd>, positionMs: L
                 i == current -> Soft
                 ad != null -> AdTint
                 else -> Color.Transparent
+            }
+            val person = people?.who?.getOrNull(i)
+            if (person != null && (i == 0 || people.who[i - 1] != person)) {
+                Row(
+                    Modifier.padding(top = 8.dp).clickable(enabled = person.fromVoice) { onNameVoice(person.index) }.padding(horizontal = 8.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PersonBadge(person.label, person.index)
+                    Text("  ${person.label}", color = personColor(person.index), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
             Row(Modifier.fillMaxWidth().background(bg, RoundedCornerShape(8.dp)).clickable(enabled = timed) { onJump(s.startMs) }.padding(8.dp)) {
                 if (timed) Text(clock(s.startMs), color = Quiet, fontSize = 12.sp, modifier = Modifier.width(52.dp))
@@ -958,7 +990,7 @@ private fun PlayerBar(now: NowPlaying, player: Player) {
                 Text(e.title, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val dur = now.durationMs.coerceAtLeast(1)
                 val pos = dragging?.let { (it * dur).toLong() } ?: now.positionMs
-                val sound = rememberSound(e.key, result)
+                val sound = rememberSound(e, result)
                 sound.profile?.let { SoundStrip(it, sound.voices, sound.ads, now.durationMs, Modifier.padding(top = 4.dp)) }
                 Slider(
                     value = (pos.toFloat() / dur).coerceIn(0f, 1f),

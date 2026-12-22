@@ -277,7 +277,7 @@ internal object VoiceGroups {
         return done
     }
 
-    private fun centre(vs: List<FloatArray>): FloatArray {
+    fun centre(vs: List<FloatArray>): FloatArray {
         val c = FloatArray(vs[0].size)
         for (v in vs) for (d in c.indices) c[d] += v[d]
         return VoicePrints.unit(c)

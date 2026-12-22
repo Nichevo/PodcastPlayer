@@ -2,6 +2,7 @@ package app.podcastplayer.export
 
 import android.content.Context
 import app.podcastplayer.PodcastApp
+import app.podcastplayer.core.audio.VoiceBook
 import app.podcastplayer.core.insights.AutoChapters
 import app.podcastplayer.core.pc.LlmPass
 import app.podcastplayer.core.pc.PcAd
@@ -242,6 +243,17 @@ object PhoneSync {
                     podById[q.episode.podcastId]?.let { pod -> q.episode to pod }
                 })
             }
+
+            // 7. Voices known by name, both ways: a host named on one device is known on the other.
+            runCatching {
+                val theirs = VoiceBook.parseAll(target.readText(SyncFiles.PC_VOICES)).orEmpty()
+                val mine = VoiceBook.allToJson(repo.voiceNames.exchange(theirs, db.podcasts().all()))
+                val sig = mine.hashCode().toString()
+                if (sig != p.getString("voices_sig", null)) {
+                    target.write(SyncFiles.PHONE_VOICES, mine.toByteArray())
+                    p.edit().putString("voices_sig", sig).apply()
+                }
+            }
             Outcome(applied, fresh.size, upNextTaken)
         }
     }
@@ -276,6 +288,7 @@ object PhoneSync {
                 ads = if (onFile) store.ads(e.id).map { PcAd(it.startMs, it.endMs, LlmPass.KIND_SPONSOR, it.confidence) } else null,
                 chapters = insight?.let { AutoChapters.decode(it.chaptersJson) }?.takeIf { it.isNotEmpty() && onFile },
                 summary = insight?.summary,
+                people = app.repository.voiceNames.people(e.id),
             )
             target.write(SyncFiles.transcript(key), result.toJson().toByteArray())
             p.edit().putString("shared_tx", (sent + now).entries.joinToString("\n") { "${it.key}=${it.value}" }).apply()
