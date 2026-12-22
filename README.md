@@ -112,6 +112,7 @@ platforms can reuse the core later.
 - **Who's talking**: the player's Sound page tells speakers apart with a small speaker recognition
   model, [WeSpeaker CAM++](https://github.com/wenet-e2e/wespeaker) (VoxCeleb, CC BY 4.0), run on the
   device with ONNX Runtime. The model (29 MB) downloads once, by itself on Wi-Fi only.
+  Whatever is in the player and the top of Up Next is measured by itself once downloaded, on the phone and the PC.
 - **Names for the voices**: from people saying their own name, the episode title, the feed's person tags,
   or the PC's language model. A show's hosts are remembered by voice, so later episodes know them
   without being told. Tap a name to correct it. With "Sync with the PC player" on, saved voices are shared

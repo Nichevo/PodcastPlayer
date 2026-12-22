@@ -47,8 +47,14 @@ object Offline {
 
     /** Takes over a file the helper finished with. False if it couldn't be moved. */
     fun adopt(key: String, audio: File): Boolean = runCatching {
-        file(key)?.delete()
-        Files.move(audio.toPath(), File(AppFiles.offline, "$key.${audio.extension.ifBlank { "mp3" }}").toPath(), StandardCopyOption.REPLACE_EXISTING)
+        // Not while its sound is being measured: Windows won't replace a file that's being read.
+        synchronized(Sound) {
+            val old = file(key)
+            val sameFile = old?.length() == audio.length()
+            old?.delete()
+            Files.move(audio.toPath(), File(AppFiles.offline, "$key.${audio.extension.ifBlank { "mp3" }}").toPath(), StandardCopyOption.REPLACE_EXISTING)
+            if (old != null && !sameFile) Sound.forget(key)
+        }
         _have.value = scan()
         true
     }.getOrDefault(false)

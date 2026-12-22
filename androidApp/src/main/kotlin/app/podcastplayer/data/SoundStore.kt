@@ -11,6 +11,7 @@ import app.podcastplayer.core.audio.VoiceModelFile
 import app.podcastplayer.core.audio.VoicePrintMaker
 import app.podcastplayer.core.audio.VoicePrints
 import app.podcastplayer.transcribe.AudioDecoder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,6 +20,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -49,6 +52,8 @@ class SoundStore(private val db: AppDatabase, private val context: Context) {
     /** Measurements started in the background outlive the screen or worker that asked for them. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val asked = mutableSetOf<Long>()
+    /** When an episode was last tried and still isn't complete (no voice model yet, unreadable file). */
+    private val triedAt = java.util.concurrent.ConcurrentHashMap<Long, Long>()
 
     private fun file(id: Long) = File(File(filesDir, "sound").apply { mkdirs() }, "$id.bin")
 
@@ -102,7 +107,7 @@ class SoundStore(private val db: AppDatabase, private val context: Context) {
                 try {
                     AudioDecoder(audio).decode(
                         chunkSamples = AudioDecoder.RATE * 10,
-                        isStopped = { false },
+                        isStopped = { !isActive },
                         onProgress = { pos ->
                             if (durationMs > 0 && pos - last > 30_000) {
                                 last = pos
@@ -121,6 +126,8 @@ class SoundStore(private val db: AppDatabase, private val context: Context) {
                             true
                         },
                     )
+                    // Stopped part way: half a measurement would look like a whole one.
+                    ensureActive()
                     val profile = analyzer.result()
                     if (profile.seconds > 0) {
                         withContext(Dispatchers.IO) {
@@ -139,6 +146,35 @@ class SoundStore(private val db: AppDatabase, private val context: Context) {
                 }
             }
         }
+    }
+
+    /**
+     * Measures what's in the player and the first few downloaded episodes of Up Next, one after
+     * another, including ones measured before there were voiceprints. An episode that can't be
+     * finished is left alone for an hour.
+     */
+    suspend fun measureAhead(playing: () -> Long?) {
+        while (true) {
+            val now = System.currentTimeMillis()
+            val next = (listOfNotNull(playing()) + db.queue().ids().take(AHEAD)).firstOrNull { id ->
+                !complete(id) && (triedAt[id]?.let { now - it > RETRY_MS } ?: true) &&
+                    db.episodes().get(id)?.let { e -> e.downloadState == DownloadState.DONE && e.downloadPath?.let { File(it).exists() } == true } == true
+            } ?: return
+            try {
+                measure(next)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("SoundStore", "Couldn't measure an episode", e)
+            }
+            if (complete(next)) triedAt.remove(next) else triedAt[next] = System.currentTimeMillis()
+        }
+    }
+
+    private companion object {
+        /** Up Next episodes (from the top) measured before they're opened. */
+        const val AHEAD = 5
+        const val RETRY_MS = 60 * 60_000L
     }
 
     private fun save(f: File, bytes: ByteArray) {

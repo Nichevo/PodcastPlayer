@@ -72,6 +72,7 @@ import app.podcastplayer.pc.player.NewEpisodes
 import app.podcastplayer.pc.player.Offline
 import app.podcastplayer.pc.player.Player
 import app.podcastplayer.pc.player.PlayerApp
+import app.podcastplayer.pc.player.Sound
 import app.podcastplayer.pc.player.StatsData
 import app.podcastplayer.pc.player.SyncLoop
 import app.podcastplayer.pc.player.Typing
@@ -82,6 +83,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.awt.Desktop
 import java.io.File
@@ -155,6 +157,7 @@ fun main() = application {
                 .map { (e, f, out) -> Engine.OwnJob(job(e), f, out) }
         }
         Offline.start(library, scope) { player.now.value.episode?.key }
+        Sound.start(library, scope, player.now.map { it.episode?.key })
     }
     var visible by remember { mutableStateOf(true) }
     val ui by engine.ui.collectAsState()
