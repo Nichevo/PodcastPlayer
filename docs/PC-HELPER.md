@@ -149,7 +149,9 @@ The helper is also a player. Its window has Up Next, New, Videos, Podcasts, Disc
 Stats, Processing and Settings pages, a player
 bar and an episode pane with the transcript (follows along, click a line to jump), summary, chapters
 and show notes. Episodes the PC hasn't processed show the publisher's transcript when the feed links
-one. Audio plays through the bundled ffmpeg, which keeps voices natural at any speed.
+one. *Copy all* above the transcript puts it on the clipboard, in paragraphs with the speakers' names
+where they're known; *Select part* copies from one clicked line to another. Audio plays through the bundled ffmpeg,
+which keeps voices natural at any speed.
 
 - **New** lists recent episodes from the phone's subscriptions (two weeks by default), read from the
   feeds every three hours (or with *Check now*). Filters: search, played, already in Up Next, "my
