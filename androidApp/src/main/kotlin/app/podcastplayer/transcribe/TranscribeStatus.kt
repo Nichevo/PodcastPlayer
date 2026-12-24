@@ -13,7 +13,7 @@ import app.podcastplayer.data.AppSettings
  * Settings > Transcripts & ads status card.
  */
 object TranscribeStatus {
-    enum class RowState { READY, PUBLISHER, WORKING, WAITING, NOT_DOWNLOADED, FAILED }
+    enum class RowState { READY, PUBLISHER, WORKING, WAITING, NOT_DOWNLOADED, FAILED, DELETED }
 
     data class Row(
         val episodeId: Long,
@@ -71,6 +71,7 @@ object TranscribeStatus {
                     RowState.WORKING to (if (live.redoingForAds) "Transcribing on the phone to find ads" else "Transcribing") +
                         " · ${(live.progress * 100).toInt()}%"
                 en.have == Have.ON_DEVICE -> RowState.READY to listOfNotNull("Transcript ready", adText).joinToString(" · ")
+                en.have == Have.DELETED -> RowState.DELETED to "You deleted the transcript"
                 !en.downloaded && en.have != Have.FEED -> RowState.NOT_DOWNLOADED to "Not downloaded yet, so it can't be transcribed"
                 en.have == Have.FEED && en.need == Need.UPGRADE -> RowState.PUBLISHER to listOfNotNull(
                     "Publisher transcript",
@@ -94,7 +95,8 @@ object TranscribeStatus {
         }
 
         fun ready(t: Tier): Pair<Int, Int> {
-            val list = entries.filter { it.tier == t }
+            // One you deleted isn't waited for.
+            val list = entries.filter { it.tier == t && it.have != Have.DELETED }
             // "Ready" means: readable now, and checked for ads where that was wanted.
             return list.count { it.have == Have.ON_DEVICE || (it.have == Have.FEED && it.need == Need.NONE) } to list.size
         }

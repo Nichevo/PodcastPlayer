@@ -103,13 +103,15 @@ class TranscriptStore(private val db: AppDatabase, private val repo: Repository)
         db.ads().clear(episodeId)
     }
 
-    suspend fun delete(episodeId: Long) = withContext(Dispatchers.IO) {
+    /** [keepAway]: the listener doesn't want it, so it isn't made again, or taken from the PC, until they ask. */
+    suspend fun delete(episodeId: Long, keepAway: Boolean = false) = withContext(Dispatchers.IO) {
         val sql = db.openHelper.writableDatabase
         db.runInTransaction(Runnable {
             sql.execSQL("DELETE FROM transcript_fts WHERE docid IN (SELECT id FROM transcript_segments WHERE episodeId = ?)", arrayOf(episodeId))
             sql.execSQL("DELETE FROM transcript_segments WHERE episodeId = ?", arrayOf(episodeId))
         })
-        db.transcripts().delete(episodeId)
+        if (keepAway) db.transcripts().upsert(TranscriptEntity(episodeId, TranscriptStatus.DELETED))
+        else db.transcripts().delete(episodeId)
         db.ads().clear(episodeId)
     }
 

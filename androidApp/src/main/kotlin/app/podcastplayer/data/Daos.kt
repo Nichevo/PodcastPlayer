@@ -469,6 +469,10 @@ interface TranscriptDao {
     @Query("DELETE FROM transcripts WHERE episodeId = :episodeId")
     suspend fun delete(episodeId: Long)
 
+    /** The listener wants a transcript after all: one they deleted counts as never made. */
+    @Query("DELETE FROM transcripts WHERE episodeId = :episodeId AND status = 5")
+    suspend fun forgetDeleted(episodeId: Long)
+
     /** Work interrupted by a crash or reboot goes back in the queue. */
     @Query("UPDATE transcripts SET status = 1 WHERE status = 2")
     suspend fun requeueStuck()

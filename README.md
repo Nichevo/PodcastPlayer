@@ -108,7 +108,8 @@ platforms can reuse the core later.
 - **On-device transcription**: free and private, using [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
   (MIT) built into the app. Pick and download a model in Settings (Tiny, Base, Small, or a
   multilingual Base). Downloaded episodes are transcribed in the background, Up Next first,
-  only while charging by default; "Transcribe" on an episode does it right away.
+  only while charging by default; "Transcribe" on an episode does it right away. A transcript you
+  delete isn't made again until you ask for it.
 - **Who's talking**: the player's Sound page tells speakers apart with a small speaker recognition
   model, [WeSpeaker CAM++](https://github.com/wenet-e2e/wespeaker) (VoxCeleb, CC BY 4.0), run on the
   device with ONNX Runtime. The model (29 MB) downloads once, by itself on Wi-Fi only.

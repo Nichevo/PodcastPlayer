@@ -229,6 +229,8 @@ object TranscriptStatus {
     const val WORKING = 2
     const val DONE = 3
     const val FAILED = 4
+    /** Deleted by the listener, so it isn't made again until they ask for it. */
+    const val DELETED = 5
 }
 
 /** One row per episode that has, or is getting, a transcript. */

@@ -69,6 +69,7 @@ import app.podcastplayer.core.transcript.WhisperModel
 import app.podcastplayer.core.transcript.WhisperModels
 import app.podcastplayer.data.ClipEntity
 import app.podcastplayer.data.TranscriptHit
+import app.podcastplayer.transcribe.PartialTranscripts
 import app.podcastplayer.transcribe.TranscribeQueue
 import app.podcastplayer.transcribe.TranscribeStatus
 import app.podcastplayer.transcribe.Transcription
@@ -459,6 +460,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun transcribeOnDevice(episodeId: Long) = scope.launch {
         val e = repo.db.episodes().get(episodeId) ?: return@launch
+        // Asked for: also when it has to wait for a model or a download, it may be made again.
+        repo.db.transcripts().forgetDeleted(episodeId)
         val model = WhisperModels.byId(settings.value.whisperModel)
         when {
             !WhisperModelStore.isInstalled(getApplication(), model) ->
@@ -474,7 +477,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun deleteTranscript(episodeId: Long) = scope.launch { repo.transcripts.delete(episodeId); say("Transcript deleted") }
+    fun deleteTranscript(episodeId: Long) = scope.launch {
+        repo.transcripts.delete(episodeId, keepAway = true)
+        PartialTranscripts.delete(getApplication(), episodeId)
+        say("Transcript deleted. It won't be made again unless you ask.")
+    }
 
     fun stopTranscription() = scope.launch {
         Transcription.stop(getApplication())
