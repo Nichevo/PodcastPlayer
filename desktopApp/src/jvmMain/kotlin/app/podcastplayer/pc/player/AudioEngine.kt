@@ -95,28 +95,73 @@ class AudioEngine {
         startMs = fromMs
         val gen = ++generation
         _state.update { it.copy(playing = true, positionMs = fromMs, ended = false, error = null) }
+        thread = Thread({ run(src, fromMs, speed, gen) }, "audio").apply { isDaemon = true; start() }
+    }
+
+    private fun run(src: String, fromMs: Long, speed: Float, gen: Int) {
+        val stream = src.startsWith("http", ignoreCase = true)
+        val straightThere = stream && fromMs > NEAR_START_MS && steady(src, fromMs, gen)
         val cmd = buildList {
             add(Ffmpeg.tool("ffmpeg")); add("-nostdin"); add("-hide_banner"); add("-loglevel"); add("error")
-            if (src.startsWith("http", ignoreCase = true)) {
-                add("-user_agent"); add("PodcastPlayer"); add("-reconnect"); add("1"); add("-reconnect_streamed"); add("1")
-                // A connection that goes quiet is picked up again after 15 s; without this it stayed silent for good.
-                add("-rw_timeout"); add("15000000")
+            if (stream) {
+                addAll(NETWORK); add("-reconnect"); add("1"); add("-reconnect_streamed"); add("1")
             }
-            add("-ss"); add(String.format(Locale.ROOT, "%.3f", fromMs / 1000.0))
+            if (straightThere) { add("-fflags"); add("+fastseek") }
+            add("-ss"); add(seconds(fromMs))
             add("-i"); add(src)
             add("-vn")
             if (speed != 1f) { add("-af"); add(tempo(speed)) }
             add("-f"); add("s16le"); add("-ac"); add("2"); add("-ar"); add(RATE.toString()); add("-")
         }
         val p = try {
-            ProcessBuilder(cmd).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            launch(cmd, gen) ?: return
         } catch (e: Exception) {
-            _state.update { it.copy(playing = false, error = "Couldn't start ffmpeg: ${e.message}") }
+            synchronized(this) {
+                if (gen == generation) _state.update { it.copy(playing = false, error = "Couldn't start ffmpeg: ${e.message}") }
+            }
             return
         }
-        process = p
-        thread = Thread({ pump(p, gen) }, "audio").apply { isDaemon = true; start() }
+        pump(p, gen)
     }
+
+    /** Starts ffmpeg or ffprobe for run [gen], or gives null if a pause or seek has ended that run. */
+    @Synchronized
+    private fun launch(cmd: List<String>, gen: Int): Process? =
+        if (gen != generation) null
+        else ProcessBuilder(cmd).redirectError(ProcessBuilder.Redirect.DISCARD).start().also { process = it }
+
+    /** What [steady] found for a stream, up to which place. */
+    private class Checked(val url: String, val upToMs: Long, val steady: Boolean)
+    @Volatile private var checked: Checked? = null
+
+    /**
+     * True when every second of the stream takes the same number of bytes, as in most podcasts. ffmpeg can then work
+     * out where [atMs] is and go straight there. In other files that lands seconds or even minutes off, so there it
+     * downloads everything before [atMs] first: exact, but slow.
+     */
+    private fun steady(url: String, atMs: Long, gen: Int): Boolean {
+        checked?.takeIf { it.url == url }?.let { if (!it.steady || atMs <= it.upToMs) return it.steady }
+        // Some packets from the start, from half-way and from there: an ad joined on can differ from the rest.
+        val cmd = listOf(Ffmpeg.tool("ffprobe"), "-v", "error") + NETWORK + listOf(
+            "-fflags", "+fastseek", "-select_streams", "a:0", "-show_entries", "packet=size",
+            "-read_intervals", "%+#200,${seconds(atMs / 2)}%+#50,${seconds(atMs)}%+#50", "-of", "csv=p=0", url,
+        )
+        val sizes = try {
+            val p = launch(cmd, gen) ?: return false
+            // The list is short enough to wait in the pipe. No answer in time counts as "don't know".
+            if (!p.waitFor(10, TimeUnit.SECONDS)) { p.destroy(); return false }
+            if (p.exitValue() != 0) return false
+            p.inputStream.bufferedReader().readLines().mapNotNull { it.trim().trimEnd(',').toIntOrNull() }
+        } catch (_: Exception) {
+            return false
+        }
+        // One byte more or less is padding.
+        val steady = sizes.size >= 250 && sizes.max() - sizes.min() <= 1
+        checked = Checked(url, atMs, steady)
+        return steady
+    }
+
+    private fun seconds(ms: Long): String = String.format(Locale.ROOT, "%.3f", ms / 1000.0)
 
     /** Above 2x one atempo drops samples instead of blending them, so two share the work. */
     private fun tempo(speed: Float): String {
@@ -201,5 +246,9 @@ class AudioEngine {
 
     companion object {
         const val RATE = 44_100
+        /** Up to here a stream is simply read from its start. */
+        private const val NEAR_START_MS = 60_000L
+        // A connection that goes quiet is picked up again after 15 s; without the timeout it stayed silent for good.
+        private val NETWORK = listOf("-user_agent", "PodcastPlayer", "-rw_timeout", "15000000")
     }
 }
