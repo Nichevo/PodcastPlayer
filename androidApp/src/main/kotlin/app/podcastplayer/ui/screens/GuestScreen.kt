@@ -93,8 +93,12 @@ fun GuestScreen(
 ) {
     var name by rememberSaveable(initialName) { mutableStateOf(initialName) }
     val focus = remember { FocusRequester() }
+    var opened by rememberSaveable(initialName) { mutableStateOf(false) }
     LaunchedEffect(initialName) {
-        if (initialName.isNotBlank()) onSearch(initialName) else runCatching { focus.requestFocus() }
+        // Back from an episode: the results are still there, maybe for another name typed since.
+        if (opened && results != null) return@LaunchedEffect
+        opened = true
+        if (name.isNotBlank()) onSearch(name) else runCatching { focus.requestFocus() }
     }
     var details by remember { mutableStateOf<GuestEpisode?>(null) }
 

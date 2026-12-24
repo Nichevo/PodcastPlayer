@@ -131,8 +131,6 @@ fun ClipsScreen(
     onExport: ((Uri) -> Unit)?,
 ) {
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri -> uri?.let { onExport?.invoke(it) } }
-    var editing by remember { mutableStateOf<ClipEntity?>(null) }
-    var confirmDelete by remember { mutableStateOf<ClipEntity?>(null) }
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
@@ -152,39 +150,22 @@ fun ClipsScreen(
             return
         }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(clips, key = { it.id }) { c -> ClipCard(c, onPlay, onShare, { editing = c }, { confirmDelete = c }) }
+            items(clips, key = { it.id }) { c -> ClipCard(c, onPlay, onShare, onNote, onDelete) }
         }
-    }
-
-    editing?.let { c ->
-        var note by remember(c.id) { mutableStateOf(c.note ?: "") }
-        AlertDialog(
-            onDismissRequest = { editing = null },
-            title = { Text("Note") },
-            text = { OutlinedTextField(note, { note = it }, minLines = 3, modifier = Modifier.fillMaxWidth()) },
-            confirmButton = { TextButton(onClick = { onNote(c, note); editing = null }) { Text("Save") } },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("Cancel") } },
-        )
-    }
-    confirmDelete?.let { c ->
-        AlertDialog(
-            onDismissRequest = { confirmDelete = null },
-            title = { Text("Delete this clip?") },
-            text = { Text("Its audio and text will be removed from the phone.") },
-            confirmButton = { TextButton(onClick = { onDelete(c); confirmDelete = null }) { Text("Delete") } },
-            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } },
-        )
     }
 }
 
+/** One clip with its buttons. It asks for the note, and before deleting, by itself. */
 @Composable
 fun ClipCard(
     c: ClipEntity,
     onPlay: (ClipEntity) -> Unit,
     onShare: (ClipEntity) -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
+    onNote: (ClipEntity, String) -> Unit,
+    onDelete: (ClipEntity) -> Unit,
 ) {
+    var editing by remember(c.id) { mutableStateOf(false) }
+    var confirmDelete by remember(c.id) { mutableStateOf(false) }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -207,10 +188,29 @@ fun ClipCard(
             Row {
                 IconButton(onClick = { onPlay(c) }) { Icon(Icons.Filled.PlayArrow, "Play from here") }
                 IconButton(onClick = { onShare(c) }) { Icon(Icons.Filled.Share, "Share") }
-                IconButton(onClick = onEdit) { Icon(Icons.Filled.Edit, "Note") }
+                IconButton(onClick = { editing = true }) { Icon(Icons.Filled.Edit, "Note") }
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = onDelete) { Icon(Icons.Filled.Delete, "Delete") }
+                IconButton(onClick = { confirmDelete = true }) { Icon(Icons.Filled.Delete, "Delete") }
             }
         }
+    }
+    if (editing) {
+        var note by remember { mutableStateOf(c.note ?: "") }
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text("Note") },
+            text = { OutlinedTextField(note, { note = it }, minLines = 3, modifier = Modifier.fillMaxWidth()) },
+            confirmButton = { TextButton(onClick = { onNote(c, note); editing = false }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { editing = false }) { Text("Cancel") } },
+        )
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete this clip?") },
+            text = { Text("Its audio and text will be removed from the phone.") },
+            confirmButton = { TextButton(onClick = { onDelete(c); confirmDelete = false }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
     }
 }

@@ -1,9 +1,13 @@
 package app.podcastplayer.core
 
 import app.podcastplayer.core.export.EpisodePage
+import app.podcastplayer.core.export.ExportBuilder
+import app.podcastplayer.core.export.ExportFile
+import app.podcastplayer.core.export.ExportInput
 import app.podcastplayer.core.export.ExportManifest
 import app.podcastplayer.core.export.ExportPages
 import app.podcastplayer.core.export.HtmlText
+import app.podcastplayer.core.export.LibraryExport
 import app.podcastplayer.core.playback.AudioOutput
 import app.podcastplayer.core.playback.PlaybackEvent
 import app.podcastplayer.core.playback.PlaybackEventType as T
@@ -18,6 +22,9 @@ import app.podcastplayer.core.transcript.TranscriptSegment
 import app.podcastplayer.core.util.CivilDate
 import app.podcastplayer.core.util.LocalDates
 import app.podcastplayer.core.util.ZoneOffsets
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.startCoroutine
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -192,17 +199,46 @@ class StatsTest {
     }
 
     @Test fun manifestOnlyWritesChanges() {
-        val first = mapOf("a.md" to "one", "b.md" to "two")
+        fun hashes(files: Map<String, String>) = files.mapValues { ExportManifest.hash(it.value) }
+        val first = hashes(mapOf("a.md" to "one", "b.md" to "two"))
         val m0 = ExportManifest()
-        val p0 = m0.plan(first)
-        assertEquals(listOf("a.md", "b.md"), p0.write)
-        val m1 = m0.after(first, p0.write, p0.delete)
-        val second = mapOf("a.md" to "one", "c.md" to "three")
-        val p1 = m1.plan(second)
-        assertEquals(listOf("c.md"), p1.write)
-        assertEquals(listOf("b.md"), p1.delete)
+        assertEquals(first, first.filter { (path, h) -> m0.changed(path, h) })
+        val m1 = m0.after(first)
+        val second = hashes(mapOf("a.md" to "one", "c.md" to "three"))
+        assertEquals(setOf("c.md"), second.filter { (path, h) -> m1.changed(path, h) }.keys)
+        assertEquals(listOf("b.md"), m1.gone(second.keys))
+        assertEquals(second, m1.after(second, m1.gone(second.keys)).files)
         assertEquals(m1, ExportManifest.parse(m1.toJson()))
         assertTrue(ExportManifest.hash("one") != ExportManifest.hash("two"))
+    }
+
+    @Test fun exportLoadsAPageOnlyWhenItIsWritten() {
+        val now = at(monday + 2, 20)
+        val loaded = mutableListOf<Long>()
+        val files = ExportBuilder.files(
+            ExportInput(
+                stats = stats(now), events = sampleEvents(), infos = infos,
+                pages = listOf(1L, 2L).map { EpisodePage(infos.getValue(it)) },
+                complete = { p -> loaded += p.info.id; p.copy(transcript = listOf(TranscriptSegment(0, 1000, "Words of ${p.info.id}"))) },
+                clips = emptyList(), opml = "",
+                library = LibraryExport(exportedAtMillis = now, podcasts = emptyList(), episodes = emptyList()),
+                zone = ZoneOffsets.UTC, nowMillis = now, appVersion = "1",
+            )
+        )
+        val pages = files.keys.filter { it.startsWith("episodes/") && it != "episodes/index.md" }
+        assertEquals(listOf("episodes/Example Weekly/Episode one.md", "episodes/Example Weekly/Episode two.md"), pages)
+        val index = files.getValue("episodes/index.md").now()
+        assertTrue("(Example%20Weekly/Episode%20one.md)" in index, index)
+        assertTrue(loaded.isEmpty())
+        assertTrue("Words of 2" in files.getValue(pages.last()).now())
+        assertEquals(listOf(2L), loaded)
+    }
+
+    /** The text of a file that doesn't really wait for anything. */
+    private fun ExportFile.now(): String {
+        var out: Result<String>? = null
+        suspend { text() }.startCoroutine(Continuation(EmptyCoroutineContext) { out = it })
+        return out!!.getOrThrow()
     }
 
     @Test fun queueingOrStarringAnotherEpisodeDoesNotEndTheSession() {

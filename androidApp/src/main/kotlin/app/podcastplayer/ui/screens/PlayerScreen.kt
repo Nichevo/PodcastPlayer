@@ -22,11 +22,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FastForward
-import androidx.compose.material.icons.filled.Forward30
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -72,6 +70,7 @@ import androidx.compose.material.icons.filled.Tune
 import app.podcastplayer.core.playback.PlayerShelf
 import app.podcastplayer.core.playback.ShelfButton
 import app.podcastplayer.ui.components.ShelfDialog
+import app.podcastplayer.ui.components.SkipIcon
 import app.podcastplayer.ui.components.icon
 
 /**
@@ -169,12 +168,14 @@ fun PlayerScreen(
         }
         Spacer(Modifier.height(12.dp))
 
+        // The length isn't known until the player has opened the episode.
+        val known = state.durationMs > 0
         val dur = state.durationMs.coerceAtLeast(1)
         // The episode's sound (loudness, voices, ads) above the progress bar, or just the ad breaks.
         if (sound != null) {
             val adModels = remember(ads) { ads.map { app.podcastplayer.core.ads.AdSegment(it.startMs, it.endMs, it.source, it.confidence) } }
             app.podcastplayer.ui.components.SoundStrip(sound, voices, adModels, dur)
-        } else if (ads.isNotEmpty()) {
+        } else if (ads.isNotEmpty() && known) {
             val adColor = MaterialTheme.colorScheme.tertiary
             Canvas(Modifier.fillMaxWidth().height(4.dp).padding(horizontal = 10.dp)) {
                 ads.forEach { a ->
@@ -185,7 +186,8 @@ fun PlayerScreen(
             }
         }
         Slider(
-            value = if (scrubbing) scrubPos else (state.positionMs.toFloat() / dur).coerceIn(0f, 1f),
+            value = if (scrubbing) scrubPos else if (known) (state.positionMs.toFloat() / dur).coerceIn(0f, 1f) else 0f,
+            enabled = known,
             onValueChange = { scrubbing = true; scrubPos = it },
             onValueChangeFinished = { onSeek((scrubPos * dur).toLong()); scrubbing = false },
         )
@@ -194,13 +196,13 @@ fun PlayerScreen(
             Text(Durations.clock(pos / 1000), style = MaterialTheme.typography.labelMedium)
             Spacer(Modifier.weight(1f))
             val left = ((dur - pos) / 1000 / state.speed.coerceAtLeast(0.5f)).toLong()
-            Text("-${Durations.clock(left)} at ${Speed.label(state.speed)}", style = MaterialTheme.typography.labelMedium)
+            Text((if (known) "-${Durations.clock(left)} at " else "") + Speed.label(state.speed), style = MaterialTheme.typography.labelMedium)
         }
 
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onSkipBack, modifier = Modifier.size(64.dp)) {
-                Icon(Icons.Filled.Replay10, "Back $skipBackSeconds seconds", Modifier.size(40.dp))
+                SkipIcon(skipBackSeconds, forward = false, "Back $skipBackSeconds seconds", 40.dp)
             }
             FilledIconButton(onClick = onPlayPause, modifier = Modifier.size(88.dp), shape = CircleShape) {
                 Icon(
@@ -210,7 +212,7 @@ fun PlayerScreen(
                 )
             }
             IconButton(onClick = onSkipForward, modifier = Modifier.size(64.dp)) {
-                Icon(Icons.Filled.Forward30, "Forward $skipForwardSeconds seconds", Modifier.size(40.dp))
+                SkipIcon(skipForwardSeconds, forward = true, "Forward $skipForwardSeconds seconds", 40.dp)
             }
         }
 

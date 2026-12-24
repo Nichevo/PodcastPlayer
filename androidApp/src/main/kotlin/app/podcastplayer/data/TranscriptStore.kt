@@ -124,16 +124,17 @@ class TranscriptStore(private val db: AppDatabase, private val repo: Repository)
     suspend fun detectAds(episodeId: Long) = withContext(Dispatchers.Default) {
         val settings = repo.settings.current()
         val e = db.episodes().get(episodeId) ?: return@withContext
-        if (!settings.detectAds) { db.ads().clear(episodeId); return@withContext }
         val t = db.transcripts().get(episodeId)
-        val fromChapters = AdDetector.fromChapters(repo.chapters(e), e.durationSec?.times(1000))
         val fileTranscript = t?.status == TranscriptStatus.DONE && TranscriptSource.matchesFile(t.source)
+        val checkedByPc = fileTranscript && PcAiAds.checked(t?.detail)
+        val ai = if (checkedByPc) ads(episodeId).filter { it.source == AdDetector.SOURCE_AI } else emptyList()
+        // Marking is off (and hides them), but the PC's model only looks once: keep what it found for when it's on again.
+        if (!settings.detectAds) return@withContext writeAds(episodeId, ai)
+        val fromChapters = AdDetector.fromChapters(repo.chapters(e), e.durationSec?.times(1000))
         val memory = if (adMemoryFile(e.podcastId).exists()) adMemory(e.podcastId) else seedAdMemory(e.podcastId, except = episodeId)
-        if (fileTranscript && PcAiAds.checked(t?.detail)) {
+        if (checkedByPc) {
             // The PC's language model already read this transcript: keep its ads over the rules,
             // plus any stretch that repeats one of this show's past ads word for word.
-            val ai = db.ads().forEpisode(episodeId).filter { it.source == AdDetector.SOURCE_AI }
-                .map { AdSegment(it.startMs, it.endMs, it.source, it.confidence) }
             val known = memory.find(segments(episodeId)).filter { k -> ai.none { it.startMs < k.endMs && k.startMs < it.endMs } }
             return@withContext writeAds(episodeId, withChapterAds((ai + known).sortedBy { it.startMs }, fromChapters))
         }
@@ -148,7 +149,7 @@ class TranscriptStore(private val db: AppDatabase, private val repo: Repository)
     suspend fun saveAiAds(episodeId: Long, ai: List<AdSegment>) = withContext(Dispatchers.Default) {
         val settings = repo.settings.current()
         val e = db.episodes().get(episodeId) ?: return@withContext
-        if (!settings.detectAds) return@withContext
+        if (!settings.detectAds) return@withContext writeAds(episodeId, ai)
         writeAds(episodeId, withChapterAds(ai, AdDetector.fromChapters(repo.chapters(e), e.durationSec?.times(1000))))
         // What the model found teaches the show's ad memory, so later episodes are spotted on the phone.
         learnAds(e.podcastId, adMemory(e.podcastId), segments(episodeId), ai)

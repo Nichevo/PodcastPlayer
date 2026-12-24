@@ -192,6 +192,7 @@ fun AppRoot(
                     if (!(wide && route == "upnext")) {
                         MiniPlayer(
                             state = player,
+                            skipBackSeconds = settings.skipBackSeconds,
                             onOpen = { nav.navigate("player") { launchSingleTop = true } },
                             onPlayPause = vm.player::togglePlayPause,
                             onSkipBack = vm.player::skipBack,
@@ -416,7 +417,7 @@ fun AppRoot(
                             swipe = swipe,
                         )
                     } else if (p != null) {
-                        val entries by remember(id) { vm.playlistEntries(id) }.collectAsStateWithLifecycle(emptyList())
+                        val entries by remember(id) { vm.playlistEntries(id) }.collectAsStateWithLifecycle(null)
                         var showSettings by remember { mutableStateOf(false) }
                         UpNextScreen(
                             queue = entries,
@@ -432,9 +433,9 @@ fun AppRoot(
                             navigationIcon = { BackButton { nav.popBackStack() } },
                             actions = {
                                 ManualPlaylistActions(
-                                    onPlayAll = { vm.playLast(entries.map { it.episode.id }) },
+                                    onPlayAll = { vm.playLast(entries.orEmpty().map { it.episode.id }) },
                                     onSettings = { showSettings = true },
-                                    canPlay = entries.isNotEmpty(),
+                                    canPlay = !entries.isNullOrEmpty(),
                                 )
                             },
                         )
@@ -523,23 +524,26 @@ fun AppRoot(
                     )
                 }
                 composable("settings") {
+                    // A new transcript for an episode that has one already doesn't show in the database.
+                    val live by app.podcastplayer.transcribe.Transcription.live.collectAsStateWithLifecycle()
                     SettingsScreen(
                         settings = settings,
                         downloadedBytes = downloadedBytes,
                         podcasts = podcasts,
                         eventCount = eventCount,
                         onUpdate = { vm.updateSettings(it) },
+                        onUpdateDownloads = { vm.updateDownloadRules(it) },
+                        onUpdateTranscription = { vm.updateTranscription(it) },
                         onCleanUp = vm::cleanUpStorage,
                         onExportOpml = vm::exportOpml,
                         transcribedCount = transcribedCount,
-                        transcribingNow = transcribing.isNotEmpty(),
+                        transcribingNow = transcribing.isNotEmpty() || live != null,
                         installedModels = remember(modelDownload, modelsVersion) { vm.installedModels() },
                         modelDownload = modelDownload,
                         onDownloadModel = vm::downloadModel,
                         onCancelModelDownload = vm::cancelModelDownload,
                         onDeleteModel = { vm.deleteModel(it); modelsVersion++ },
                         onStopTranscription = { vm.stopTranscription() },
-                        onTranscriptionChanged = { vm.scheduleTranscription() },
                         transcribeAhead = vm::transcribeAhead,
                         onTurnOnTranscription = { vm.turnOnTranscription(); modelsVersion++ },
                         onOpenClips = { nav.navigate("clips") },
@@ -564,7 +568,7 @@ fun AppRoot(
                 composable("podcast/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { entry ->
                     val id = entry.arguments?.getLong("id") ?: 0
                     val podcast by remember(id) { vm.podcast(id) }.collectAsStateWithLifecycle(null)
-                    val episodes by remember(id) { vm.episodes(id) }.collectAsStateWithLifecycle(emptyList())
+                    val episodes by remember(id) { vm.episodes(id) }.collectAsStateWithLifecycle(null)
                     var showSettings by remember { mutableStateOf(false) }
                     PodcastScreen(
                         podcast = podcast,
@@ -588,7 +592,7 @@ fun AppRoot(
                             global = settings,
                             folders = remember(podcasts) { podcastEntities.mapNotNull { it.folder?.trim()?.takeIf(String::isNotEmpty) }.distinctBy { it.lowercase() }.sortedBy { it.lowercase() } },
                             onSave = { vm.updatePodcast(it); showSettings = false },
-                            upNextCount = episodes.count { it.id in upIds },
+                            upNextCount = episodes.orEmpty().count { it.id in upIds },
                             onUnsubscribe = { vm.unsubscribe(p.id); showSettings = false; nav.popBackStack() },
                             onDismiss = { showSettings = false },
                         )
@@ -627,6 +631,7 @@ fun AppRoot(
                         onSaveClip = { start, end, text -> vm.saveClip(id, start, end, text) },
                         people = heard.people,
                         onNameVoice = { naming = it },
+                        redoing = redoing(id),
                     )
                 }
                 composable(
@@ -713,6 +718,7 @@ fun AppRoot(
                         onGetTranscript = { vm.getTranscript(id); nav.navigate("transcript/$id") },
                         onPlayClip = { vm.playFrom(it.episodeId, it.startMs) },
                         onShareClip = vm::shareClip,
+                        onClipNote = { c, note -> vm.updateClipNote(c, note) },
                         onDeleteClip = vm::deleteClip,
                     )
                 }
@@ -850,6 +856,7 @@ private fun Player(
                 onSaveClip = { start, end, text -> vm.saveClip(id, start, end, text) },
                 people = heard.people,
                 onNameVoice = { naming = it },
+                redoing = redoing(id),
             )
             2 -> ChaptersPage(
                 feedChapters = feedChapters,
@@ -883,6 +890,13 @@ private fun Player(
         }
     }
     NameVoice(vm, id, heard.named, naming, downloadedNow) { naming = null }
+}
+
+/** How far the phone is with a new transcript for an episode that has one already; null when it isn't making one. */
+@Composable
+private fun redoing(id: Long): Float? {
+    val live by app.podcastplayer.transcribe.Transcription.live.collectAsStateWithLifecycle()
+    return live?.takeIf { it.episodeId == id && it.redo }?.progress
 }
 
 /** An episode's sound, its voices with their names, and its transcript laid out by person. */

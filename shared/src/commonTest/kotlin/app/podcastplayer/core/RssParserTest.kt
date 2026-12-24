@@ -93,6 +93,19 @@ class RssParserTest {
     }
 
     @Test
+    fun picturesAreNotTheAudio() {
+        fun item(inside: String) = """<rss xmlns:media="http://search.yahoo.com/mrss/"><channel><title>A</title><item><title>x</title>$inside</item></channel></rss>"""
+        fun audio(inside: String) = RssParser.parse("u", item(inside)).episodes.map { it.audioUrl }
+        val picture = """<enclosure url="https://e.com/a.jpg" type="image/jpeg" length="9"/>"""
+        assertEquals(listOf("https://e.com/a.mp3"), audio(picture + """<enclosure url="https://e.com/a.mp3" type="audio/mpeg" length="5"/>"""))
+        assertEquals(emptyList(), audio(picture))
+        assertEquals(emptyList(), audio("""<media:content url="https://e.com/a.jpg" medium="image"/>"""))
+        assertEquals(listOf("https://e.com/b.mp3"), audio("""<media:content url="https://e.com/a.jpg"/><media:content url="https://e.com/b.mp3" type="audio/mpeg"/>"""))
+        // An odd type is still taken at its word when it's all there is.
+        assertEquals(listOf("https://e.com/play/1"), audio("""<enclosure url="https://e.com/play/1" type="application/octet-stream"/>"""))
+    }
+
+    @Test
     fun toleratesBrokenMarkup() {
         val broken = """<rss><channel><title>A & B</title><item><title>x</title>
             <enclosure url="https://e.com/a.mp3"/><description>1 < 2 &unknown; <br></description></item></channel></rss>"""

@@ -95,6 +95,7 @@ class SoundStore(private val db: AppDatabase, private val context: Context) {
             if (before != null && complete(id)) return@withLock before
             val e = db.episodes().get(id) ?: return@withLock null
             val audio = e.downloadPath?.let(::File)?.takeIf { e.downloadState == DownloadState.DONE && it.exists() } ?: return@withLock before
+            val bytes = audio.length()
             withContext(Dispatchers.Default) {
                 val embedder = voiceEmbedder(anyNetwork)
                 // Measured before, and still no voice model: nothing more to do for now.
@@ -128,6 +129,8 @@ class SoundStore(private val db: AppDatabase, private val context: Context) {
                     )
                     // Stopped part way: half a measurement would look like a whole one.
                     ensureActive()
+                    // Downloaded again (or deleted) meanwhile: this measured the old file.
+                    if (audio.length() != bytes) return@withContext null
                     val profile = analyzer.result()
                     if (profile.seconds > 0) {
                         withContext(Dispatchers.IO) {

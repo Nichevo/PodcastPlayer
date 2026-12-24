@@ -47,6 +47,8 @@ class TranscriptTest {
         assertEquals("Hello & welcome.", s[0].text)
         assertEquals("Jo", s[0].speaker)
         assertEquals(60_250L, s[1].startMs)
+        val odd = TranscriptParsers.parse("1\n00:00:01,000 --> 00:00:03,000\nIt&#8217;s caf&#xe9;&nbsp;time &amp;amp; more.\n", TranscriptFormat.SRT)
+        assertEquals("It’s café time &amp; more.", odd.single().text)
     }
 
     @Test fun jsonWordsMergeIntoSentences() {

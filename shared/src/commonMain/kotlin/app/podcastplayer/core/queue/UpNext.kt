@@ -40,6 +40,20 @@ object UpNext {
         return m
     }
 
+    /**
+     * The listener's new [order] put on the [queue] as it is now. The list they dragged can be a
+     * moment old: what was added since stays beside its neighbour, and what left doesn't come back.
+     */
+    fun reorder(queue: List<Long>, order: List<Long>): List<Long> {
+        val now = queue.toSet()
+        val out = order.distinct().filterTo(mutableListOf()) { it in now }
+        val placed = out.toMutableSet()
+        queue.forEachIndexed { i, id ->
+            if (placed.add(id)) out.add(if (i == 0) 0 else out.indexOf(queue[i - 1]) + 1, id)
+        }
+        return out
+    }
+
     /** What plays after [currentId] finishes: the next entry, or null at the end. */
     fun nextAfter(queue: List<Long>, currentId: Long): Long? {
         val i = queue.indexOf(currentId)

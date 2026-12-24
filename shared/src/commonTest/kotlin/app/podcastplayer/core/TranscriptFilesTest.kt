@@ -83,9 +83,8 @@ class TranscriptFilesTest {
     }
 
     @Test
-    fun keptFilesAreNeverPlannedForDeletionByTheExporterRule() {
+    fun keptFilesAreNeverDeleted() {
         val manifest = ExportManifest(mapOf("transcripts/S/x.txt" to "1", TranscriptFiles.INDEX to "2", "episodes/old.md" to "3"))
-        val toDelete = manifest.plan(emptyMap()).delete.filterNot { TranscriptFiles.isKept(it) }
-        assertEquals(listOf("episodes/old.md", TranscriptFiles.INDEX), toDelete)
+        assertEquals(listOf("episodes/old.md", TranscriptFiles.INDEX), manifest.gone(emptySet()))
     }
 }

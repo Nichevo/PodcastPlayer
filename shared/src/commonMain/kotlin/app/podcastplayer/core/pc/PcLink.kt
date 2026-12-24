@@ -145,7 +145,7 @@ data class PcStatus(
     fun toJson(): String = PcFiles.json.encodeToString(serializer(), this)
 
     /** The PC wrote this recently enough to count as running. */
-    fun online(now: Long): Boolean = now - ts in 0..ONLINE_MS
+    fun online(now: Long): Boolean = now - ts in -CLOCK_SLACK_MS..ONLINE_MS
 
     /** The phone can leave transcription to the PC: it's running and not paused. */
     fun takingWork(now: Long): Boolean = online(now) && !paused && problem == null
@@ -153,6 +153,8 @@ data class PcStatus(
     companion object {
         /** The PC writes its status at least every few minutes while running. */
         const val ONLINE_MS = 20L * 60 * 1000
+        /** The PC's clock can run a little ahead of the phone's. */
+        const val CLOCK_SLACK_MS = 5L * 60 * 1000
 
         fun parse(text: String?): PcStatus? =
             text?.let { runCatching { PcFiles.json.decodeFromString(serializer(), it) }.getOrNull() }

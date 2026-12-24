@@ -62,6 +62,9 @@ object LlmPass {
     /** Shorter "ads" are usually a passing mention, not a break worth skipping. */
     const val MIN_AD_MS = 8_000L
 
+    /** Longer ones are offered but not skipped automatically: a wrong line number can take in half the episode. */
+    const val MAX_SURE_AD_MS = 8 * 60_000L
+
     private val lenient = Json { ignoreUnknownKeys = true; isLenient = true }
 
     // ---------- Ads ----------
@@ -157,7 +160,7 @@ object LlmPass {
     fun confidenceFor(kind: String): Float = when (kind) {
         KIND_SPONSOR -> 0.9f
         KIND_PROMO -> 0.8f
-        else -> 0.45f
+        else -> AdDetector.UNSURE
     }
 
     /**
@@ -176,7 +179,11 @@ object LlmPass {
         }
         return out.filter { it.endMs - it.startMs >= MIN_AD_MS }.map { ad ->
             val agreed = rules.any { it.startMs < ad.endMs && ad.startMs < it.endMs }
-            if (agreed) ad.copy(confidence = (ad.confidence + 0.05f).coerceAtMost(0.98f)) else ad
+            when {
+                ad.endMs - ad.startMs > MAX_SURE_AD_MS -> ad.copy(confidence = minOf(ad.confidence, AdDetector.UNSURE))
+                agreed -> ad.copy(confidence = (ad.confidence + 0.05f).coerceAtMost(0.98f))
+                else -> ad
+            }
         }
     }
 

@@ -52,7 +52,10 @@ class ExportInput(
     val stats: ListeningStats,
     val events: List<PlaybackEvent>,
     val infos: Map<Long, EpisodeInfo>,
+    /** The episodes that get a page, without what makes one big: [complete] adds that. */
     val pages: List<EpisodePage>,
+    /** Loads the show notes, chapters and transcript of a page, just before it's written. */
+    val complete: suspend (EpisodePage) -> EpisodePage = { it },
     val clips: List<ClipRecord>,
     val opml: String,
     val library: LibraryExport,
@@ -63,6 +66,11 @@ class ExportInput(
     val transcriptCount: Int = 0,
 )
 
+/** A file of the export. Its text is made when it's asked for, and not kept. */
+fun interface ExportFile {
+    suspend fun text(): String
+}
+
 /**
  * Lays out the export folder: readable pages for looking things up on a computer, plus open
  * data (CSV, JSON, OPML) that any other app or spreadsheet can read.
@@ -70,38 +78,42 @@ class ExportInput(
 object ExportBuilder {
     private val json = Json { prettyPrint = true; encodeDefaults = true }
 
-    fun files(input: ExportInput): Map<String, String> {
-        val out = linkedMapOf<String, String>()
+    /**
+     * Every file by path. Hundreds of pages with their transcripts are more than a phone can hold
+     * at once, so ask for one text at a time.
+     */
+    fun files(input: ExportInput): Map<String, ExportFile> {
+        val out = linkedMapOf<String, ExportFile>()
         val zone = input.zone
         val stats = input.stats
 
         // Episode pages
         val taken = mutableSetOf<String>()
         val pages = input.pages.sortedBy { it.info.id }.map { ExportPages.episodePath(it.info, zone, taken) to it }
-        pages.forEach { (path, page) -> out[path] = ExportPages.episode(page, zone) }
-        out["episodes/index.md"] = ExportPages.index(pages, zone)
+        pages.forEach { (path, page) -> out[path] = ExportFile { ExportPages.episode(input.complete(page), zone) } }
+        out["episodes/index.md"] = ExportFile { ExportPages.index(pages, zone) }
 
         // Clips
         if (input.clips.isNotEmpty()) {
-            out["clips/clips.md"] = ClipExport.markdown(input.clips) { ExportPages.date(it, zone) }
-            out["clips/clips.json"] = ClipExport.json(input.clips)
+            out["clips/clips.md"] = ExportFile { ClipExport.markdown(input.clips) { ExportPages.date(it, zone) } }
+            out["clips/clips.json"] = ExportFile { ClipExport.json(input.clips) }
         }
 
         // Stats
         val all = stats.report()
-        out["stats/summary.md"] = summary(stats, zone)
-        stats.years.forEach { y -> out["stats/recap-$y.md"] = Recaps.markdown(Recaps.of(stats, y)) }
-        out["stats/sessions.csv"] = StatsCsv.sessions(stats)
-        out["stats/episodes.csv"] = StatsCsv.episodes(stats, zone)
-        out["stats/days.csv"] = StatsCsv.days(all)
-        out["stats/podcasts.csv"] = StatsCsv.podcasts(all)
-        out["data/events.csv"] = StatsCsv.events(input.events, input.infos, zone)
+        out["stats/summary.md"] = ExportFile { summary(stats, zone) }
+        stats.years.forEach { y -> out["stats/recap-$y.md"] = ExportFile { Recaps.markdown(Recaps.of(stats, y)) } }
+        out["stats/sessions.csv"] = ExportFile { StatsCsv.sessions(stats) }
+        out["stats/episodes.csv"] = ExportFile { StatsCsv.episodes(stats, zone) }
+        out["stats/days.csv"] = ExportFile { StatsCsv.days(all) }
+        out["stats/podcasts.csv"] = ExportFile { StatsCsv.podcasts(all) }
+        out["data/events.csv"] = ExportFile { StatsCsv.events(input.events, input.infos, zone) }
 
         // Library
-        out["data/subscriptions.opml"] = input.opml
-        out["data/library.json"] = json.encodeToString(LibraryExport.serializer(), input.library)
+        out["data/subscriptions.opml"] = ExportFile { input.opml }
+        out["data/library.json"] = ExportFile { json.encodeToString(LibraryExport.serializer(), input.library) }
 
-        out["README.md"] = readme(input, pages.size)
+        out["README.md"] = ExportFile { readme(input, pages.size) }
         return out
     }
 
@@ -162,22 +174,18 @@ object ExportBuilder {
 /** Remembers what was last written where, so each export only sends files that changed. */
 @Serializable
 data class ExportManifest(val files: Map<String, String> = emptyMap()) {
-    data class Plan(val write: List<String>, val delete: List<String>)
+    /** Whether the file at [path], whose text now has this [hash], still has to be sent. */
+    fun changed(path: String, hash: String): Boolean = files[path] != hash
 
-    fun plan(current: Map<String, String>): Plan {
-        val hashes = current.mapValues { hash(it.value) }
-        return Plan(
-            write = hashes.filter { (path, h) -> files[path] != h }.keys.sorted(),
-            delete = (files.keys - hashes.keys).sorted(),
-        )
-    }
+    /**
+     * What was sent before and isn't one of the export's [paths] any more, to delete. The transcript
+     * backup is never pruned: a transcript stays after its episode is gone.
+     */
+    fun gone(paths: Set<String>): List<String> = (files.keys - paths).filterNot { TranscriptFiles.isKept(it) }.sorted()
 
-    fun after(current: Map<String, String>, written: Collection<String>, deleted: Collection<String>): ExportManifest {
-        val next = files.toMutableMap()
-        written.forEach { p -> current[p]?.let { next[p] = hash(it) } }
-        deleted.forEach { next.remove(it) }
-        return ExportManifest(next)
-    }
+    /** The manifest after sending the files in [written] (hash by path) and deleting [deleted]. */
+    fun after(written: Map<String, String>, deleted: Collection<String> = emptyList()): ExportManifest =
+        ExportManifest(files + written - deleted.toSet())
 
     fun toJson(): String = Json.encodeToString(serializer(), this)
 

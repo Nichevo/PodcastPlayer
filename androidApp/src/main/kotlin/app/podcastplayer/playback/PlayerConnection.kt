@@ -27,6 +27,7 @@ data class PlayerUiState(
     val title: String = "",
     val podcastTitle: String = "",
     val artworkUrl: String? = null,
+    /** Also while a stream is still loading, after "play". */
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val positionMs: Long = 0,
@@ -65,7 +66,11 @@ class PlayerConnection(private val context: Context) {
                 override fun onDisconnected(controller: MediaController) {
                     if (this@PlayerConnection.controller !== controller) return
                     this@PlayerConnection.controller = null
-                    _state.value = _state.value.copy(connected = false, isPlaying = false, isBuffering = false)
+                    // Its sleep timer and the ad it was in went with it.
+                    _state.value = _state.value.copy(
+                        connected = false, isPlaying = false, isBuffering = false, sleepAtMillis = 0, sleepEndOfEpisode = false,
+                        adStartMs = 0, adEndMs = 0, skippedAdStartMs = 0, skippedAdEndMs = 0, skippedAdAt = 0,
+                    )
                 }
 
                 override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
@@ -99,6 +104,9 @@ class PlayerConnection(private val context: Context) {
         }, MoreExecutors.directExecutor())
     }
 
+    /** Playing, or about to once the stream has loaded: the button shows "pause", and pauses. */
+    private val MediaController.going: Boolean get() = isPlaying || (playWhenReady && playbackState == Player.STATE_BUFFERING)
+
     private fun publish() {
         val c = controller ?: return
         val md = c.mediaMetadata
@@ -108,7 +116,7 @@ class PlayerConnection(private val context: Context) {
             title = md.title?.toString() ?: "",
             podcastTitle = md.artist?.toString() ?: "",
             artworkUrl = md.artworkUri?.toString(),
-            isPlaying = c.isPlaying,
+            isPlaying = c.going,
             isBuffering = c.playbackState == Player.STATE_BUFFERING,
             positionMs = c.currentPosition.coerceAtLeast(0),
             durationMs = c.duration.takeIf { it > 0 } ?: (md.durationMs ?: 0),
@@ -138,8 +146,9 @@ class PlayerConnection(private val context: Context) {
     }
 
     fun togglePlayPause() = withController(loaded = true) { c ->
-        if (c.isPlaying) c.pause() else if (c.mediaItemCount > 0) {
+        if (c.going) c.pause() else if (c.mediaItemCount > 0) {
             if (c.playbackState == Player.STATE_IDLE) c.prepare()
+            if (c.playbackState == Player.STATE_ENDED) c.seekTo(0)
             c.play()
         }
     }

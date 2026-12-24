@@ -1,5 +1,6 @@
 package app.podcastplayer.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -44,6 +45,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +54,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -100,10 +104,14 @@ fun HistoryScreen(
     var filter by rememberSaveable { mutableStateOf(HistoryFilter.ALL) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    fun stopSearching() { searching = false; query = "" }
+    BackHandler(enabled = searching) { stopSearching() }
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             title = {
                 if (searching) {
+                    LaunchedEffect(Unit) { if (query.isEmpty()) runCatching { focus.requestFocus() } }
                     TextField(
                         value = query,
                         onValueChange = { query = it },
@@ -113,7 +121,7 @@ fun HistoryScreen(
                             focusedContainerColor = MaterialTheme.colorScheme.surface,
                             unfocusedContainerColor = MaterialTheme.colorScheme.surface,
                         ),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
                     )
                 } else {
                     Text("History")
@@ -122,7 +130,7 @@ fun HistoryScreen(
             navigationIcon = { BackButton(onBack) },
             actions = {
                 if (searching) {
-                    IconButton(onClick = { searching = false; query = "" }) { Icon(Icons.Filled.Close, "Stop searching") }
+                    IconButton(onClick = { stopSearching() }) { Icon(Icons.Filled.Close, "Stop searching") }
                 } else {
                     IconButton(onClick = { searching = true }) { Icon(Icons.Filled.Search, "Search history") }
                 }

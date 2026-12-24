@@ -1,6 +1,7 @@
 package app.podcastplayer.export
 
 import android.content.Context
+import android.util.Log
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -37,6 +38,7 @@ import app.podcastplayer.data.TranscriptStatus
 import app.podcastplayer.diagnostics.CrashLog
 import app.podcastplayer.transcribe.TranscribeQueue
 import app.podcastplayer.transcribe.Transcription
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -121,14 +123,15 @@ object PcHelper {
             val cache = File(context.filesDir, "pc-results").apply { mkdirs() }
             target.list(PcFiles.RESULTS).forEach { path ->
                 val key = PcFiles.keyOf(path) ?: return@forEach
-                val local = File(cache, "$key.json")
-                if (!local.exists()) target.readText(path)?.let { local.writeText(it) }
+                // Also when one is waiting here already: the PC has done the episode again since. Saved whole or not at all.
+                val part = File(cache, "$key.part")
+                part.writeText(target.readText(path) ?: return@forEach)
                 // Tidy the shared folder once the phone has its own copy (kept until it's used).
-                if (local.exists()) target.delete(path)
+                if (part.renameTo(File(cache, "$key.json"))) target.delete(path)
             }
             var imported = 0
             val used = File(cache, "used").apply { mkdirs() }
-            cache.listFiles().orEmpty().filter { it.isFile }.forEach { f ->
+            cache.listFiles().orEmpty().filter { it.isFile && it.extension == "json" }.forEach { f ->
                 val r = PcResult.parse(runCatching { f.readText() }.getOrNull())
                 if (r == null) { f.delete(); return@forEach }
                 when (import(app, r)) {
@@ -200,12 +203,14 @@ object PcHelper {
         val podcast = db.podcasts().byFeedUrl(r.feedUrl) ?: return false
         val e = db.episodes().find(podcast.id, r.guid, "\u0000") ?: return false
         val have = db.transcripts().get(e.id)
-        if (have?.status == TranscriptStatus.DONE && TranscriptSource.matchesFile(have.source)) {
+        val bytes = e.downloadPath?.let(::File)?.takeIf { e.downloadState == DownloadState.DONE && it.exists() }?.length()
+        // The phone had started on it too and was first: the PC's is still the better one, with its ads and summary.
+        val betterThanOurs = have?.source == TranscriptSource.ON_DEVICE && PcImport.match(r, bytes) == PcMatch.EXACT
+        if (have?.status == TranscriptStatus.DONE && TranscriptSource.matchesFile(have.source) && !betterThanOurs) {
             // The PC went back to say who's in an episode it had already done.
             if (r.people != null && have.source == TranscriptSource.PC && app.repository.voiceNames.people(e.id) == null) savePeople(app, e, r)
             return false
         }
-        val bytes = e.downloadPath?.let(::File)?.takeIf { e.downloadState == DownloadState.DONE && it.exists() }?.length()
         val segments = r.segments.map { TranscriptSegment(it.startMs, it.endMs, it.text) }
         if (segments.isEmpty()) return false
         val store = app.repository.transcripts
@@ -256,13 +261,26 @@ object PcHelper {
 
 class PcHelperWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = CrashLog.during("pc-helper") {
-        try {
-            PcHelper.sync(applicationContext)
+        // Each by itself: trouble with the PC's transcripts mustn't keep your place from being shared.
+        val helped = worked { PcHelper.sync(applicationContext) }
+        val synced = worked {
             val s = (applicationContext as PodcastApp).repository.settings.current().export
             if (PhoneSync.enabled(s)) PhoneSync.sync(applicationContext, DropboxTarget(s.dropboxAppKey, s.dropboxRefreshToken))
-            Result.success()
-        } catch (e: Exception) {
-            if (runAttemptCount < 2) Result.retry() else Result.failure()
         }
+        when {
+            helped && synced -> Result.success()
+            runAttemptCount < 2 -> Result.retry()
+            else -> Result.failure()
+        }
+    }
+
+    private suspend fun worked(block: suspend () -> Unit): Boolean = try {
+        block()
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("PcHelper", "Couldn't sync", e)
+        false
     }
 }

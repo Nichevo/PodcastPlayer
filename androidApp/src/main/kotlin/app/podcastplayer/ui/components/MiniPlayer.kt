@@ -13,7 +13,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -30,7 +29,7 @@ import app.podcastplayer.playback.PlayerUiState
 
 /** Always-visible player bar with a large play/pause target. */
 @Composable
-fun MiniPlayer(state: PlayerUiState, onOpen: () -> Unit, onPlayPause: () -> Unit, onSkipBack: () -> Unit) {
+fun MiniPlayer(state: PlayerUiState, skipBackSeconds: Int, onOpen: () -> Unit, onPlayPause: () -> Unit, onSkipBack: () -> Unit) {
     if (state.episodeId == null) return
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 3.dp) {
         Column {
@@ -54,7 +53,7 @@ fun MiniPlayer(state: PlayerUiState, onOpen: () -> Unit, onPlayPause: () -> Unit
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                IconButton(onClick = onSkipBack) { Icon(Icons.Filled.Replay10, "Skip back") }
+                IconButton(onClick = onSkipBack) { SkipIcon(skipBackSeconds, forward = false, "Back $skipBackSeconds seconds", 24.dp) }
                 FilledIconButton(onClick = onPlayPause, modifier = Modifier.size(52.dp), shape = CircleShape) {
                     Icon(
                         if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,

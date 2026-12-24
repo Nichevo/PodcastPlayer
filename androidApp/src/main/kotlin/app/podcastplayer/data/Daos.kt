@@ -182,6 +182,52 @@ interface EpisodeDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAll(list: List<EpisodeEntity>): List<Long>
 
+    /** Where each of a show's episodes is loaded from, to notice the ones the feed moved. */
+    @Query("SELECT guid, audioUrl FROM episodes WHERE podcastId = :podcastId")
+    suspend fun addresses(podcastId: Long): List<EpisodeAddressRow>
+
+    /**
+     * What the feed now says about an episode the phone already has. Listening and downloads are
+     * left alone, what the feed no longer mentions is kept, and chapters fetched from another
+     * address are dropped. Nothing is written when nothing changed: every write makes the lists
+     * on screen load again.
+     */
+    @Query(
+        """UPDATE episodes SET title = :title, audioUrl = :audioUrl, mimeType = IFNULL(:mimeType, mimeType),
+           sizeBytes = IFNULL(:sizeBytes, sizeBytes), durationSec = IFNULL(:durationSec, durationSec),
+           showNotes = IFNULL(:showNotes, showNotes), link = IFNULL(:link, link), imageUrl = IFNULL(:imageUrl, imageUrl),
+           season = IFNULL(:season, season), episodeNumber = IFNULL(:episodeNumber, episodeNumber),
+           episodeType = IFNULL(:episodeType, episodeType), chaptersUrl = IFNULL(:chaptersUrl, chaptersUrl),
+           chaptersJson = CASE WHEN :chaptersJson IS NOT NULL THEN :chaptersJson
+                               WHEN IFNULL(:chaptersUrl, chaptersUrl) IS NOT chaptersUrl THEN NULL
+                               ELSE chaptersJson END,
+           transcriptsJson = IFNULL(:transcriptsJson, transcriptsJson), personsJson = IFNULL(:personsJson, personsJson)
+           WHERE podcastId = :podcastId AND guid = :guid AND (
+           title IS NOT :title OR audioUrl IS NOT :audioUrl OR IFNULL(:mimeType, mimeType) IS NOT mimeType
+           OR IFNULL(:durationSec, durationSec) IS NOT durationSec OR IFNULL(:showNotes, showNotes) IS NOT showNotes
+           OR IFNULL(:link, link) IS NOT link OR IFNULL(:imageUrl, imageUrl) IS NOT imageUrl
+           OR IFNULL(:season, season) IS NOT season OR IFNULL(:episodeNumber, episodeNumber) IS NOT episodeNumber
+           OR IFNULL(:episodeType, episodeType) IS NOT episodeType OR IFNULL(:chaptersUrl, chaptersUrl) IS NOT chaptersUrl
+           OR IFNULL(:chaptersJson, chaptersJson) IS NOT chaptersJson
+           OR IFNULL(:transcriptsJson, transcriptsJson) IS NOT transcriptsJson OR IFNULL(:personsJson, personsJson) IS NOT personsJson)"""
+    )
+    suspend fun setFeedInfo(
+        podcastId: Long, guid: String, title: String, audioUrl: String, mimeType: String?, sizeBytes: Long?, durationSec: Long?,
+        showNotes: String?, link: String?, imageUrl: String?, season: Int?, episodeNumber: Int?, episodeType: String?,
+        chaptersUrl: String?, chaptersJson: String?, transcriptsJson: String?, personsJson: String?,
+    )
+
+    /** [setFeedInfo] for several episodes, as one change. */
+    @Transaction
+    suspend fun setAllFeedInfo(rows: List<EpisodeEntity>) {
+        for (r in rows) {
+            setFeedInfo(
+                r.podcastId, r.guid, r.title, r.audioUrl, r.mimeType, r.sizeBytes, r.durationSec, r.showNotes, r.link, r.imageUrl,
+                r.season, r.episodeNumber, r.episodeType, r.chaptersUrl, r.chaptersJson, r.transcriptsJson, r.personsJson,
+            )
+        }
+    }
+
     @Update
     suspend fun update(e: EpisodeEntity)
 
@@ -237,9 +283,6 @@ interface EpisodeDao {
 
     @Query("SELECT id, podcastId, title, publishedAt, durationSec, played, positionMs, favourite, downloadState, episodeType FROM episodes WHERE id IN (:ids)")
     suspend fun factsFor(ids: List<Long>): List<EpisodeFactsRow>
-
-    @Query("SELECT id, showNotes FROM episodes WHERE showNotes IS NOT NULL")
-    suspend fun allNotes(): List<EpisodeNotesRow>
 
     @Query("SELECT id, showNotes FROM episodes WHERE id IN (:ids)")
     suspend fun notesFor(ids: List<Long>): List<EpisodeNotesRow>

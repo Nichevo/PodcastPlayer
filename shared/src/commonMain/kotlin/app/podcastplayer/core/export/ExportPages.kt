@@ -172,9 +172,10 @@ object ExportPages {
 
     /** A file or folder name that is safe on phones, PCs and cloud drives. */
     fun safeName(s: String, max: Int = 80): String {
-        val cleaned = s.replace(Regex("""[\\/:*?"<>|\p{Cntrl}#%]"""), " ")
-            .replace(Regex("\\s+"), " ").trim().trimEnd('.').take(max).trim()
-        return cleaned.ifEmpty { "Untitled" }
+        val cleaned = s.replace(Regex("""[\\/:*?"<>|\p{Cntrl}#%]"""), " ").replace(Regex("\\s+"), " ").trim()
+        // Cut in the middle of an emoji, or ending in a full stop, the name is refused by Dropbox or Windows.
+        val short = cleaned.take(max).let { if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }
+        return short.trimEnd('.', ' ').ifEmpty { "Untitled" }
     }
 
     /** "episodes/Podcast name/2026-03-07 Episode title.md", made unique within [taken]. */

@@ -115,10 +115,11 @@ class ClipStore(private val context: Context, private val db: AppDatabase, priva
 
     /** Cuts [startMs, endMs) out of [source] into [baseName].<ext>. Returns null if the format isn't supported. */
     private fun cutAudio(source: File, startMs: Long, endMs: Long, baseName: File): File? {
-        if (source.extension.equals("mp3", ignoreCase = true) || sniffMp3(source)) {
-            return cutMp3(source, startMs, endMs, File(baseName.path + ".mp3"))
-        }
-        return remux(source, startMs, endMs, baseName)
+        val mp3 = File(baseName.path + ".mp3")
+        if (sniffMp3(source)) return cutMp3(source, startMs, endMs, mp3)
+        // By what's in the file before its name: some feeds call any audio .mp3.
+        return runCatching { remux(source, startMs, endMs, baseName) }.getOrNull()
+            ?: if (source.extension.equals("mp3", ignoreCase = true)) cutMp3(source, startMs, endMs, mp3) else null
     }
 
     private fun sniffMp3(f: File): Boolean = RandomAccessFile(f, "r").use { raf ->

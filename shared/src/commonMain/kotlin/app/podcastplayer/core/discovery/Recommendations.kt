@@ -95,10 +95,11 @@ object Recommendations {
         dismissed.mapTo(seen, ::feedKey)
         val titles = HashSet<String>()
         return rows.mapNotNull { row ->
-            val items = row.items.filter { s ->
+            // One at a time: a show that doesn't fit in this row can still be in a later one.
+            val items = row.items.asSequence().filter { s ->
                 val key = feedKey(s.show.feedUrl)
                 key.isNotEmpty() && seen.add(key) && titles.add(s.show.title.lowercase())
-            }.take(perRow)
+            }.take(perRow).toList()
             if (items.isEmpty()) null else row.copy(items = items)
         }
     }

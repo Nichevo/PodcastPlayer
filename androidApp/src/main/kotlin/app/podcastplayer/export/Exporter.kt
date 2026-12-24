@@ -16,6 +16,7 @@ import app.podcastplayer.PodcastApp
 import app.podcastplayer.core.export.EpisodePage
 import app.podcastplayer.core.export.EpisodeStateRecord
 import app.podcastplayer.core.export.ExportBuilder
+import app.podcastplayer.core.export.ExportFile
 import app.podcastplayer.core.export.ExportInput
 import app.podcastplayer.core.export.ExportManifest
 import app.podcastplayer.core.export.LibraryExport
@@ -30,6 +31,7 @@ import app.podcastplayer.data.ExportTargetKind
 import app.podcastplayer.data.Repository
 import app.podcastplayer.data.StatsStore
 import app.podcastplayer.data.TranscriptStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -47,13 +49,13 @@ class Exporter(private val context: Context, private val repo: Repository) {
 
     data class Outcome(val written: Int, val deleted: Int, val total: Int)
 
-    /** Every file of the export, by path. */
+    /** Every file of the export, by path; each text is made when it's asked for. */
     private suspend fun files(
         loaded: StatsStore.Loaded,
         includeTranscripts: Boolean,
         transcriptCount: Int,
         now: Long,
-    ): Map<String, String> = withContext(Dispatchers.IO) {
+    ): Map<String, ExportFile> = withContext(Dispatchers.IO) {
         val db = repo.db
         val stats = loaded.stats
         val clips = db.clips().all()
@@ -64,22 +66,8 @@ class Exporter(private val context: Context, private val repo: Repository) {
         val pageIds = stats.histories.values
             .filter { it.audioMs >= ListeningStats.STARTED_MS || it.info?.favourite == true }
             .map { it.episodeId }.toSet() + clipsByEpisode.keys
-        val entities = pageIds.toList().chunked(500).flatMap { db.episodes().getAll(it) }.associateBy { it.id }
         val pages = pageIds.mapNotNull { id ->
-            val info = loaded.infos[id] ?: return@mapNotNull null
-            val e = entities[id]
-            val t = if (includeTranscripts && e != null) db.transcripts().get(id)?.takeIf { it.status == TranscriptStatus.DONE } else null
-            EpisodePage(
-                info = info,
-                link = e?.link,
-                audioUrl = e?.audioUrl,
-                showNotesHtml = e?.showNotes,
-                chapters = e?.let { repo.storedChapters(it) }.orEmpty(),
-                clips = clipsByEpisode[id].orEmpty(),
-                transcript = if (t != null) repo.transcripts.segments(id) else emptyList(),
-                transcriptSource = t?.source,
-                history = stats.histories[id],
-            )
+            loaded.infos[id]?.let { EpisodePage(info = it, clips = clipsByEpisode[id].orEmpty(), history = stats.histories[id]) }
         }
 
         val podcasts = db.podcasts().all()
@@ -100,6 +88,7 @@ class Exporter(private val context: Context, private val repo: Repository) {
                     events = loaded.events,
                     infos = loaded.infos,
                     pages = pages,
+                    complete = { complete(it, includeTranscripts) },
                     clips = clipRecords,
                     opml = repo.exportOpml(),
                     library = library,
@@ -110,6 +99,20 @@ class Exporter(private val context: Context, private val repo: Repository) {
                 )
             )
         }
+    }
+
+    /** Adds what makes a page big: the show notes, chapters and transcript. */
+    private suspend fun complete(page: EpisodePage, includeTranscripts: Boolean): EpisodePage = withContext(Dispatchers.IO) {
+        val e = repo.db.episodes().get(page.info.id) ?: return@withContext page
+        val t = if (includeTranscripts) repo.db.transcripts().get(e.id)?.takeIf { it.status == TranscriptStatus.DONE } else null
+        page.copy(
+            link = e.link,
+            audioUrl = e.audioUrl,
+            showNotesHtml = e.showNotes,
+            chapters = repo.storedChapters(e),
+            transcript = if (t != null) repo.transcripts.segments(e.id) else emptyList(),
+            transcriptSource = t?.source,
+        )
     }
 
     fun target(s: ExportSettings): ExportTarget? = when {
@@ -133,48 +136,50 @@ class Exporter(private val context: Context, private val repo: Repository) {
         val previous = ExportManifest.parse(mf.takeIf { it.exists() }?.readText())
         // Rewriting everything still remembers which transcripts were backed up before (an empty
         // hash forces a rewrite), so ones the phone no longer has stay listed in the index.
-        var manifest = if (everything) ExportManifest(previous.files.filterKeys { TranscriptFiles.isKept(it) }.mapValues { "" }) else previous
+        val manifest = if (everything) ExportManifest(previous.files.filterKeys { TranscriptFiles.isKept(it) }.mapValues { "" }) else previous
 
         val loaded = repo.stats.load(now)
         val transcripts = if (includeTranscripts) transcriptList(loaded) else emptyList()
         val files = files(loaded, includeTranscripts, transcripts.size, now).toMutableMap()
         if (includeTranscripts) {
-            files[TranscriptFiles.INDEX] = TranscriptFiles.index(transcripts.map { it.path } + manifest.files.keys)
+            files[TranscriptFiles.INDEX] = ExportFile { TranscriptFiles.index(transcripts.map { it.path } + manifest.files.keys) }
         }
 
-        val plan = manifest.plan(files)
-        // The transcript backup is never pruned: a transcript stays after its episode is gone.
-        val toDelete = plan.delete.filterNot { TranscriptFiles.isKept(it) }
-        val written = mutableListOf<String>()
+        val sent = mutableMapOf<String, String>()
         val deleted = mutableListOf<String>()
-        val transcriptHashes = mutableMapOf<String, String>()
-        fun current() = ExportManifest(manifest.after(files, written, deleted).files + transcriptHashes)
+        fun save() = mf.writeText(manifest.after(sent, deleted).toJson())
+        var refused = 0
+        var refusedInARow = 0
+        var firstRefusal: IOException? = null
         try {
-            for (path in plan.write) {
-                target.write(path, files.getValue(path).toByteArray())
-                written += path
+            // One text at a time, so a big library never sits in memory all at once.
+            for ((path, file) in files + transcripts.associate { t -> t.path to ExportFile { transcriptText(t) } }) {
+                val text = withContext(Dispatchers.Default) { file.text() }
+                val hash = ExportManifest.hash(text)
+                if (!manifest.changed(path, hash)) continue
+                try {
+                    target.write(path, text.toByteArray())
+                } catch (e: IOException) {
+                    // One file that isn't accepted mustn't keep the rest from being backed up; several in a row means there's no connection.
+                    refused++
+                    if (firstRefusal == null) firstRefusal = e
+                    if (++refusedInARow >= 3) throw e
+                    continue
+                }
+                refusedInARow = 0
+                sent[path] = hash
                 // Save progress now and then, so an interrupted export resumes where it stopped.
-                if (written.size % 50 == 0) mf.writeText(current().toJson())
+                if (sent.size % 50 == 0) save()
             }
-            for (path in toDelete) {
+            for (path in manifest.gone(files.keys)) {
                 target.delete(path)
                 deleted += path
             }
-            // One transcript at a time, so a big library never sits in memory all at once.
-            var sent = 0
-            for (t in transcripts) {
-                val text = transcriptText(t)
-                val hash = ExportManifest.hash(text)
-                if (manifest.files[t.path] == hash) continue
-                target.write(t.path, text.toByteArray())
-                transcriptHashes[t.path] = hash
-                if (++sent % 50 == 0) mf.writeText(current().toJson())
-            }
         } finally {
-            manifest = current()
-            mf.writeText(manifest.toJson())
+            save()
         }
-        Outcome(written.size + transcriptHashes.size, deleted.size, files.size + transcripts.size)
+        firstRefusal?.let { throw IOException("$refused of ${files.size + transcripts.size} files couldn't be sent (${it.message})", it) }
+        Outcome(sent.size, deleted.size, files.size + transcripts.size)
     }
 
     private class TranscriptItem(val path: String, val info: EpisodeInfo, val source: String?, val detail: String?)
@@ -244,6 +249,8 @@ class ExportWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             val o = Exporter(applicationContext, repo).run(settings, everything)
             record(repo, "Exported ${o.written} changed of ${o.total} files" + if (o.deleted > 0) ", removed ${o.deleted}" else "")
             Result.success()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             record(repo, "Export failed: ${e.message ?: e.javaClass.simpleName}")
             if (e is IOException && runAttemptCount < 3) Result.retry() else Result.failure()
@@ -293,7 +300,7 @@ object Exports {
 
     fun runNow(context: Context, s: ExportSettings, everything: Boolean = false) {
         AudioBackups.runNow(context, s)
-        if (PcHelper.enabled(s)) PcHelper.runNow(context)
+        if (PcHelper.enabled(s) || PhoneSync.enabled(s)) PcHelper.runNow(context)
         val req = OneTimeWorkRequestBuilder<ExportWorker>()
             .setConstraints(constraints(s, nightly = false))
             .setInputData(androidx.work.workDataOf(ExportWorker.KEY_EVERYTHING to everything))

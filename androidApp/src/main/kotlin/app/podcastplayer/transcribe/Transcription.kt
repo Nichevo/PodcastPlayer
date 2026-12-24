@@ -30,14 +30,17 @@ import app.podcastplayer.data.DownloadState
 import app.podcastplayer.data.TranscriptEntity
 import app.podcastplayer.data.TranscriptStatus
 import app.podcastplayer.export.PcHelper
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -54,7 +57,7 @@ object Transcription {
     }
 
     /** Runs the background queue when the phone's conditions allow (charging, battery not low). */
-    suspend fun schedule(context: Context) {
+    suspend fun schedule(context: Context, replace: Boolean = false) {
         val app = context.applicationContext as PodcastApp
         val s = app.repository.settings.current()
         if (!s.onDeviceTranscription || !WhisperModelStore.isInstalled(context, WhisperModels.byId(s.whisperModel))) return
@@ -67,13 +70,28 @@ object Transcription {
                     .build()
             )
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.KEEP, req)
+        WorkManager.getInstance(context).enqueueUniqueWork(WORK, if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, req)
+    }
+
+    /**
+     * The listener changed how transcription works: a background run that's waiting or going starts
+     * over under the new settings (its progress is kept), or stops. One asked for by hand goes on.
+     */
+    suspend fun settingsChanged(context: Context) {
+        if (live.value?.manual == true) return
+        val repo = (context.applicationContext as PodcastApp).repository
+        if (repo.settings.current().onDeviceTranscription) return schedule(context, replace = true)
+        stop(context)
+        repo.db.transcripts().requeueStuck()
     }
 
     /** Transcribes one episode now, whatever the charging rule says, then carries on with the queue if allowed. */
     suspend fun transcribeNow(context: Context, episodeId: Long) {
-        val app = context.applicationContext as PodcastApp
-        app.repository.db.transcripts().upsert(TranscriptEntity(episodeId, TranscriptStatus.QUEUED, TranscriptSource.ON_DEVICE))
+        val transcripts = (context.applicationContext as PodcastApp).repository.db.transcripts()
+        // A transcript that's already there stays readable until the new one is ready.
+        if (transcripts.get(episodeId)?.status != TranscriptStatus.DONE) {
+            transcripts.upsert(TranscriptEntity(episodeId, TranscriptStatus.QUEUED, TranscriptSource.ON_DEVICE))
+        }
         val req = OneTimeWorkRequestBuilder<TranscribeWorker>()
             .setInputData(workDataOf(TranscribeWorker.KEY_EPISODE to episodeId))
             .build()
@@ -85,8 +103,13 @@ object Transcription {
         WorkManager.getInstance(context).cancelUniqueWork(WORK)
     }
 
-    /** What the phone is transcribing right now, for the Settings status card; null when idle. */
-    data class Live(val episodeId: Long, val title: String, val progress: Float, val redoingForAds: Boolean)
+    /**
+     * What the phone is transcribing right now; null when idle. [redo]: there's a transcript already,
+     * shown until the new one is ready. [manual]: asked for by hand, not picked from the queue.
+     */
+    data class Live(val episodeId: Long, val title: String, val progress: Float, val redo: Boolean, val manual: Boolean) {
+        val redoingForAds: Boolean get() = redo && !manual
+    }
     val live = MutableStateFlow<Live?>(null)
 
     fun isCharging(context: Context): Boolean =
@@ -111,6 +134,9 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
          * (Ten-minute chunks could outlast Android's 10-minute limit on background jobs and never finish.)
          */
         private const val CHUNK_MS = 2 * 60_000L
+
+        /** One run at a time: a request that replaces a running one waits until that has let go of the model. */
+        private val engine = Mutex()
     }
 
     private val app get() = applicationContext as PodcastApp
@@ -119,12 +145,13 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
 
     private enum class Outcome { DONE, STOPPED, PREEMPTED, FAILED }
 
-    override suspend fun doWork(): Result = CrashLog.during("transcribe") {
-        try { work() } finally { Transcription.live.value = null }
+    override suspend fun doWork(): Result = engine.withLock {
+        CrashLog.during("transcribe") {
+            try { work() } finally { Transcription.live.value = null }
+        }
     }
 
     private suspend fun work(): Result = withContext(Dispatchers.IO) {
-        coroutineContext[Job]?.invokeOnCompletion { if (it != null) WhisperNative.abort() }
         val repo = app.repository
         val settings = repo.settings.current()
         repo.db.transcripts().requeueStuck()
@@ -152,6 +179,11 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         var next: Long? = manualId
         var conditionsLost = false
         WhisperNative.open(modelFile).use { session ->
+            // whisper itself only stops when it's told to: do that the moment this run is cancelled
+            // (its time is up, or a newer request took its place).
+            val stopper = launch(start = CoroutineStart.UNDISPATCHED) {
+                try { awaitCancellation() } finally { WhisperNative.abort() }
+            }
             while (!isStopped) {
                 val id = next ?: nextEntry(settings, usual, tried)?.episode?.id ?: break
                 val manual = id == manualId
@@ -166,6 +198,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                     else -> tried += id
                 }
             }
+            stopper.cancel()
         }
         // Stopped by the system (charger out, time limit) or by us: run again when allowed.
         if (isStopped || conditionsLost) Result.retry() else Result.success()
@@ -175,8 +208,11 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
     private suspend fun leftToPc(entry: TranscribeQueue.Entry): Boolean =
         entry.need != Need.FEED_FIRST && PcHelper.leaveToPc(applicationContext, entry.episode.id)
 
+    /** Notes why [id] has no transcript, unless it has one. */
     private suspend fun fail(id: Long, message: String) {
-        app.repository.db.transcripts().upsert(TranscriptEntity(id, TranscriptStatus.FAILED, TranscriptSource.ON_DEVICE, error = message))
+        val transcripts = app.repository.db.transcripts()
+        if (transcripts.get(id)?.status == TranscriptStatus.DONE) return
+        transcripts.upsert(TranscriptEntity(id, TranscriptStatus.FAILED, TranscriptSource.ON_DEVICE, error = message))
     }
 
     /** The first episode that needs work, fetching publisher transcripts on the way (they're instant). */
@@ -211,8 +247,8 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             fail(id, "Download the episode first")
             return@coroutineScope Outcome.FAILED
         }
-        // Redoing a transcript of another copy (the publisher's, say) for ads: keep showing that one until the new one is ready.
-        val upgrade = db.transcripts().get(id)?.let { it.status == TranscriptStatus.DONE && !TranscriptSource.matchesFile(it.source) } == true
+        // Redoing one that's there (the publisher's for ads, or by request): keep showing it until the new one is ready.
+        val upgrade = db.transcripts().get(id)?.status == TranscriptStatus.DONE
         if (!upgrade) db.transcripts().upsert(TranscriptEntity(id, TranscriptStatus.WORKING, TranscriptSource.ON_DEVICE, model.id))
         val durationMs = (e.durationSec ?: 0) * 1000
         val partial = PartialTranscripts.load(applicationContext, id, model.id, file.length())
@@ -221,12 +257,12 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         var computeMs = partial?.computeMs ?: 0L
         progress = if (durationMs > 0) (resumeMs.toFloat() / durationMs * 0.95f).coerceIn(0f, 0.99f) else 0f
         progressText = e.title
-        Transcription.live.value = Transcription.Live(id, e.title, progress, upgrade)
+        Transcription.live.value = Transcription.Live(id, e.title, progress, upgrade, manual)
         val ticker = launch {
             while (isActive) {
                 delay(3_000)
                 if (!upgrade) db.transcripts().setProgress(id, progress)
-                Transcription.live.value = Transcription.Live(id, e.title, progress, upgrade)
+                Transcription.live.value = Transcription.Live(id, e.title, progress, upgrade, manual)
                 runCatching { setForeground(foreground()) }
             }
         }
@@ -268,10 +304,6 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         } catch (ex: Exception) {
             ticker.cancel()
             PartialTranscripts.delete(applicationContext, id)
-            if (upgrade) {
-                // The publisher's transcript stays; don't keep retrying this file.
-                return@coroutineScope Outcome.FAILED
-            }
             fail(id, ex.message ?: "Couldn't read the audio file")
             return@coroutineScope Outcome.FAILED
         }
@@ -286,7 +318,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             }
             segments.isEmpty() -> {
                 PartialTranscripts.delete(applicationContext, id)
-                if (!upgrade) fail(id, "No speech found")
+                fail(id, "No speech found")
                 Outcome.FAILED
             }
             else -> {

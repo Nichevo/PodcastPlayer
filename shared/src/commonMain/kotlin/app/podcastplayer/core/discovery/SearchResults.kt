@@ -41,7 +41,7 @@ object SearchDecoders {
         json.decodeFromString<ItunesResponse>(body).results.mapNotNull { i ->
             val url = i.feedUrl ?: return@mapNotNull null
             SearchResult(i.collectionName ?: url, i.artistName, url, i.artworkUrl600 ?: i.artworkUrl100)
-        }
+        }.distinctBy { it.feedUrl } // one feed can be listed twice, and lists are keyed by it
 
     /** Apple results paired with Apple's id for each show. */
     fun itunesWithIds(body: String): List<Pair<Long, SearchResult>> =
@@ -55,7 +55,7 @@ object SearchDecoders {
         json.decodeFromString<PiResponse>(body).feeds.filter { it.dead == 0 }.mapNotNull { f ->
             val url = f.url ?: return@mapNotNull null
             SearchResult(f.title ?: url, f.author, url, f.artwork?.ifEmpty { null } ?: f.image?.ifEmpty { null })
-        }
+        }.distinctBy { it.feedUrl }
 
     /** Podcast Index's single-show answer (podcasts/byguid, podcasts/byfeedurl). */
     fun podcastIndexOne(body: String): SearchResult? =

@@ -74,12 +74,16 @@ data class VoiceBook(
     /** Saves [voice] as [name], or adds this episode's hearing of it to what's known. */
     fun with(name: String, voice: FloatArray, episode: String, host: Boolean, confirmed: Boolean, now: Long): VoiceBook {
         val old = voices.firstOrNull { it.name.equals(name, ignoreCase = true) }
-        if (old != null && episode in old.episodes && (old.confirmed || !confirmed)) return this
+        val alike = old?.let { alike(it.voice, voice) } ?: 1f
+        val unlike = alike < SAME_VOICE
+        if (old != null && episode in old.episodes && (old.confirmed || !confirmed) && !(confirmed && unlike)) return this
         val print = when {
             old == null -> voice
             // The listener named a voice unlike the one saved: theirs is right.
-            alike(old.voice, voice) < SAME_VOICE -> if (confirmed) voice else return this
+            unlike -> if (confirmed) voice else return this
             episode in old.episodes -> old.voice
+            // Close, but perhaps someone who only sounds like them: the saved voice doesn't drift that way.
+            alike < SURELY_SAME && !confirmed -> old.voice
             else -> {
                 val n = old.episodes.size.coerceIn(1, 20)
                 val was = old.voice
@@ -91,7 +95,8 @@ data class VoiceBook(
             print = pack(print),
             host = host || old?.host == true,
             confirmed = confirmed || old?.confirmed == true,
-            episodes = (old?.episodes.orEmpty() - episode + episode).takeLast(MAX_EPISODES),
+            // What was heard before was someone else, when the voice is a different one.
+            episodes = (if (unlike) listOf(episode) else old?.episodes.orEmpty() - episode + episode).takeLast(MAX_EPISODES),
             updatedAt = now,
         )
         return copy(
@@ -126,6 +131,8 @@ data class VoiceBook(
          * different people are nearly always below 0.5.
          */
         const val SAME_VOICE = 0.65f
+        /** One person for certain: two people who sound alike don't get this close. */
+        const val SURELY_SAME = 0.8f
         const val MAX_EPISODES = 50
         private const val MAX_VOICES = 60
         private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }

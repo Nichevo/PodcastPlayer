@@ -81,6 +81,14 @@ class LlmPassTest {
     }
 
     @Test
+    fun anAdAsLongAsHalfTheEpisodeIsNotSkippedByItself() {
+        // A wrong last line number, with a real ad inside it that the rules agree on.
+        val found = listOf(PcAd(60_000, 1_800_000, LlmPass.KIND_SPONSOR, 0.9f))
+        val rules = listOf(AdSegment(60_000, 120_000, AdDetector.SOURCE_TRANSCRIPT, 0.9f))
+        assertEquals(AdDetector.UNSURE, LlmPass.mergeAds(found, rules).single().confidence)
+    }
+
+    @Test
     fun chaptersAndSummary() {
         val parsed = LlmPass.parseChapter("""{"title": "\"The Fed's next move.\"", "summary": "Rates talk."}""")
         assertNotNull(parsed)

@@ -4,6 +4,7 @@ import app.podcastplayer.core.discovery.AddInput
 import app.podcastplayer.core.discovery.PodcastIndexAuth
 import app.podcastplayer.core.discovery.SearchDecoders
 import app.podcastplayer.core.discovery.ShareLinks
+import app.podcastplayer.core.export.ExportPages
 import app.podcastplayer.core.feed.ChaptersJson
 import app.podcastplayer.core.playback.*
 import app.podcastplayer.core.util.Durations
@@ -64,6 +65,17 @@ class MiscTest {
         assertEquals(1, it.size)
         val pi = SearchDecoders.podcastIndex("""{"status":"true","feeds":[{"title":"S","url":"https://e.com/x","artwork":"","image":"i.jpg","dead":0},{"title":"Dead","url":"https://d","dead":1}]}""")
         assertEquals(listOf("i.jpg"), pi.map { it.imageUrl })
+        // The same feed listed twice: one row, because the lists are keyed by feed.
+        assertEquals(1, SearchDecoders.itunes("""{"results":[{"collectionName":"Show","feedUrl":"https://e.com/f"},{"collectionName":"Show (again)","feedUrl":"https://e.com/f"}]}""").size)
+        assertEquals(1, SearchDecoders.podcastIndex("""{"feeds":[{"title":"S","url":"https://e.com/x"},{"title":"S2","url":"https://e.com/x"}]}""").size)
+    }
+
+    @Test fun safeFileNames() {
+        assertEquals("What now", ExportPages.safeName("What now?..."))
+        // Cut before an emoji rather than through it, and never ending in a full stop or space.
+        assertEquals("abc", ExportPages.safeName("abc\uD83C\uDF99 on air", max = 4))
+        assertEquals("abc", ExportPages.safeName("abc. def", max = 5))
+        assertEquals("Untitled", ExportPages.safeName(" ... "))
     }
 
     @Test fun sessionsSplitOnSpeedChange() {

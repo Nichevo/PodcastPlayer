@@ -21,7 +21,9 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.PodcastPlayer">
+        android:theme="@style/Theme.PodcastPlayer"
+        android:usesCleartextTraffic="true">
+        <!-- Plain http above: many feeds still give http addresses for their audio and pictures, or are on one themselves. -->
 
         <activity
             android:name=".MainActivity"
