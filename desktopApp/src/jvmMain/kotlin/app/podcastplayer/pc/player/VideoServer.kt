@@ -24,7 +24,8 @@ class VideoServer(
     private val videos: Videos,
     private val lib: Library,
     private val youtube: YouTube,
-    private val onState: (key: String, positionMs: Long, playing: Boolean, ended: Boolean, rate: Float) -> Unit,
+    /** Hears where each window is; true tells the window to pause. */
+    private val onState: (key: String, positionMs: Long, playing: Boolean, ended: Boolean, rate: Float) -> Boolean,
 ) {
     private val token = ByteArray(12).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
     private val server: HttpServer = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
@@ -77,8 +78,8 @@ class VideoServer(
             path.startsWith("/state/") && ex.requestMethod == "POST" -> {
                 val body = ex.requestBody.readBytes().toString(Charsets.UTF_8).split(',')
                 val pos = (body.getOrNull(0)?.toDoubleOrNull() ?: 0.0) * 1000
-                onState(key, pos.toLong(), body.getOrNull(1) == "1", body.getOrNull(2) == "1", body.getOrNull(3)?.toFloatOrNull() ?: 1f)
-                send(ex, 204, "text/plain", ByteArray(0))
+                val pause = onState(key, pos.toLong(), body.getOrNull(1) == "1", body.getOrNull(2) == "1", body.getOrNull(3)?.toFloatOrNull() ?: 1f)
+                if (pause) send(ex, 200, "text/plain", "pause".toByteArray()) else send(ex, 204, "text/plain", ByteArray(0))
             }
             else -> send(ex, 404, "text/plain", ByteArray(0))
         }
@@ -267,7 +268,9 @@ function report(force){
   // Nothing to say until it has played: a video that never starts would put the episode back to 0:00.
   if(!started){ if(!playing()) return; started=true; }
   const t=Date.now(); if(!force && t-lastSent<2000) return; lastSent=t;
-  fetch("/state/"+KEY+"?k="+TOKEN,{method:"POST",body:[now().toFixed(2),playing()?1:0,ended()?1:0,rate].join(",")}).catch(()=>{});
+  fetch("/state/"+KEY+"?k="+TOKEN,{method:"POST",body:[now().toFixed(2),playing()?1:0,ended()?1:0,rate].join(",")})
+    // The audio was started in the app meanwhile.
+    .then(r=>r.text()).then(t=>{ if(t==="pause"){ if(v) v.pause(); else ytPlayer.pauseVideo(); } }).catch(()=>{});
 }
 function drawSpeeds(){
   const el=document.getElementById("speeds"); el.innerHTML="";

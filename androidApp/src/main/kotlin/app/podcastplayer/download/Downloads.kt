@@ -109,10 +109,9 @@ object Downloads {
             .mapNotNull { episodeIdOf(it.tags) }
         for (e in db.episodes().getAll(waiting)) {
             if (e.downloadState == DownloadState.DONE) continue
-            if (enqueue(app, e.id, settings, db.podcasts().get(e.podcastId), getNow = false, replace = true)) {
-                // Also one that was running: it starts again when the new rules allow it.
-                db.episodes().setDownload(e.id, DownloadState.QUEUED, 0f, null, 0, null)
-            } else {
+            // Also one that's running: it stops, and starts again when the new rules allow it.
+            db.episodes().setDownload(e.id, DownloadState.QUEUED, 0f, null, 0, null)
+            if (!enqueue(app, e.id, settings, db.podcasts().get(e.podcastId), getNow = false, replace = true)) {
                 cancel(app, e.id)
                 db.episodes().setDownload(e.id, DownloadState.NONE, 0f, null, 0, null)
             }

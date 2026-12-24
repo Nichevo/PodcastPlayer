@@ -59,16 +59,19 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
     /** The playing episode's ads, when its offline copy is the file they were found in. */
     @Volatile private var ads: Pair<String, AdSkipState>? = null
     @Volatile private var adsVersion = -1
+    @Volatile private var adsSource: String? = null
     private val _skipped = MutableStateFlow<Pair<AdSegment, Long>?>(null)
     /** The ad break just skipped by itself, and when: the player bar offers Undo for a while. */
     val skipped: StateFlow<Pair<AdSegment, Long>?> = _skipped
 
-    private fun loadAds(key: String) {
+    /** [source] is what's being played: the offline copy, or a stream. */
+    private fun loadAds(key: String, source: String?) {
         val version = Net.resultsChanged.value
-        if (ads?.first == key && adsVersion == version) return
+        if (ads?.first == key && adsVersion == version && adsSource == source) return
         adsVersion = version
+        adsSource = source
         // Only when they were found in this very audio: another download has other ads in other places.
-        val file = Offline.file(key)
+        val file = source?.takeIf { isFile(it) }?.let(::File)
         val result = if (file != null) Net.result(key)?.takeIf { it.ads != null } else null
         val fits = result != null && file != null && (result.audioBytes == file.length() ||
             (result.audioMs > 0 && Ffmpeg.durationMs(file)?.let { TranscriptReuse.sameLength(result.audioMs, it) } == true))
@@ -80,6 +83,7 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
     fun adBreakAt(positionMs: Long): AdSegment? = ads?.takeIf { it.first == _now.value.episode?.key }?.second?.breakAt(positionMs)
 
     /** Jumps past the ad break playing now. */
+    @Synchronized
     fun skipAd() {
         val e = _now.value.episode ?: return
         val ad = adBreakAt(audio.position()) ?: return
@@ -91,6 +95,7 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
     }
 
     /** Back to the start of the break that was just skipped by itself; it won't skip again. */
+    @Synchronized
     fun undoAdSkip() {
         val e = _now.value.episode ?: return
         val (ad, _) = _skipped.value ?: return
@@ -114,6 +119,7 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
         }
     }
 
+    @Synchronized
     fun play(e: SyncEpisode) {
         val cur = _now.value.episode
         if (cur?.key == e.key) { toggle(); return }
@@ -131,6 +137,7 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
         publish(fresh)
     }
 
+    @Synchronized
     fun toggle() {
         val e = _now.value.episode ?: return
         if (audio.state.value.playing) {
@@ -141,12 +148,16 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
             onPause()
         } else {
             handledEnd = false
-            audio.play()
-            lib.log(e.key, "PLAY", audio.position(), speed = audio.state.value.speed)
+            // The offline copy may have come in while this was streaming (or gone since): play what's there now.
+            val s = audio.state.value
+            val source = Offline.source(e.key, e.audioUrl)
+            if (s.source == source || s.ended) audio.play() else audio.load(source, s.positionMs, s.speed, play = true)
+            lib.log(e.key, "PLAY", audio.position(), speed = s.speed)
         }
         publish(e)
     }
 
+    @Synchronized
     fun seekTo(ms: Long) {
         val e = _now.value.episode ?: return
         val from = audio.position()
@@ -167,6 +178,7 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
         next?.let { setSpeed(it) }
     }
 
+    @Synchronized
     fun setSpeed(speed: Float) {
         val e = _now.value.episode ?: return
         val s = speed.coerceIn(0.5f, 4f)
@@ -175,17 +187,30 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
         publish(e)
     }
 
-    /** Pauses the audio if it's playing (a video started). */
-    fun pauseAudio() { if (audio.state.value.playing) toggle() }
-
-    /** What the video window last said about an episode. */
-    private class VideoReport(val positionMs: Long, val playing: Boolean, val ended: Boolean, val at: Long)
-    private val videoReports = ConcurrentHashMap<String, VideoReport>()
-    private val videoSaved = HashMap<String, Long>()
+    /** When each video window last said that it's playing. */
+    private val videoPlayedAt = ConcurrentHashMap<String, Long>()
 
     /** Its video plays right now. A window that went without a last word stops counting after half a minute. */
     private fun videoPlays(key: String): Boolean =
-        videoReports[key]?.let { it.playing && System.currentTimeMillis() - it.at < 30_000 } == true
+        videoPlayedAt[key]?.let { System.currentTimeMillis() - it < 30_000 } == true
+
+    /**
+     * Audio and video don't play at the same time: whichever was started last goes on. Asked for
+     * every report of a video window; true if the video is the one to pause.
+     */
+    @Synchronized
+    fun videoTurn(key: String, playing: Boolean): Boolean {
+        val was = videoPlays(key)
+        if (playing) videoPlayedAt[key] = System.currentTimeMillis() else videoPlayedAt.remove(key)
+        if (!playing || !audio.state.value.playing) return false
+        if (!was) toggle()
+        return was
+    }
+
+    /** What the video window last said about an episode. */
+    private class VideoReport(val positionMs: Long, val playing: Boolean, val ended: Boolean)
+    private val videoReports = HashMap<String, VideoReport>()
+    private val videoSaved = HashMap<String, Long>()
 
     /**
      * What the video window reports every couple of seconds: keeps the episode's place (the
@@ -194,13 +219,11 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
      */
     @Synchronized
     fun videoState(e: SyncEpisode, positionMs: Long, playing: Boolean, ended: Boolean, rate: Float) {
-        val now = System.currentTimeMillis()
-        val last = videoReports.put(e.key, VideoReport(positionMs, playing, ended, now))
+        val last = videoReports.put(e.key, VideoReport(positionMs, playing, ended))
         // A window left open on a paused or finished video repeats itself every couple of seconds. The
         // phone may have played on since: saving the old place again would put it back there.
         if (!playing && last != null && !last.playing && last.ended == ended && abs(last.positionMs - positionMs) < 1_000) return
         lib.remember(e)
-        if (playing) pauseAudio()
         val was = last?.playing == true
         if (ended) {
             lib.log(e.key, "COMPLETED", positionMs, speed = rate)
@@ -210,6 +233,7 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
         }
         if (playing && !was) lib.log(e.key, "PLAY", positionMs, speed = rate)
         if (!playing && was) lib.log(e.key, "PAUSE", positionMs, speed = rate)
+        val now = System.currentTimeMillis()
         if (!playing || now - (videoSaved[e.key] ?: 0) > 10_000) {
             videoSaved[e.key] = now
             lib.savePosition(e.key, positionMs)
@@ -219,11 +243,13 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
         if (_now.value.episode?.key == e.key && !audio.state.value.playing) audio.load(Offline.source(e.key, e.audioUrl), positionMs, audio.state.value.speed, play = false)
     }
 
+    @Synchronized
     fun markPlayedAndNext() {
         val e = _now.value.episode ?: return
         finish(e, completed = false)
     }
 
+    @Synchronized
     fun close() {
         _now.value.episode?.let { stopCurrent(); publish(it) }
         audio.close()
@@ -286,13 +312,15 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
         return true
     }
 
+    private fun isFile(source: String) = !source.startsWith("http", ignoreCase = true)
+
     /** The length of the file being played, as measured. */
     private class Measured(val source: String, val bytes: Long, val ms: Long?)
     @Volatile private var measured: Measured? = null
 
     /** Measures the PC's own copy once: feeds leave the length out, or give it without the ads. */
     private suspend fun measure(source: String?) {
-        if (source == null || source.startsWith("http", ignoreCase = true)) return
+        if (source == null || !isFile(source)) return
         val file = File(source)
         val bytes = file.length()
         if (measured?.let { it.source == source && it.bytes == bytes } == true) return
@@ -310,33 +338,51 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
     private suspend fun tick() {
         while (scope.isActive) {
             delay(500)
-            val e = _now.value.episode ?: continue
-            val s = audio.state.value
-            if (s.ended && !handledEnd) {
-                handledEnd = true
-                finish(e, completed = true)
-                continue
+            val (e, source) = follow() ?: continue
+            if (ads?.first != e.key || adsVersion != Net.resultsChanged.value || adsSource != source) {
+                withContext(Dispatchers.IO) { runCatching { loadAds(e.key, source) } }
             }
-            // Stopped by itself without reaching the end (the stream broke off): keep the place.
-            if (wasPlaying && !s.playing && !s.ended && s.error != null) {
-                lib.savePosition(e.key, s.positionMs)
-                lib.log(e.key, "PAUSE", s.positionMs, speed = s.speed)
-                onPause()
-            }
-            wasPlaying = s.playing
-            if (followLibrary(e, s)) continue
-            if (ads?.first != e.key || adsVersion != Net.resultsChanged.value) {
-                val key = e.key
-                withContext(Dispatchers.IO) { runCatching { loadAds(key) } }
-            }
-            measure(s.source)
-            if (s.playing) checkAds(e)
-            publish(e)
-            val now = System.currentTimeMillis()
-            if (s.playing && now - lastSaved > 10_000) {
-                lastSaved = now
-                lib.savePosition(e.key, audio.position())
-            }
+            measure(source)
+            keepPlace(e)
+        }
+    }
+
+    /**
+     * What happened since the last tick: the end, a broken stream, news from the phone. Returns the
+     * loaded episode and what it's played from. Like everything that changes what's loaded, it has
+     * the player to itself: halfway through opening another episode, that one's place would be
+     * saved for this one.
+     */
+    @Synchronized
+    private fun follow(): Pair<SyncEpisode, String?>? {
+        val e = _now.value.episode ?: return null
+        val s = audio.state.value
+        if (s.ended && !handledEnd) {
+            handledEnd = true
+            finish(e, completed = true)
+            return null
+        }
+        // Stopped by itself without reaching the end (the stream broke off): keep the place.
+        if (wasPlaying && !s.playing && !s.ended && s.error != null) {
+            lib.savePosition(e.key, s.positionMs)
+            lib.log(e.key, "PAUSE", s.positionMs, speed = s.speed)
+            onPause()
+        }
+        wasPlaying = s.playing
+        return if (followLibrary(e, s)) null else e to s.source
+    }
+
+    /** Skips ads, and shows and saves the place. Not if another episode was opened since [e] was looked at. */
+    @Synchronized
+    private fun keepPlace(e: SyncEpisode) {
+        if (_now.value.episode?.key != e.key) return
+        val playing = audio.state.value.playing
+        if (playing) checkAds(e)
+        publish(e)
+        val now = System.currentTimeMillis()
+        if (playing && now - lastSaved > 10_000) {
+            lastSaved = now
+            lib.savePosition(e.key, audio.position())
         }
     }
 }

@@ -136,12 +136,14 @@ private fun runApp() = application {
     val videoServer = remember {
         VideoServer(videos, library, youtube) { key, pos, playing, ended, rate ->
             val e = library.episode(key) ?: videos.data.value.episodes[key]
+            val pause = player.videoTurn(key, playing)
             when {
-                e == null -> {}
+                e == null || pause -> {}
                 // YouTube videos that aren't episodes keep their place here only.
-                YouTube.isYouTubeOnly(e) -> { if (playing) player.pauseAudio(); videos.saveYouTubePosition(key, pos, ended, playing) }
+                YouTube.isYouTubeOnly(e) -> videos.saveYouTubePosition(key, pos, ended, playing)
                 else -> player.videoState(e, pos, playing, ended, rate)
             }
+            pause
         }
     }
     remember {

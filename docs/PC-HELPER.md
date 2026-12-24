@@ -172,7 +172,8 @@ which keeps voices natural at any speed.
 - **Offline copies**: all of Up Next (or fewer, in Settings) is kept on disk in `offline\` (an episode the helper
   has just transcribed keeps that very file, so its ad times match). Copies are deleted once an
   episode leaves Up Next (with a limit set, once it's three places below it). Each copy's sound and voices are
-  measured by themselves; the Sound tab can also fetch an episode that isn't in Up Next.
+  measured by themselves; the Sound tab can also fetch an episode that isn't in Up Next. An episode that
+  was streaming when its copy arrived plays from the copy after the next pause.
 - **Stats**: the phone's stats pages (Overview, Rhythm, Shows, Habits and the yearly recaps),
   worked out on the PC from the phone's listening history. With sync on, the phone uploads
   `sync/listening-log.json.gz` (every event plus the episodes they belong to) when it changed, at
@@ -185,7 +186,7 @@ which keeps voices natural at any speed.
   into `video-results\`. *Watch* opens the video in its own window (Edge's app mode, served from
   127.0.0.1 with a random token) with a read-along transcript; it plays from the saved file, or
   streams from YouTube when not saved yet. Where you are, play/pause and the end are logged, so the
-  phone and the stats keep up. Saved videos are deleted two days after they're no longer wanted, and (by default) as
+  phone and the stats keep up. Starting the audio pauses the video, and the other way round. Saved videos are deleted two days after they're no longer wanted, and (by default) as
   soon as they've been watched and transcribed. *Keep* protects a video's file; *Delete video* removes
   the file and it streams from then on. *Free up space* deletes every file not kept. Transcripts are
   never deleted.
