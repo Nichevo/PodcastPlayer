@@ -12,7 +12,8 @@ platforms can reuse the core later.
 - **Downloads**: Wi-Fi only / Wi-Fi + cellular / never, per-podcast override, optional
   charging-only, and a per-episode **Get now** that downloads once on any network.
   Keep rule: latest N episodes of each podcast (default 3) plus everything in Up Next.
-  Storage cap, minimum free space, delete-after-played, favourites protected.
+  Storage cap, minimum free space, delete-after-played, favourites protected. A download you delete
+  or cancel yourself stays away (the episode streams) until you tap Download or queue it anew.
   **Pause auto-downloads** (for plane or hotel Wi-Fi) from Settings, a Quick Settings tile or
   the download notification, for 1/3/8/24 hours or until turned back on; **Get now** still works.
 - **Up Next**: drag to reorder, swipe to remove, play next / play last, auto-add new episodes
@@ -108,7 +109,8 @@ platforms can reuse the core later.
 - **On-device transcription**: free and private, using [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
   (MIT) built into the app. Pick and download a model in Settings (Tiny, Base, Small, or a
   multilingual Base). Downloaded episodes are transcribed in the background, Up Next first,
-  only while charging by default; "Transcribe" on an episode does it right away.
+  only while charging by default; "Transcribe" on an episode does it right away. A transcript you
+  delete isn't made again until you ask for it.
 - **Who's talking**: the player's Sound page tells speakers apart with a small speaker recognition
   model, [WeSpeaker CAM++](https://github.com/wenet-e2e/wespeaker) (VoxCeleb, CC BY 4.0), run on the
   device with ONNX Runtime. The model (29 MB) downloads once, by itself on Wi-Fi only.

@@ -122,7 +122,9 @@ fun TranscriptScreen(
                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Transcribe on the phone") }, onClick = { menu = false; onTranscribeOnDevice() })
-                    if (transcript != null) DropdownMenuItem(text = { Text("Delete transcript") }, onClick = { menu = false; onDelete() })
+                    if (transcript != null && transcript.status != TranscriptStatus.DELETED) {
+                        DropdownMenuItem(text = { Text("Delete transcript") }, onClick = { menu = false; onDelete() })
+                    }
                 }
             }
         }
@@ -179,7 +181,10 @@ fun TranscriptScreen(
                 )
             }
             else -> Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("No transcript yet", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (transcript?.status == TranscriptStatus.DELETED) "You deleted the transcript" else "No transcript yet",
+                    style = MaterialTheme.typography.titleMedium,
+                )
                 transcript?.error?.let { Text("Last try: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 Text(
                     if (hasFeedTranscript) "The publisher provides a transcript for this episode."

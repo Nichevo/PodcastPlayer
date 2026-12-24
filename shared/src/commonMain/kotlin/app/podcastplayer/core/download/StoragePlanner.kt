@@ -13,6 +13,8 @@ data class StoredEpisode(
     val lastPlayedAtMillis: Long? = null,
     /** In a manual playlist that downloads its episodes. */
     val inPlaylist: Boolean = false,
+    /** The listener deleted its download, so it isn't fetched again by itself. */
+    val removed: Boolean = false,
 )
 
 data class StoragePlan(
@@ -26,6 +28,8 @@ data class StoragePlan(
  * Applies the keep rule: keep the latest N unplayed episodes of every podcast,
  * plus everything in Up Next, then unplayed episodes in playlists (and favourites, if enabled). New
  * downloads get their room under the storage cap from files outside the rules, the oldest played first.
+ *
+ * A download the listener deleted is not planned again, wherever the episode is.
  *
  * Up Next is never touched: an episode that is in Up Next (by [upNextOrder] or its
  * [StoredEpisode.inUpNext] flag) is never in [StoragePlan.toDelete], whether it is
@@ -95,7 +99,7 @@ object StoragePlanner {
         val toDownload = mutableListOf<Long>()
         for (id in wanted) {
             val e = byId[id] ?: continue
-            if (e.downloadedBytes > 0) continue
+            if (e.downloadedBytes > 0 || e.removed) continue
             makeRoom(averageEpisodeBytes)
             if (used + averageEpisodeBytes <= settings.storageCapBytes || id in queuedSet) {
                 toDownload += id

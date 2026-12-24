@@ -203,6 +203,8 @@ object PcHelper {
         val podcast = db.podcasts().byFeedUrl(r.feedUrl) ?: return false
         val e = db.episodes().find(podcast.id, r.guid, "\u0000") ?: return false
         val have = db.transcripts().get(e.id)
+        // The listener deleted this episode's transcript: it doesn't come back from the PC either.
+        if (have?.status == TranscriptStatus.DELETED) return false
         val bytes = e.downloadPath?.let(::File)?.takeIf { e.downloadState == DownloadState.DONE && it.exists() }?.length()
         // The phone had started on it too and was first: the PC's is still the better one, with its ads and summary.
         val betterThanOurs = have?.source == TranscriptSource.ON_DEVICE && PcImport.match(r, bytes) == PcMatch.EXACT

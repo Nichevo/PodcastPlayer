@@ -208,12 +208,17 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
     private suspend fun leftToPc(entry: TranscribeQueue.Entry): Boolean =
         entry.need != Need.FEED_FIRST && PcHelper.leaveToPc(applicationContext, entry.episode.id)
 
-    /** Notes why [id] has no transcript, unless it has one. */
+    /** Notes why [id] has no transcript, unless it has one or the listener deleted it. */
     private suspend fun fail(id: Long, message: String) {
         val transcripts = app.repository.db.transcripts()
-        if (transcripts.get(id)?.status == TranscriptStatus.DONE) return
+        val status = transcripts.get(id)?.status
+        if (status == TranscriptStatus.DONE || status == TranscriptStatus.DELETED) return
         transcripts.upsert(TranscriptEntity(id, TranscriptStatus.FAILED, TranscriptSource.ON_DEVICE, error = message))
     }
+
+    /** The listener deleted the transcript of [id], maybe while this run was making it. */
+    private suspend fun deleted(id: Long): Boolean =
+        app.repository.db.transcripts().get(id)?.status == TranscriptStatus.DELETED
 
     /** The first episode that needs work, fetching publisher transcripts on the way (they're instant). */
     private suspend fun nextEntry(settings: AppSettings, usual: Set<Long>?, tried: Set<Long>): TranscribeQueue.Entry? {
@@ -241,6 +246,7 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         tried: Set<Long>,
     ): Outcome = coroutineScope {
         val db = app.repository.db
+        if (deleted(id)) return@coroutineScope Outcome.STOPPED
         val e = db.episodes().get(id) ?: return@coroutineScope Outcome.FAILED
         val file = e.downloadPath?.let(::File)?.takeIf { e.downloadState == DownloadState.DONE && it.exists() }
         if (file == null) {
@@ -294,10 +300,14 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                             applicationContext, samples.size * 1000L / AudioDecoder.RATE, System.currentTimeMillis() - started,
                             threads, WhisperNative.usableCores(), model.id,
                         )
-                        if (!manual && runBlocking { morePressing(id, usual, tried) }) {
-                            preempted = true
-                            false
-                        } else true
+                        when {
+                            runBlocking { deleted(id) } -> false
+                            !manual && runBlocking { morePressing(id, usual, tried) } -> {
+                                preempted = true
+                                false
+                            }
+                            else -> true
+                        }
                     }
                 },
             )
@@ -309,6 +319,10 @@ class TranscribeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         }
         ticker.cancel()
         when {
+            deleted(id) -> {
+                PartialTranscripts.delete(applicationContext, id)
+                Outcome.STOPPED
+            }
             aborted || isStopped || preempted -> {
                 // A transcript that arrived meanwhile (from the PC, say) is kept; this run resumes later if still needed.
                 if (!upgrade && db.transcripts().get(id)?.status != TranscriptStatus.DONE) {

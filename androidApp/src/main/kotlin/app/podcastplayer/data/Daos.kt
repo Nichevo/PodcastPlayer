@@ -259,6 +259,10 @@ interface EpisodeDao {
     @Query("UPDATE episodes SET downloadState = 1, downloadProgress = 0, downloadError = NULL WHERE id = :id AND downloadState NOT IN (2, 3)")
     suspend fun markQueued(id: Long): Int
 
+    /** The listener wants these after all: a download they deleted counts as never made. */
+    @Query("UPDATE episodes SET downloadState = 0 WHERE id IN (:ids) AND downloadState = 5")
+    suspend fun forgetRemoved(ids: List<Long>)
+
     @Query("UPDATE episodes SET downloadProgress = :progress WHERE id = :id")
     suspend fun setProgress(id: Long, progress: Float)
 
@@ -468,6 +472,10 @@ interface TranscriptDao {
 
     @Query("DELETE FROM transcripts WHERE episodeId = :episodeId")
     suspend fun delete(episodeId: Long)
+
+    /** The listener wants a transcript after all: one they deleted counts as never made. */
+    @Query("DELETE FROM transcripts WHERE episodeId = :episodeId AND status = 5")
+    suspend fun forgetDeleted(episodeId: Long)
 
     /** Work interrupted by a crash or reboot goes back in the queue. */
     @Query("UPDATE transcripts SET status = 1 WHERE status = 2")

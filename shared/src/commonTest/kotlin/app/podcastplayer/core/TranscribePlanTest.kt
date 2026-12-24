@@ -60,6 +60,13 @@ class TranscribePlanTest {
     }
 
     @Test
+    fun aDeletedTranscriptIsNotMadeAgain() {
+        for (tier in Tier.entries) {
+            assertEquals(Need.NONE, TranscribePlan.need(Have.DELETED, tier, feedAvailable = true, fetchFeed = true, findAds = true, autoSkip = true))
+        }
+    }
+
+    @Test
     fun unfinishedWorkIsOnlyResumedOnTheSameFile() {
         val p = PartialTranscript("base.en", 60_000, emptyList(), audioBytes = 1000)
         assertTrue(p.fits("base.en", 1000))

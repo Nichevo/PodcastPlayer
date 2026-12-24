@@ -1,5 +1,6 @@
 package app.podcastplayer.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -32,6 +34,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +58,8 @@ import app.podcastplayer.ui.components.FieldLabel
 import app.podcastplayer.ui.components.NumberField
 import app.podcastplayer.ui.components.ToggleRow
 import kotlinx.coroutines.delay
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.Json
 
 /** The auto-add rules, in priority order. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -143,6 +149,24 @@ object RuleText {
     }
 }
 
+/** Keeps changes that aren't saved yet while another screen is on top, such as the player. */
+private fun <T> editSaver(serializer: KSerializer<T>): Saver<T, String> =
+    Saver(save = { Json.encodeToString(serializer, it) }, restore = { Json.decodeFromString(serializer, it) })
+
+private val ruleSaver = editSaver(AutoAddRule.serializer())
+private val querySaver = editSaver(SmartPlaylistQuery.serializer())
+
+/** Asked on the way out of an editor with changes that aren't saved. Tapping beside it goes on editing. */
+@Composable
+private fun UnsavedChangesDialog(canSave: Boolean, onSave: () -> Unit, onDiscard: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Save your changes?") },
+        confirmButton = { TextButton(onClick = { onDismiss(); onSave() }, enabled = canSave) { Text("Save") } },
+        dismissButton = { TextButton(onClick = { onDismiss(); onDiscard() }) { Text("Discard") } },
+    )
+}
+
 /** Create or change an auto-add rule, with a live preview of what it would catch. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -155,26 +179,27 @@ fun RuleEditorScreen(
     onDelete: (() -> Unit)?,
     onBack: () -> Unit,
 ) {
-    var rule by remember { mutableStateOf(initial) }
+    var rule by rememberSaveable(stateSaver = ruleSaver) { mutableStateOf(initial) }
     var matches by remember { mutableStateOf<List<EpisodeWithPodcast>?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var leaving by remember { mutableStateOf(false) }
     LaunchedEffect(rule.conditions) {
         delay(300)
         matches = preview(rule)
     }
     val manual = playlists.filter { !it.smart }
     val a = rule.action
+    val canSave = a.target == RuleTarget.UP_NEXT || a.playlistId != null
+    fun save() = onSave(rule.copy(name = rule.name.trim().ifEmpty { "Rule" }))
+
+    BackHandler(enabled = rule != initial) { leaving = true }
+    if (leaving) UnsavedChangesDialog(canSave, onSave = { save() }, onDiscard = onBack, onDismiss = { leaving = false })
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             title = { Text(if (initial.id == 0L) "New rule" else "Edit rule") },
-            navigationIcon = { BackButton(onBack) },
-            actions = {
-                TextButton(
-                    onClick = { onSave(rule.copy(name = rule.name.trim().ifEmpty { "Rule" })) },
-                    enabled = a.target == RuleTarget.UP_NEXT || a.playlistId != null,
-                ) { Text("Save") }
-            },
+            navigationIcon = { BackButton { if (rule != initial) leaving = true else onBack() } },
+            actions = { TextButton(onClick = { save() }, enabled = canSave) { Text("Save") } },
         )
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             item {
@@ -266,19 +291,26 @@ fun SmartPlaylistEditorScreen(
     onDelete: (() -> Unit)?,
     onBack: () -> Unit,
 ) {
-    var name by remember { mutableStateOf(initialName) }
-    var query by remember { mutableStateOf(initialQuery) }
+    var name by rememberSaveable { mutableStateOf(initialName) }
+    var query by rememberSaveable(stateSaver = querySaver) { mutableStateOf(initialQuery) }
     var matches by remember { mutableStateOf<List<EpisodeWithPodcast>?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var leaving by remember { mutableStateOf(false) }
     LaunchedEffect(query) {
         delay(300)
         matches = preview(query)
     }
+    val changed = name != initialName || query != initialQuery
+    fun save() = onSave(name.trim().ifEmpty { "Smart playlist" }, query)
+
+    BackHandler(enabled = changed) { leaving = true }
+    if (leaving) UnsavedChangesDialog(canSave = true, onSave = { save() }, onDiscard = onBack, onDismiss = { leaving = false })
+
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             title = { Text(if (isNew) "New smart playlist" else "Edit smart playlist") },
-            navigationIcon = { BackButton(onBack) },
-            actions = { TextButton(onClick = { onSave(name.trim().ifEmpty { "Smart playlist" }, query) }) { Text("Save") } },
+            navigationIcon = { BackButton { if (changed) leaving = true else onBack() } },
+            actions = { TextButton(onClick = { save() }) { Text("Save") } },
         )
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             item {

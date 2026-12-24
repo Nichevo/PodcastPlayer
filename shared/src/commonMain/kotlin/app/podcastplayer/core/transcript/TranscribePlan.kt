@@ -27,7 +27,11 @@ object TranscribePlan {
     enum class Tier { UP_NEXT, USUAL, OTHER }
 
     /** What an episode has right now. */
-    enum class Have { NOTHING, QUEUED, WORKING, FEED, ON_DEVICE, FEED_FAILED, ON_DEVICE_FAILED }
+    enum class Have {
+        NOTHING, QUEUED, WORKING, FEED, ON_DEVICE, FEED_FAILED, ON_DEVICE_FAILED,
+        /** The listener deleted it: only made again when they ask for it. */
+        DELETED,
+    }
 
     enum class Need {
         NONE,
@@ -87,6 +91,6 @@ object TranscribePlan {
         Have.QUEUED, Have.FEED_FAILED -> Need.TRANSCRIBE
         // Ads are only looked for ahead of time in shows you'd actually hear; others keep the publisher's text.
         Have.FEED -> if (autoSkip || (findAds && tier != Tier.OTHER)) Need.UPGRADE else Need.NONE
-        Have.WORKING, Have.ON_DEVICE, Have.ON_DEVICE_FAILED -> Need.NONE
+        Have.WORKING, Have.ON_DEVICE, Have.ON_DEVICE_FAILED, Have.DELETED -> Need.NONE
     }
 }
