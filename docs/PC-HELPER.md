@@ -30,8 +30,12 @@ episode the PC already did for itself is sent to the phone as it is. When an epi
 offers its backed-up copy only when that is the very file it has downloaded; after a new download
 (which can have other ads) the backup is sent again and the PC does the episode again from it.
 
+When Dropbox can't be reached, the PC goes on with its own episodes and the phone's wait. A transcript
+that's finished but couldn't be sent is kept, and only the sending is tried again.
+
 Closing the window keeps the helper working in the system tray. Use the tray icon to open it again,
-pause it or quit.
+pause it or quit. Only one copy of the app runs: starting it again shows the window of the one that's
+already running.
 
 ## How the phone and the PC talk
 
@@ -197,7 +201,8 @@ which keeps voices natural at any speed.
   debugging port (127.0.0.1) into `youtube-cookies.txt`: from the open window if there is one,
   otherwise from a hidden instance started for a moment. Subscribed channels are also matched to shows by name to find
   their videos. The history hides videos already watched on YouTube from those lists, and New can
-  hide episodes whose video was watched there. Saving videos never uses the account. *Sign out* deletes the profile.
+  hide episodes whose video was watched there. Videos are saved without the account, unless
+  YouTube asks for a sign-in. *Sign out* deletes the profile (close the video window first).
 - **Keys**: Space plays and pauses, ← / → skip back / forward (15 s / 30 s unless changed in
   Settings), Shift+← / Shift+→ change speed.
 - Closing the window minimises it (or hides it to the tray, if chosen in Settings);

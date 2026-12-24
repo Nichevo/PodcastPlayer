@@ -22,6 +22,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,12 +33,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.podcastplayer.core.sync.SyncEpisode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /** Settings › Videos: sign in to YouTube in the video window, and read Watch Later and subscriptions. */
 @Composable
 fun YouTubeAccount(youtube: YouTube, prefs: PlayerPrefs) {
     val lists by youtube.lists.collectAsState()
     val busy by youtube.busy.collectAsState()
+    val scope = rememberCoroutineScope()
     Spacer(Modifier.height(4.dp))
     Text("Your YouTube account", fontWeight = FontWeight.SemiBold)
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -60,10 +64,11 @@ fun YouTubeAccount(youtube: YouTube, prefs: PlayerPrefs) {
         if (!lists.signedIn) Button(onClick = { youtube.signIn() }) { Text("Sign in to YouTube") }
         else OutlinedButton(onClick = { youtube.signIn() }) { Text("Open YouTube window") }
         OutlinedButton(enabled = !busy, onClick = { youtube.refresh() }) { Text("Read my lists") }
-        if (lists.signedIn) TextButton(onClick = { youtube.signOut() }) { Text("Sign out", color = Quiet) }
+        if (lists.signedIn) TextButton(enabled = !busy, onClick = { scope.launch(Dispatchers.IO) { youtube.signOut() } }) { Text("Sign out", color = Quiet) }
     }
     Text(
-        "Your lists are read every six hours. Subscribed channels also help match shows to their YouTube videos. Saving videos never uses your account.",
+        "Your lists are read every six hours. Subscribed channels also help match shows to their YouTube videos. " +
+            "Videos are saved without your account, unless YouTube asks for a sign-in.",
         color = Quiet, fontSize = 12.sp,
     )
 }

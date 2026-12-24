@@ -106,7 +106,11 @@ class YouTube {
 
     /** Forgets the account: the profile (sign-in) and the lists. */
     fun signOut() {
-        profile.deleteRecursively()
+        // Windows doesn't delete the profile of a window that's open, and its sign-in would be read again some hours later.
+        if (!profile.deleteRecursively()) {
+            save(_lists.value.copy(error = "Close the video window first, then press Sign out again."))
+            return
+        }
         cookies.delete()
         save(YtLists(checkedAt = System.currentTimeMillis()))
     }

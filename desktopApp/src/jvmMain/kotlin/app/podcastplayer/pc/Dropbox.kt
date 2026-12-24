@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.net.URI
 import java.net.URLEncoder
 import java.net.http.HttpClient
@@ -41,26 +42,27 @@ class Dropbox(private val appKey: String, private val refreshToken: String) {
 
     /** A small file's text, or null if it isn't there. */
     fun readText(path: String): String? {
-        val r = send(okCodes = setOf(409), body = HttpResponse.BodyHandlers.ofString()) { tok ->
+        val r = send(okCodes = setOf(409)) { tok ->
             HttpRequest.newBuilder(URI(DOWNLOAD))
                 .header("Authorization", "Bearer $tok")
                 .header("Dropbox-API-Arg", DropboxAuth.asciiJson("""{"path":${DropboxAuth.jsonString("/$path")}}"""))
                 .POST(HttpRequest.BodyPublishers.noBody())
         }
-        return if (r.statusCode() == 409) null else r.body()
+        val text = r.text()
+        return if (r.code == 409) null else text
     }
 
     /** Downloads a file of any size to [dest]. Returns its size. */
     fun download(path: String, dest: File): Long {
         val tmp = File(dest.parentFile, dest.name + ".part")
-        // An error reply (a missing file, say) is written into the .part file too: it's cleared either way.
         try {
-            send(body = HttpResponse.BodyHandlers.ofFile(tmp.toPath()), timeout = Duration.ofHours(2)) { tok ->
+            val r = send { tok ->
                 HttpRequest.newBuilder(URI(DOWNLOAD))
                     .header("Authorization", "Bearer $tok")
                     .header("Dropbox-API-Arg", DropboxAuth.asciiJson("""{"path":${DropboxAuth.jsonString("/$path")}}"""))
                     .POST(HttpRequest.BodyPublishers.noBody())
             }
+            r.body.use { input -> tmp.outputStream().use { input.copyTo(it, 256 * 1024) } }
             Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
             return dest.length()
         } finally {
@@ -69,13 +71,13 @@ class Dropbox(private val appKey: String, private val refreshToken: String) {
     }
 
     fun write(path: String, text: String) {
-        send(body = HttpResponse.BodyHandlers.ofString()) { tok ->
+        send { tok ->
             HttpRequest.newBuilder(URI(DropboxAuth.UPLOAD))
                 .header("Authorization", "Bearer $tok")
                 .header("Dropbox-API-Arg", DropboxAuth.uploadArg("/$path"))
                 .header("Content-Type", "application/octet-stream")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(text.toByteArray()))
-        }
+        }.text()
     }
 
     /** Files directly in [folder]; empty if the folder doesn't exist yet. */
@@ -102,36 +104,39 @@ class Dropbox(private val appKey: String, private val refreshToken: String) {
     }
 
     private fun rpc(url: String, json: String, okCodes: Set<Int> = emptySet()): JsonObject? {
-        val r = send(okCodes = okCodes, body = HttpResponse.BodyHandlers.ofString()) { tok ->
+        val r = send(okCodes = okCodes) { tok ->
             HttpRequest.newBuilder(URI(url))
                 .header("Authorization", "Bearer $tok")
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json))
         }
-        if (r.statusCode() in okCodes && r.statusCode() !in 200..299) return null
-        return Json.parseToJsonElement(r.body()).jsonObject
+        val text = r.text()
+        if (r.code in okCodes && r.code !in 200..299) return null
+        return Json.parseToJsonElement(text).jsonObject
+    }
+
+    /** Dropbox's reply; whoever gets it reads [body] to its end or closes it. */
+    private class Reply(val code: Int, val body: InputStream) {
+        fun text(): String = body.use { it.readBytes().toString(Charsets.UTF_8) }
     }
 
     /** Runs a request, refreshing the token once on 401 and waiting once when rate limited. */
-    private fun <T> send(
-        okCodes: Set<Int> = emptySet(),
-        body: HttpResponse.BodyHandler<T>,
-        timeout: Duration = Duration.ofMinutes(2),
-        build: (String) -> HttpRequest.Builder,
-    ): HttpResponse<T> {
+    private fun send(okCodes: Set<Int> = emptySet(), build: (String) -> HttpRequest.Builder): Reply {
         var refreshed = false
         var waited = false
         while (true) {
-            val r = http.send(build(token()).timeout(timeout).build(), body)
+            val r = http.send(build(token()).timeout(Duration.ofMinutes(2)).build(), HttpResponse.BodyHandlers.ofInputStream())
+            val reply = Reply(r.statusCode(), Stalls.guard(r.body()))
+            if (reply.code in 200..299 || reply.code in okCodes) return reply
+            val said = reply.text()
             when {
-                r.statusCode() in 200..299 || r.statusCode() in okCodes -> return r
-                r.statusCode() == 401 && !refreshed -> { refreshed = true; token(force = true) }
-                r.statusCode() == 429 && !waited -> {
+                reply.code == 401 && !refreshed -> { refreshed = true; token(force = true) }
+                reply.code == 429 && !waited -> {
                     waited = true
                     val wait = r.headers().firstValue("Retry-After").orElse(null)?.toLongOrNull() ?: 5
                     Thread.sleep(wait.coerceIn(1, 60) * 1000)
                 }
-                else -> throw IOException("Dropbox: HTTP ${r.statusCode()} ${(r.body() as? String)?.take(200).orEmpty()}")
+                else -> throw IOException("Dropbox: HTTP ${reply.code} ${said.take(200)}")
             }
         }
     }
@@ -161,10 +166,11 @@ class Dropbox(private val appKey: String, private val refreshToken: String) {
                     .header("Content-Type", "application/x-www-form-urlencoded")
                     .timeout(Duration.ofSeconds(60))
                     .POST(HttpRequest.BodyPublishers.ofString(body)).build(),
-                HttpResponse.BodyHandlers.ofString(),
+                HttpResponse.BodyHandlers.ofInputStream(),
             )
-            if (r.statusCode() !in 200..299) throw IOException("Dropbox sign-in failed (HTTP ${r.statusCode()}): ${r.body().take(200)}")
-            return Json.parseToJsonElement(r.body()).jsonObject.entries
+            val text = Reply(r.statusCode(), Stalls.guard(r.body())).text()
+            if (r.statusCode() !in 200..299) throw IOException("Dropbox sign-in failed (HTTP ${r.statusCode()}): ${text.take(200)}")
+            return Json.parseToJsonElement(text).jsonObject.entries
                 .mapNotNull { (k, v) -> (v as? JsonPrimitive)?.let { k to it.content } }.toMap()
         }
     }

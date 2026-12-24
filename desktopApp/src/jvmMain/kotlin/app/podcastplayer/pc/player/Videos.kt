@@ -126,17 +126,26 @@ class Videos(private val lib: Library) {
 
     /** Adds an episode to the Videos list (and saves its video soon). */
     fun add(e: SyncEpisode) {
-        change { d -> if (e.key in d.list) d else d.copy(list = d.list + e.key, episodes = d.episodes + (e.key to e)) }
+        change { d -> (if (e.key in d.list) d else d.copy(list = d.list + e.key, episodes = d.episodes + (e.key to e))).asked(e.key) }
         soon()
     }
+
+    /**
+     * Someone asked for this video to be saved. That goes over an earlier "delete the file", and one
+     * that's been watched already is kept: tidied away as "watched", it was never saved at all.
+     */
+    private fun VideoData.asked(key: String) = copy(noSave = noSave - key, kept = if (watchedAll(key)) kept + key else kept)
 
     fun remove(key: String) = change { d -> d.copy(list = d.list - key) }
 
     fun isListed(key: String) = key in _data.value.list
 
-    /** Looks again (and tries saving again) for an episode. */
+    /** Looks again (and tries saving again) for an episode. A video picked by hand stays the one: only the saving is tried again. */
     fun retry(key: String) {
-        change { d -> d.copy(entries = d.entries - key) }
+        change { d ->
+            val en = d.entries[key]
+            d.copy(entries = if (en?.source?.foundBy in PICKED) d.entries + (key to en!!.copy(error = null, failedAt = 0)) else d.entries - key)
+        }
         soon()
     }
 
@@ -164,6 +173,9 @@ class Videos(private val lib: Library) {
         return (picked + lib.data.value.queue().take(UP_NEXT_SAVE)).distinctBy { it.key }
     }
 
+    /** Keys of the videos that will be saved by themselves, sooner or later. */
+    fun toSave(): Set<String> = wanted().map { it.key }.filter { it !in _data.value.noSave && !doneWith(it) }.toSet()
+
     fun start(scope: CoroutineScope) = scope.launch(Dispatchers.IO) {
         launch { lib.data.map { it.upNext.take(UP_NEXT_SAVE) }.distinctUntilChanged().collect { soon() } }
         launch { Prefs.flow.map { it.videoSaveAhead }.distinctUntilChanged().collect { soon() } }
@@ -172,7 +184,10 @@ class Videos(private val lib: Library) {
             val now = System.currentTimeMillis()
             val todo = wanted()
             // 1. Look for videos not looked for lately.
-            val look = todo.firstOrNull { e -> entry(e.key)?.let { it.source == null && (it.v < LOOKUP_VERSION || now - it.checkedAt > RECHECK_MS) } ?: true }
+            val look = todo.firstOrNull { e ->
+                // A look that failed (no connection) is tried again sooner than one that found nothing.
+                entry(e.key)?.let { it.source == null && (it.v < LOOKUP_VERSION || now - it.checkedAt > (if (it.error != null) RETRY_MS else RECHECK_MS)) } ?: true
+            }
             if (look != null) {
                 _working.value = look.key to "Looking for the video"
                 val found = runCatching { find(look) }
@@ -188,15 +203,16 @@ class Videos(private val lib: Library) {
                 en?.source != null && saved(e.key) == null && now - en.failedAt > RETRY_MS && e.key !in _data.value.noSave && !doneWith(e.key)
             }
             if (save != null) {
-                val en = entry(save.key)!!
-                try {
-                    val name = download(save, en.source!!)
-                    change { d -> d.copy(entries = d.entries + (save.key to en.copy(file = name, error = null, failedAt = 0))) }
-                } catch (e: Exception) {
-                    change { d -> d.copy(entries = d.entries + (save.key to en.copy(error = e.message ?: e.javaClass.simpleName, failedAt = System.currentTimeMillis()))) }
-                } finally {
-                    _working.value = null
+                val src = entry(save.key)?.source ?: continue
+                val result = runCatching { download(save, src) }
+                _working.value = null
+                change { d ->
+                    // Its link may have been changed, or its file deleted, while it was being saved.
+                    val en = d.entries[save.key]?.takeIf { it.source == src && save.key !in d.noSave } ?: return@change d
+                    val why = result.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
+                    d.copy(entries = d.entries + (save.key to en.copy(file = result.getOrNull(), error = why, failedAt = if (why == null) 0 else System.currentTimeMillis())))
                 }
+                result.getOrNull()?.let { name -> if (entry(save.key)?.file != name) File(folder, name).delete() }
                 continue
             }
             withTimeoutOrNull(10 * 60_000L) { wake.receive() }
@@ -221,12 +237,14 @@ class Videos(private val lib: Library) {
 
     /** Deletes a video's file but keeps its transcript; it streams from now on. With [again], it's saved again. */
     fun deleteFile(key: String) {
-        folder.listFiles { f -> f.name.substringBefore('.') == key }?.forEach { it.delete() }
+        deleteFiles(key)
         change { d -> d.copy(entries = d.entries.mapValues { (k, v) -> if (k == key) v.copy(file = null) else v }, noSave = d.noSave + key, kept = d.kept - key) }
     }
 
+    private fun deleteFiles(key: String) { folder.listFiles { f -> f.name.substringBefore('.') == key }?.forEach { it.delete() } }
+
     fun saveAgain(key: String) {
-        change { d -> d.copy(noSave = d.noSave - key) }
+        change { d -> d.asked(key) }
         soon()
     }
 
@@ -262,8 +280,9 @@ class Videos(private val lib: Library) {
         val e = YouTube.episode(v)
         change { d ->
             val en = d.entries[e.key] ?: VideoEntry(e.key, source = YouTube.source(v), checkedAt = System.currentTimeMillis(), v = LOOKUP_VERSION)
-            d.copy(entries = d.entries + (e.key to en), episodes = d.episodes + (e.key to (d.episodes[e.key] ?: e)),
+            val next = d.copy(entries = d.entries + (e.key to en), episodes = d.episodes + (e.key to (d.episodes[e.key] ?: e)),
                 list = if (keep && e.key !in d.list) d.list + e.key else d.list)
+            if (keep) next.asked(e.key) else next
         }
         if (keep) soon()
         return e
@@ -275,18 +294,20 @@ class Videos(private val lib: Library) {
     fun isWatched(key: String) = key in _data.value.watched
 
     private var lastWrite = 0L
-    private var lastPlaying: String? = null
+    /** What each video window said last: playing, ended. */
+    private val lastReport = HashMap<String, Pair<Boolean, Boolean>>()
 
     /**
      * Where a YouTube-only video is, from the video window (every couple of seconds while it
      * plays). Also keeps its sittings for History: reports within two minutes of the last one join it.
      */
+    @Synchronized
     fun saveYouTubePosition(key: String, positionMs: Long, ended: Boolean, playing: Boolean) {
         val now = System.currentTimeMillis()
-        val changedState = (if (playing) key else null) != lastPlaying
-        lastPlaying = if (playing) key else null
-        // Writing the file every report would be a lot: only on changes, the end, or every 15 s.
-        if (!changedState && !ended && now - lastWrite < 15_000) return
+        val changedState = lastReport.put(key, playing to ended) != (playing to ended)
+        // Writing the file every report would be a lot: only on changes, or every 15 s. A window left
+        // open at the end has nothing to add (its sitting went on growing in History).
+        if (!changedState && (ended || now - lastWrite < 15_000)) return
         lastWrite = now
         change { d ->
             val e = d.episodes[key]
@@ -335,15 +356,20 @@ class Videos(private val lib: Library) {
         val src = VideoFinder.youtubeIds(url).firstOrNull()?.let { VideoSource.youtube(it, e.title, "you") }
             ?: url.takeIf { it.startsWith("http") }?.let { VideoSource(VideoSource.KIND_FILE, it, title = e.title, foundBy = "you") }
             ?: return
+        // Another video: the file and the transcript there are the old one's.
+        val other = entry(e.key)?.source?.let { it.url != src.url } == true
+        if (other) { deleteFiles(e.key); transcriptFile(e.key).delete() }
         change { d ->
-            val en = (d.entries[e.key] ?: VideoEntry(e.key)).copy(source = src, checkedAt = System.currentTimeMillis(), file = null, error = null, failedAt = 0)
-            d.copy(entries = d.entries + (e.key to en), list = if (e.key in d.list) d.list else d.list + e.key, episodes = d.episodes + (e.key to e))
+            val was = d.entries[e.key] ?: VideoEntry(e.key)
+            val en = was.copy(source = src, checkedAt = System.currentTimeMillis(), file = if (other) null else was.file, error = null, failedAt = 0)
+            d.copy(entries = d.entries + (e.key to en), list = if (e.key in d.list) d.list else d.list + e.key, episodes = d.episodes + (e.key to e)).asked(e.key)
         }
         soon()
     }
 
     /** The episode's video: in the feed, linked in the notes, on the show's YouTube channel, or by a YouTube search. */
     private fun find(e: SyncEpisode): VideoSource? {
+        if (YouTube.isYouTubeOnly(e)) return VideoSource.youtube(e.guid, e.title, "account")
         val feed = Net.feed(e.feedUrl)
         val fe = feed.episodes.firstOrNull { it.guid == e.guid }
         if (fe != null) {
@@ -400,7 +426,7 @@ class Videos(private val lib: Library) {
             // H.264 up to 1080p plays everywhere; anything else as a fallback.
             "-f", Prefs.value.videoMaxHeight.let { h -> "bv*[height<=$h][vcodec^=avc1]+ba[ext=m4a]/b[height<=$h][ext=mp4]/bv*[height<=$h]+ba/b" },
             "--merge-output-format", "mp4",
-            "-o", File(folder, "${e.key}.%(ext)s").absolutePath,
+            "-o", File(folder, "${fileName(e, src)}.%(ext)s").absolutePath,
             src.url,
         )
         val p = VideoTools.start(cmd)
@@ -413,6 +439,12 @@ class Videos(private val lib: Library) {
         }
         if (p.waitFor() != 0) throw VideoTools.YtDlpError(error ?: "yt-dlp failed")
     }
+
+    /**
+     * A saved file's name without its ending: the episode, then which video it is. With the episode
+     * alone, yt-dlp took the old file for the new one after its link was changed.
+     */
+    private fun fileName(e: SyncEpisode, src: VideoSource) = listOfNotNull(e.key, src.youtubeId).joinToString(".")
 
     /** Saves the video into the video folder; returns the file's name. */
     private fun download(e: SyncEpisode, src: VideoSource): String {
@@ -439,7 +471,7 @@ class Videos(private val lib: Library) {
                 throw again
             }
         }
-        return folder.listFiles { f -> f.nameWithoutExtension == e.key && f.extension in setOf("mp4", "webm", "mkv") }?.firstOrNull()?.name
+        return folder.listFiles { f -> f.nameWithoutExtension == fileName(e, src) && f.extension in setOf("mp4", "webm", "mkv") }?.firstOrNull()?.name
             ?: throw IOException("The saved video wasn't found")
     }
 
@@ -458,9 +490,18 @@ class Videos(private val lib: Library) {
         val cutoff = System.currentTimeMillis() - 2 * 24 * 60 * 60_000L
         folder.listFiles().orEmpty().forEach { f ->
             val key = f.name.substringBefore('.')
-            if (key in d0.kept || f.name.endsWith(".part")) return@forEach
-            // Watched (and transcribed if wanted): the file goes, the transcript stays.
-            if (doneWith(key) || (key !in keep && f.lastModified() < cutoff)) f.delete()
+            val old = f.lastModified() < cutoff
+            val inUse = d0.entries[key]?.file
+            val done = when {
+                // A download that was cut off: carried on from if it's tried again soon.
+                f.name.endsWith(".part") -> old
+                // An earlier link's video, or a piece left over from saving this one.
+                inUse != null && inUse != f.name -> true
+                key in d0.kept -> false
+                // Watched (and transcribed if wanted): the file goes, the transcript stays.
+                else -> doneWith(key) || (key !in keep && old)
+            }
+            if (done) f.delete()
         }
         change { d -> d.copy(entries = d.entries.mapValues { (k, v) -> if (v.file != null && !File(folder, v.file).exists()) v.copy(file = null) else v }) }
     }
@@ -469,6 +510,8 @@ class Videos(private val lib: Library) {
         /** How many at the top of Up Next get their video saved ahead. */
         val UP_NEXT_SAVE: Int get() = Prefs.value.videoSaveAhead
         private const val LOOKUP_VERSION = 2
+        /** Sources that somebody chose, rather than the PC's best guess. */
+        private val PICKED = setOf("you", "account")
         private val UP_NEXT_KEEP: Int get() = UP_NEXT_SAVE + 3
         private const val RECHECK_MS = 6 * 60 * 60_000L
         private const val CHANNEL_RECHECK_MS = 7 * 24 * 60 * 60_000L

@@ -1,6 +1,7 @@
 package app.podcastplayer.pc.player
 
 import app.podcastplayer.core.sync.SyncEpisode
+import app.podcastplayer.core.sync.SyncPodcast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -9,12 +10,14 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.atomic.AtomicInteger
 
 data class NewState(
     val episodes: List<SyncEpisode> = emptyList(),
@@ -32,43 +35,60 @@ class NewEpisodes(private val lib: Library) {
     private val _state = MutableStateFlow(NewState())
     val state: StateFlow<NewState> = _state
     private val wake = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var asked = false
 
-    fun refresh() { wake.trySend(Unit) }
+    /** Each show's newest episodes as last read: a feed that doesn't load this time keeps the ones it had. */
+    private val byShow = HashMap<String, List<SyncEpisode>>()
+    private val notLoaded = HashSet<String>()
+    private var readAt = 0L
+
+    fun refresh() { asked = true; wake.trySend(Unit) }
 
     fun start(scope: CoroutineScope) = scope.launch(Dispatchers.IO) {
-        // Wait for the phone's subscriptions on a first run.
-        while (isActive && lib.data.value.podcasts.isEmpty()) withTimeoutOrNull(30_000) { wake.receive() }
+        // Shows added or removed, and another "look back" in Settings, show on the page at once.
+        launch { lib.data.map { d -> d.podcasts.map { it.feedUrl }.toSet() }.distinctUntilChanged().collect { wake.trySend(Unit) } }
+        launch { Prefs.flow.map { it.newDays }.distinctUntilChanged().collect { wake.trySend(Unit) } }
         while (isActive) {
-            check()
-            withTimeoutOrNull(REFRESH_MS) { wake.receive() }
+            val shows = lib.data.value.podcasts
+            val all = asked || System.currentTimeMillis() - readAt >= REFRESH_MS
+            if (shows.isNotEmpty()) {
+                asked = false
+                if (all) readAt = System.currentTimeMillis()
+                read(if (all) shows else shows.filter { it.feedUrl !in byShow && it.feedUrl !in notLoaded })
+                show(shows)
+            }
+            withTimeoutOrNull((readAt + REFRESH_MS - System.currentTimeMillis()).coerceAtLeast(30_000)) { wake.receive() }
         }
     }
 
-    private suspend fun check() {
-        val podcasts = lib.data.value.podcasts
-        if (podcasts.isEmpty()) return
-        _state.value = _state.value.copy(checking = true)
-        val since = System.currentTimeMillis() - Prefs.value.newDays * 24 * 60 * 60_000L
+    private suspend fun read(shows: List<SyncPodcast>) {
+        if (shows.isEmpty()) return
+        _state.update { it.copy(checking = true) }
         val gate = Semaphore(PARALLEL)
-        val failed = AtomicInteger()
         val found = coroutineScope {
-            podcasts.map { p ->
-                async {
-                    gate.withPermit {
-                        runCatching { Net.feed(p.feedUrl, keep = false) }.onFailure { failed.incrementAndGet() }.getOrNull()
-                            ?.episodes.orEmpty()
-                            .filter { (it.publishedAtMillis ?: 0) >= since && it.audioUrl.isNotBlank() }
-                            .sortedByDescending { it.publishedAtMillis ?: 0 }
-                            .take(PER_SHOW)
-                            .map { lib.fromFeed(p, it) }
-                    }
-                }
-            }.awaitAll()
+            shows.map { p -> async { p.feedUrl to gate.withPermit { runCatching { newest(p) }.getOrNull() } } }.awaitAll()
         }
+        for ((feed, episodes) in found) {
+            if (episodes == null) notLoaded += feed else { byShow[feed] = episodes; notLoaded -= feed }
+        }
+    }
+
+    private fun newest(p: SyncPodcast): List<SyncEpisode> =
+        Net.feed(p.feedUrl, keep = false).episodes
+            .filter { it.audioUrl.isNotBlank() }
+            .sortedByDescending { it.publishedAtMillis ?: 0 }
+            .take(PER_SHOW)
+            .map { lib.fromFeed(p, it) }
+
+    private fun show(shows: List<SyncPodcast>) {
+        val since = System.currentTimeMillis() - Prefs.value.newDays * 24 * 60 * 60_000L
+        val feeds = shows.map { it.feedUrl }.toSet()
+        byShow.keys.retainAll(feeds)
+        notLoaded.retainAll(feeds)
         _state.value = NewState(
-            episodes = found.flatten().distinctBy { it.key }.sortedByDescending { it.publishedAt },
-            checkedAt = System.currentTimeMillis(),
-            failed = failed.get(),
+            episodes = byShow.values.flatten().filter { it.publishedAt >= since }.distinctBy { it.key }.sortedByDescending { it.publishedAt },
+            checkedAt = readAt,
+            failed = notLoaded.size,
         )
     }
 

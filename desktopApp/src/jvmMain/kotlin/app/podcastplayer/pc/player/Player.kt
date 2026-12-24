@@ -6,6 +6,8 @@ import app.podcastplayer.core.pc.LlmPass
 import app.podcastplayer.core.sync.SyncEpisode
 import app.podcastplayer.pc.Ffmpeg
 import app.podcastplayer.pc.TranscriptReuse
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -14,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** What the player bar shows. */
 data class NowPlaying(
@@ -175,8 +178,14 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
     /** Pauses the audio if it's playing (a video started). */
     fun pauseAudio() { if (audio.state.value.playing) toggle() }
 
-    private var videoPlaying = HashMap<String, Boolean>()
-    private var videoSaved = HashMap<String, Long>()
+    /** What the video window last said about an episode. */
+    private class VideoReport(val positionMs: Long, val playing: Boolean, val ended: Boolean, val at: Long)
+    private val videoReports = ConcurrentHashMap<String, VideoReport>()
+    private val videoSaved = HashMap<String, Long>()
+
+    /** Its video plays right now. A window that went without a last word stops counting after half a minute. */
+    private fun videoPlays(key: String): Boolean =
+        videoReports[key]?.let { it.playing && System.currentTimeMillis() - it.at < 30_000 } == true
 
     /**
      * What the video window reports every couple of seconds: keeps the episode's place (the
@@ -185,22 +194,22 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
      */
     @Synchronized
     fun videoState(e: SyncEpisode, positionMs: Long, playing: Boolean, ended: Boolean, rate: Float) {
+        val now = System.currentTimeMillis()
+        val last = videoReports.put(e.key, VideoReport(positionMs, playing, ended, now))
+        // A window left open on a paused or finished video repeats itself every couple of seconds. The
+        // phone may have played on since: saving the old place again would put it back there.
+        if (!playing && last != null && !last.playing && last.ended == ended && abs(last.positionMs - positionMs) < 1_000) return
         lib.remember(e)
         if (playing) pauseAudio()
-        val was = videoPlaying[e.key] ?: false
-        val now = System.currentTimeMillis()
+        val was = last?.playing == true
         if (ended) {
-            if (was || lib.episode(e.key)?.played == false) {
-                lib.log(e.key, "COMPLETED", positionMs, speed = rate)
-                lib.markPlayed(e.key, true)
-                onPause()
-            }
-            videoPlaying[e.key] = false
+            lib.log(e.key, "COMPLETED", positionMs, speed = rate)
+            lib.markPlayed(e.key, true)
+            onPause()
             return
         }
         if (playing && !was) lib.log(e.key, "PLAY", positionMs, speed = rate)
         if (!playing && was) lib.log(e.key, "PAUSE", positionMs, speed = rate)
-        videoPlaying[e.key] = playing
         if (!playing || now - (videoSaved[e.key] ?: 0) > 10_000) {
             videoSaved[e.key] = now
             lib.savePosition(e.key, positionMs)
@@ -216,7 +225,7 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
     }
 
     fun close() {
-        _now.value.episode?.let { stopCurrent() }
+        _now.value.episode?.let { stopCurrent(); publish(it) }
         audio.close()
     }
 
@@ -240,8 +249,8 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
         _now.value = NowPlaying()
         wasPlaying = false
         onPause()
-        // On to the next in Up Next.
-        lib.data.value.queue().firstOrNull { it.key != e.key && !it.played }?.let { play(it) }
+        // On to the next in Up Next. One that was played before is there to be heard again (as on the phone).
+        lib.data.value.queue().firstOrNull { it.key != e.key }?.let { play(it) }
     }
 
     /** The library's place for the loaded episode on the last tick, when it differed from the player's. */
@@ -254,7 +263,7 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
      */
     private fun followLibrary(e: SyncEpisode, s: AudioState): Boolean {
         val mine = lib.episode(e.key)
-        val idle = !s.playing && !s.ended && s.error == null && videoPlaying[e.key] != true
+        val idle = !s.playing && !s.ended && s.error == null && !videoPlays(e.key)
         if (!idle || mine == null || (!mine.played && abs(mine.positionMs - s.positionMs) <= 1_500)) {
             elsewhereMs = null
             return false
@@ -277,7 +286,20 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
         return true
     }
 
-    private fun duration(e: SyncEpisode): Long = e.durationMs ?: 0
+    /** The length of the file being played, as measured. */
+    private class Measured(val source: String, val bytes: Long, val ms: Long?)
+    @Volatile private var measured: Measured? = null
+
+    /** Measures the PC's own copy once: feeds leave the length out, or give it without the ads. */
+    private suspend fun measure(source: String?) {
+        if (source == null || source.startsWith("http", ignoreCase = true)) return
+        val file = File(source)
+        val bytes = file.length()
+        if (measured?.let { it.source == source && it.bytes == bytes } == true) return
+        measured = Measured(source, bytes, withContext(Dispatchers.IO) { runCatching { Ffmpeg.durationMs(file) }.getOrNull() })
+    }
+
+    private fun duration(e: SyncEpisode): Long = measured?.takeIf { it.source == audio.state.value.source }?.ms ?: e.durationMs ?: 0
 
     private fun publish(e: SyncEpisode) {
         val s = audio.state.value
@@ -305,8 +327,9 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
             if (followLibrary(e, s)) continue
             if (ads?.first != e.key || adsVersion != Net.resultsChanged.value) {
                 val key = e.key
-                kotlinx.coroutines.withContext(Dispatchers.IO) { runCatching { loadAds(key) } }
+                withContext(Dispatchers.IO) { runCatching { loadAds(key) } }
             }
+            measure(s.source)
             if (s.playing) checkAds(e)
             publish(e)
             val now = System.currentTimeMillis()

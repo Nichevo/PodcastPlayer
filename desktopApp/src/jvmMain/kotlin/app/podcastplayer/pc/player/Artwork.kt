@@ -28,16 +28,23 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import javax.imageio.ImageIO
 
-/** Podcast artwork, shrunk to 160 px once and kept on disk and in memory. */
+/** Podcast artwork, shrunk to 160 px once and kept on disk, with the ones last shown in memory. */
 object Artwork {
-    private val memory = ConcurrentHashMap<String, ImageBitmap>()
-    private val failed = ConcurrentHashMap.newKeySet<String>()
+    private class Recent(private val most: Int) : LinkedHashMap<String, ImageBitmap>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>) = size > most
+    }
+    /** About 0.1 MB for each small picture and 0.9 MB for each wide one. */
+    private val small = Recent(500)
+    private val large = Recent(100)
+    /** When a picture couldn't be loaded, by its address: tried again after ten minutes. */
+    private val failed = ConcurrentHashMap<String, Long>()
 
     /** [wide]: keep the picture's shape at 640 px wide (video thumbnails), instead of a 160 px square. */
     suspend fun load(url: String, wide: Boolean = false): ImageBitmap? = withContext(Dispatchers.IO) {
+        val memory = if (wide) large else small
+        synchronized(memory) { memory[url] }?.let { return@withContext it }
         val id = if (wide) "w:$url" else url
-        memory[id]?.let { return@withContext it }
-        if (id in failed) return@withContext null
+        if (failed[id]?.let { System.currentTimeMillis() - it < 10 * 60_000 } == true) return@withContext null
         val file = File(AppFiles.art, ExportManifest.hash(url) + (if (wide) "-w.jpg" else ".png"))
         val bmp = runCatching {
             if (!file.exists()) {
@@ -54,7 +61,7 @@ object Artwork {
             }
             org.jetbrains.skia.Image.makeFromEncoded(file.readBytes()).toComposeImageBitmap()
         }.getOrNull()
-        if (bmp != null) memory[id] = bmp else failed += id
+        if (bmp != null) synchronized(memory) { memory[url] = bmp } else failed[id] = System.currentTimeMillis()
         bmp
     }
 

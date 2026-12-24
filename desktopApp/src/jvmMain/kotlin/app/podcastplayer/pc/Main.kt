@@ -27,6 +27,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,8 +85,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.awt.Desktop
 import java.io.File
 import java.net.URI
@@ -112,7 +115,11 @@ private val colors = lightColorScheme(
     onSurfaceVariant = Quiet,
 )
 
-fun main() = application {
+fun main() {
+    if (OnlyCopy.claim()) runApp()
+}
+
+private fun runApp() = application {
     val engine = remember { Engine().also { it.start() } }
     val scope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
     val library = remember { Library() }
@@ -166,7 +173,27 @@ fun main() = application {
     val icon = remember { AppIcon() }
 
     val windowState = rememberWindowState(size = DpSize(1360.dp, 860.dp))
-    fun show() { visible = true; windowState.isMinimized = false }
+    var raised by remember { mutableStateOf(0) }
+    fun show() { visible = true; windowState.isMinimized = false; raised++ }
+    var quitting by remember { mutableStateOf(false) }
+    // Started again while it was running, maybe hidden in the tray: show this window.
+    LaunchedEffect(Unit) {
+        while (!quitting) {
+            if (withContext(Dispatchers.IO) { OnlyCopy.askedToShow() }) show()
+            delay(1_000)
+        }
+    }
+    LaunchedEffect(quitting) {
+        if (!quitting) return@LaunchedEffect
+        visible = false
+        withContext(Dispatchers.IO) {
+            player.close()
+            launch { engine.stopAll() }
+            // Where you got to, for the phone.
+            sync.last(5_000)
+        }
+        exitApplication()
+    }
 
     Tray(
         icon = icon,
@@ -177,7 +204,7 @@ fun main() = application {
             Item("Hide to tray", onClick = { visible = false })
             if (now.episode != null) Item(if (now.playing) "Pause" else "Play", onClick = { player.toggle() })
             Item(if (ui.config.paused) "Resume processing" else "Pause processing", onClick = { engine.setConfig { it.copy(paused = !it.paused) } })
-            Item("Quit", onClick = { player.close(); engine.stopAll(); exitApplication() })
+            Item("Quit", onClick = { quitting = true })
         },
     )
     // Closing the window keeps processing (and any playing episode) going: it minimises to the
@@ -190,6 +217,8 @@ fun main() = application {
         state = windowState,
         onKeyEvent = { ev -> ev.type == KeyEventType.KeyDown && shortcut(ev, player) },
     ) {
+        // Open from the tray, and a second start, also bring it out from behind other windows.
+        LaunchedEffect(raised) { if (raised > 0) { window.toFront(); window.requestFocus() } }
         MaterialTheme(colorScheme = colors) {
             val label = when {
                 ui.workingTitle != null -> "working"
@@ -452,7 +481,7 @@ private fun QueueCard(ui: HelperUi) {
         }
         if (ui.recent.isNotEmpty()) {
             Spacer(Modifier.height(4.dp))
-            Text("Sent to the phone", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+            Text("Finished", fontWeight = FontWeight.Medium, fontSize = 13.sp)
             ui.recent.take(8).forEach { Text("✓ $it", fontSize = 13.sp, color = Quiet) }
         }
     }

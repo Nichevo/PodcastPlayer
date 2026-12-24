@@ -9,6 +9,7 @@ import java.util.concurrent.TimeUnit
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.SourceDataLine
+import kotlin.math.sqrt
 
 data class AudioState(
     val source: String? = null,
@@ -98,11 +99,13 @@ class AudioEngine {
             add(Ffmpeg.tool("ffmpeg")); add("-nostdin"); add("-hide_banner"); add("-loglevel"); add("error")
             if (src.startsWith("http", ignoreCase = true)) {
                 add("-user_agent"); add("PodcastPlayer"); add("-reconnect"); add("1"); add("-reconnect_streamed"); add("1")
+                // A connection that goes quiet is picked up again after 15 s; without this it stayed silent for good.
+                add("-rw_timeout"); add("15000000")
             }
             add("-ss"); add(String.format(Locale.ROOT, "%.3f", fromMs / 1000.0))
             add("-i"); add(src)
             add("-vn")
-            if (speed != 1f) { add("-af"); add("atempo=" + String.format(Locale.ROOT, "%.2f", speed)) }
+            if (speed != 1f) { add("-af"); add(tempo(speed)) }
             add("-f"); add("s16le"); add("-ac"); add("2"); add("-ar"); add(RATE.toString()); add("-")
         }
         val p = try {
@@ -113,6 +116,12 @@ class AudioEngine {
         }
         process = p
         thread = Thread({ pump(p, gen) }, "audio").apply { isDaemon = true; start() }
+    }
+
+    /** Above 2x one atempo drops samples instead of blending them, so two share the work. */
+    private fun tempo(speed: Float): String {
+        fun step(by: Double) = "atempo=" + String.format(Locale.ROOT, "%.5f", by)
+        return if (speed > 2f) sqrt(speed.toDouble()).let { step(it) + "," + step(it) } else step(speed.toDouble())
     }
 
     private fun pump(p: Process, gen: Int) {

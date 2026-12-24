@@ -26,8 +26,6 @@ data class LibraryData(
     val upNext: List<String> = emptyList(),
     val upNextUpdatedAt: Long = 0,
     val events: List<SyncEvent> = emptyList(),
-    /** When the phone's snapshot was last read. */
-    val phoneReadAt: Long = 0,
     /** writtenAt of the last snapshot this PC published. */
     val publishedAt: Long = 0,
     val publishedHash: Int = 0,
@@ -199,7 +197,6 @@ class Library(private val file: File = File(AppFiles.dir, "library.json")) {
                 episodes = eps,
                 upNext = merged,
                 upNextUpdatedAt = upStamp,
-                phoneReadAt = now,
             )
         }
         val d = _data.value
