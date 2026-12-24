@@ -56,6 +56,19 @@ class DownloadRulesTest {
         assertTrue(plan.toDelete.isEmpty())
     }
 
+    @Test fun aDownloadTheListenerDeletedStaysDeleted() {
+        val eps = listOf(
+            ep(1, 1, 1),
+            ep(2, 1, 2),
+            ep(3, 1, 3).copy(removed = true),
+            ep(4, 2, 4).copy(removed = true),
+            ep(5, 3, 5).copy(removed = true, inPlaylist = true),
+        )
+        // One of the show's two newest, one in Up Next and one in a playlist. No older episode takes their place.
+        val plan = StoragePlanner.plan(eps, s, { 2 }, { it == 1L }, upNextOrder = listOf(4L))
+        assertEquals(listOf(2L), plan.toDownload)
+    }
+
     @Test fun deletesPlayedButNeverQueuedOrFavourite() {
         val eps = listOf(
             ep(1, 1, 1, bytes = 50 * mb, played = true),

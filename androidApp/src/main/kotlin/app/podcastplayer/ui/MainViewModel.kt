@@ -145,21 +145,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun play(episodeId: Long) = player.play(episodeId)
 
     fun playNext(ids: List<Long>) = scope.launch {
+        downloadsMayReturn(ids)
         repo.addToUpNext(ids, playNext = true, currentId = player.state.value.episodeId)
         say(if (ids.size == 1) "Playing next" else "${ids.size} episodes playing next")
         autoDownload(ids)
     }
 
     fun playLast(ids: List<Long>) = scope.launch {
+        downloadsMayReturn(ids)
         repo.addToUpNext(ids, playNext = false)
         say(if (ids.size == 1) "Added to Up Next" else "${ids.size} episodes added to Up Next")
         autoDownload(ids)
     }
 
+    /**
+     * Called before [ids] go into Up Next by hand. Those that weren't there yet are downloaded like any other,
+     * also when an earlier download was deleted; one that's only moved up or down stays deleted.
+     */
+    private suspend fun downloadsMayReturn(ids: List<Long>) {
+        val queued = repo.db.queue().ids().toSet()
+        repo.db.episodes().forgetRemoved(ids.filter { it !in queued })
+    }
+
     private suspend fun autoDownload(ids: List<Long>) {
         val s = repo.settings.current()
+        val settled = setOf(DownloadState.DONE, DownloadState.DOWNLOADING, DownloadState.REMOVED)
         for (e in repo.db.episodes().getAll(ids)) {
-            if (e.downloadState == DownloadState.DONE || e.downloadState == DownloadState.DOWNLOADING) continue
+            if (e.downloadState in settled) continue
             val p = repo.db.podcasts().get(e.podcastId)
             if (Downloads.enqueue(getApplication(), e.id, s, p, getNow = false)) {
                 repo.db.episodes().markQueued(e.id)
@@ -175,6 +187,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ----- Downloads -----
     fun download(ids: List<Long>, getNow: Boolean) = scope.launch {
+        // Also when it can't be queued now (automatic downloads are paused, say): it's planned again later.
+        repo.db.episodes().forgetRemoved(ids)
         val s = repo.settings.current()
         var queued = 0
         for (e in repo.db.episodes().getAll(ids)) {
@@ -199,10 +213,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (untilMillis == 0L) DownloadPause.resume(podcastApp) else DownloadPause.pause(podcastApp, untilMillis)
     }
 
+    /** Deletes the file, or cancels the download, and keeps it away until the listener asks for it again. */
     fun deleteDownload(e: EpisodeEntity) = scope.launch(Dispatchers.IO) {
         Downloads.cancel(getApplication(), e.id)
         e.downloadPath?.let { File(it).delete() }
-        repo.db.episodes().setDownload(e.id, DownloadState.NONE, 0f, null, 0, null)
+        repo.db.episodes().setDownload(e.id, DownloadState.REMOVED, 0f, null, 0, null)
+        say("Download ${if (e.downloadState == DownloadState.DONE) "deleted" else "cancelled"}. Tap Download to get it again.")
     }
 
     fun cleanUpStorage() = scope.launch(Dispatchers.IO) {
@@ -809,10 +825,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Turns off auto-download for the shows and deletes their downloads, except episodes in Up Next. */
     fun stopDownloads(ids: List<Long>) = scope.launch(Dispatchers.IO) {
         val queued = repo.db.queue().ids().toSet()
+        val nothingThere = setOf(DownloadState.NONE, DownloadState.REMOVED)
         var freed = 0L
         ids.forEach { id ->
             repo.db.podcasts().get(id)?.let { p -> if (p.autoDownload) repo.updatePodcast(p.copy(autoDownload = false)) }
-            repo.db.episodes().forPodcast(id).filter { it.id !in queued && it.downloadState != DownloadState.NONE }.forEach { e ->
+            repo.db.episodes().forPodcast(id).filter { it.id !in queued && it.downloadState !in nothingThere }.forEach { e ->
                 Downloads.cancel(getApplication(), e.id)
                 e.downloadPath?.let { File(it).delete() }
                 freed += e.downloadedBytes

@@ -63,6 +63,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                         favourite = it.favourite,
                         lastPlayedAtMillis = it.lastPlayedAt,
                         inPlaylist = it.id in inPlaylists,
+                        removed = it.downloadState == DownloadState.REMOVED,
                     )
                 },
                 settings = settings.download,

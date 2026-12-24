@@ -12,7 +12,8 @@ platforms can reuse the core later.
 - **Downloads**: Wi-Fi only / Wi-Fi + cellular / never, per-podcast override, optional
   charging-only, and a per-episode **Get now** that downloads once on any network.
   Keep rule: latest N episodes of each podcast (default 3) plus everything in Up Next.
-  Storage cap, minimum free space, delete-after-played, favourites protected.
+  Storage cap, minimum free space, delete-after-played, favourites protected. A download you delete
+  or cancel yourself stays away (the episode streams) until you tap Download or queue it anew.
   **Pause auto-downloads** (for plane or hotel Wi-Fi) from Settings, a Quick Settings tile or
   the download notification, for 1/3/8/24 hours or until turned back on; **Get now** still works.
 - **Up Next**: drag to reorder, swipe to remove, play next / play last, auto-add new episodes

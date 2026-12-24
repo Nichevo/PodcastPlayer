@@ -51,6 +51,8 @@ object DownloadState {
     const val DOWNLOADING = 2
     const val DONE = 3
     const val FAILED = 4
+    /** Deleted or cancelled by the listener, so it isn't downloaded again until they ask for it. It streams meanwhile. */
+    const val REMOVED = 5
 }
 
 @Entity(
