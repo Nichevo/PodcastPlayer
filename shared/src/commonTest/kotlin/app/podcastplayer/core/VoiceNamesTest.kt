@@ -192,6 +192,40 @@ class VoiceNamesTest {
         assertEquals(VoiceBook(), NamedVoices.choose(first, 0, "Priya N", remember = false, EpisodeVoices(), VoiceBook(), "ep1", 2).second)
     }
 
+    @Test fun aSlipInNamingCanBePutRight() {
+        fun named(saved: EpisodeVoices, book: VoiceBook) = NamedVoices.resolve(summary, EpisodeClues(), saved, book, "ep1", 1).first
+        fun VoiceBook.print(name: String) = voices.single { it.name == name }.voice
+        // Voice 0 is called Ann by mistake, then Bo; Ann turns out to be voice 1.
+        val (s1, b1) = NamedVoices.choose(named(EpisodeVoices(), VoiceBook()), 0, "Ann Lee", true, EpisodeVoices(), VoiceBook(), "ep1", 1)
+        val (s2, b2) = NamedVoices.choose(named(s1, b1), 0, "Bo Diaz", true, s1, b1, "ep1", 2)
+        assertEquals(listOf("Bo Diaz"), b2.voices.map { it.name })
+        val (_, b3) = NamedVoices.choose(named(s2, b2), 1, "Ann Lee", true, s2, b2, "ep1", 3)
+        assertTrue(VoiceBook.alike(b3.print("Ann Lee"), maya) > 0.99f && VoiceBook.alike(b3.print("Bo Diaz"), priya) > 0.99f)
+
+        // The other way round: both are Ann for a moment, and she stays with the voice that keeps the name.
+        val (t2, c2) = NamedVoices.choose(named(s1, b1), 1, "Ann Lee", true, s1, b1, "ep1", 2)
+        assertTrue(VoiceBook.alike(c2.print("Ann Lee"), priya) > 0.99f) // the first one named, while both are
+        val (_, c3) = NamedVoices.choose(named(t2, c2), 0, "Bo Diaz", true, t2, c2, "ep1", 3)
+        assertTrue(VoiceBook.alike(c3.print("Ann Lee"), maya) > 0.99f && VoiceBook.alike(c3.print("Bo Diaz"), priya) > 0.99f)
+    }
+
+    @Test fun aNameOnTheWrongVoiceMovesWhenTheListenerSaysSo() {
+        // Ann was saved with Priya's voice in an earlier episode, so this one opens with voice 0 as Ann.
+        val book = VoiceBook().with("Ann Lee", priya, "ep1", host = true, confirmed = true, now = 1)
+        val (n, learned) = NamedVoices.resolve(summary, EpisodeClues(), EpisodeVoices(), book, "ep2", 2)
+        assertEquals("Ann Lee", n.label(0))
+        assertTrue("ep2" in learned.voices.single().episodes)
+        val (_, after) = NamedVoices.choose(n, 1, "Ann Lee", true, EpisodeVoices(), learned, "ep2", 3)
+        assertTrue(VoiceBook.alike(after.voices.single().voice, maya) > 0.99f)
+        assertEquals(listOf("ep2"), after.voices.single().episodes)
+
+        // Someone who only sounds a bit like a confirmed voice: naming them leaves the confirmed one be.
+        val near = VoiceSummary(listOf(VoiceTurn(0, 60_000, 0)), 1, listOf(voice(0.7f, 0f, 0.714f)))
+        val (m, l) = NamedVoices.resolve(near, EpisodeClues(), EpisodeVoices(), VoiceBook().with("Maya Torres", maya, "ep1", true, true, 1), "ep3", 2)
+        assertEquals("Maya Torres", m.label(0))
+        assertEquals(setOf("Maya Torres", "Cara Voss"), NamedVoices.choose(m, 0, "Cara Voss", true, EpisodeVoices(), l, "ep3", 3).second.voices.map { it.name }.toSet())
+    }
+
     @Test fun twoVoicesWithOneNameAreOnePerson() {
         val (n, b) = NamedVoices.resolve(summary, EpisodeClues(), EpisodeVoices(), VoiceBook(), "ep1", 1)
         assertEquals("Voice 1", n.label(0))

@@ -169,12 +169,15 @@ object PhoneSync {
                         val ep = pc.episode(k) ?: return@mapNotNull null
                         findOrFetch(ep)?.takeIf { !it.played }?.let { k to it.id }
                     }.distinctBy { it.second }
-                    // Reading a feed above may have queued its new episodes by the show's rules: keep those.
-                    val ruleAdded = db.queue().observe().first().map { it.episode.id }
-                        .filter { id -> id !in idOfKey.values && resolved.none { it.second == id } }
-                    repo.setUpNextOrder(resolved.map { it.second } + ruleAdded)
-                    upKeys = resolved.map { it.first }
-                    upStamp = if (merged == pc.upNext) pc.upNextUpdatedAt else now
+                    // That can take a while (a feed was read). What left Up Next here meanwhile stays out,
+                    // and what was added, by hand or by the show's rules, stays in.
+                    val idsNow = db.queue().ids()
+                    val left = queued.map { it.episode.id }.toSet() - idsNow.toSet()
+                    val order = resolved.filter { it.second !in left }
+                    val added = idsNow.filter { id -> id !in idOfKey.values && order.none { it.second == id } }
+                    repo.setUpNextOrder(order.map { it.second } + added)
+                    upKeys = order.map { it.first }
+                    upStamp = if (merged == pc.upNext && order.size == resolved.size) pc.upNextUpdatedAt else now
                     upNextTaken = true
                 } else if (pcNewer) upStamp = pc.upNextUpdatedAt
                 p.edit().putString("pc_up_next_seen", SyncFiles.json.encodeToString(ListSerializer(String.serializer()), pc.upNext)).apply()

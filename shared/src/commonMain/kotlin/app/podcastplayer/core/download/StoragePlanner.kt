@@ -24,8 +24,8 @@ data class StoragePlan(
 
 /**
  * Applies the keep rule: keep the latest N unplayed episodes of every podcast,
- * plus everything in Up Next, then unplayed episodes in playlists (and favourites, if enabled). Then enforces the
- * storage cap by deleting the oldest played files first.
+ * plus everything in Up Next, then unplayed episodes in playlists (and favourites, if enabled). New
+ * downloads get their room under the storage cap from files outside the rules, the oldest played first.
  *
  * Up Next is never touched: an episode that is in Up Next (by [upNextOrder] or its
  * [StoredEpisode.inUpNext] flag) is never in [StoragePlan.toDelete], whether it is
@@ -41,6 +41,12 @@ object StoragePlanner {
         autoDownloadByPodcast: (podcastId: Long) -> Boolean,
         upNextOrder: List<Long>,
         averageEpisodeBytes: Long = 50L * 1024 * 1024,
+        /**
+         * Get under the cap even when nothing new needs the room: for "Clean up now". Otherwise
+         * files outside the rules stay until their space is wanted, so an old episode someone
+         * downloaded by hand isn't gone an hour later.
+         */
+        enforceCap: Boolean = false,
     ): StoragePlan {
         val byId = episodes.associateBy { it.id }
 
@@ -74,20 +80,23 @@ object StoragePlanner {
         // 2) Fit under the cap, counting planned downloads at an estimated size.
         val queuedSet = queued.map { it.id }.toSet()
         var used = downloaded.filter { it.id !in toDelete }.sumOf { it.downloadedBytes }
+        /** Deletes unwanted files until [bytes] more fit, oldest played first, then oldest unplayed. */
+        fun makeRoom(bytes: Long) {
+            if (used + bytes <= settings.storageCapBytes) return
+            val victims = downloaded.filter { it.id !in toDelete && it.id !in protected }
+                .sortedWith(compareBy<StoredEpisode>({ !it.played }, { it.lastPlayedAtMillis ?: it.publishedAtMillis }))
+            for (v in victims) {
+                if (used + bytes <= settings.storageCapBytes) break
+                toDelete += v.id
+                used -= v.downloadedBytes
+            }
+        }
+        if (enforceCap) makeRoom(0)
         val toDownload = mutableListOf<Long>()
         for (id in wanted) {
             val e = byId[id] ?: continue
             if (e.downloadedBytes > 0) continue
-            if (used + averageEpisodeBytes > settings.storageCapBytes) {
-                // Make room from unwanted files, oldest played first, then oldest unplayed.
-                val victims = downloaded.filter { it.id !in toDelete && it.id !in protected }
-                    .sortedWith(compareBy<StoredEpisode>({ !it.played }, { it.lastPlayedAtMillis ?: it.publishedAtMillis }))
-                for (v in victims) {
-                    if (used + averageEpisodeBytes <= settings.storageCapBytes) break
-                    toDelete += v.id
-                    used -= v.downloadedBytes
-                }
-            }
+            makeRoom(averageEpisodeBytes)
             if (used + averageEpisodeBytes <= settings.storageCapBytes || id in queuedSet) {
                 toDownload += id
                 used += averageEpisodeBytes

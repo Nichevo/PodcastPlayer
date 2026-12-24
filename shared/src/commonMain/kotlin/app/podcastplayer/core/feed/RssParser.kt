@@ -76,10 +76,23 @@ object RssParser {
             k.startsWith("xmlns:") && v.trimEnd('/') == namespace.trimEnd('/')
         }?.key?.removePrefix("xmlns:")
 
+    private val mediaExtensions = setOf("mp3", "m4a", "m4b", "aac", "ogg", "oga", "opus", "wav", "flac", "mp4", "m4v", "mov", "webm")
+
+    /** Audio or video, by what the feed says it is or by the file's name. */
+    private fun playable(media: XmlElement): Boolean {
+        val type = media.attr("type")?.trim()?.lowercase().orEmpty()
+        return type.startsWith("audio") || type.startsWith("video") || media.attr("medium")?.lowercase() in setOf("audio", "video") ||
+            media.attr("url")?.substringBefore('?')?.substringAfterLast('.')?.trim()?.lowercase() in mediaExtensions
+    }
+
+    private fun picture(media: XmlElement): Boolean = media.attr("type")?.trim()?.startsWith("image", ignoreCase = true) == true
+
     private fun parseItem(item: XmlElement, ns: Prefixes): ParsedEpisode? {
-        val enclosure = item.child("enclosure")
-        val audioUrl = enclosure?.attr("url")?.trim()?.ifEmpty { null }
-            ?: item.childrenNamed("media:content").firstOrNull()?.attr("url")
+        // Blogs with a podcast in them also attach pictures, sometimes before the audio.
+        val enclosures = item.childrenNamed("enclosure").filter { !it.attr("url").isNullOrBlank() }
+        val enclosure = enclosures.firstOrNull(::playable) ?: enclosures.firstOrNull { !picture(it) }
+        val audioUrl = enclosure?.attr("url")?.trim()
+            ?: item.childrenNamed("media:content").firstOrNull { !it.attr("url").isNullOrBlank() && playable(it) }?.attr("url")?.trim()
             ?: return null
 
         val guid = item.childText("guid") ?: audioUrl

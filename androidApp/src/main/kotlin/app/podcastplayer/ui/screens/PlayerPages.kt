@@ -77,7 +77,7 @@ fun PlayerPages(pager: PagerState, page: @Composable (Int) -> Unit) {
 }
 
 /**
- * Chapters for the playing episode: the publisher's, and any the phone made from the
+ * Chapters for the playing episode: the publisher's, and any the phone or the PC made from the
  * transcript, with a short summary. The current chapter is highlighted; tap to jump.
  */
 @Composable
@@ -115,13 +115,13 @@ fun ChaptersPage(
         }
         if (auto.isNotEmpty()) {
             Text(
-                if (publisher.isEmpty()) "Chapters (made on this phone)" else "Topics (made on this phone)",
+                if (publisher.isEmpty()) "Chapters (made by AI)" else "Topics (made by AI)",
                 style = MaterialTheme.typography.titleSmall,
             )
             val current = auto.indexOfLast { it.startMs <= positionMs }
             auto.forEachIndexed { i, c -> ChapterRow(c.startMs, c.title, i == current, c.ad, onPlayAt) }
             Text(
-                "Made by the phone's built-in AI from the transcript; may be wrong.",
+                "Made from the transcript, on your phone or your PC; may be wrong.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -24,11 +24,13 @@ class VideoServer(
     private val videos: Videos,
     private val lib: Library,
     private val youtube: YouTube,
-    private val onState: (key: String, positionMs: Long, playing: Boolean, ended: Boolean, rate: Float) -> Unit,
+    /** Hears where each window is; true tells the window to pause. */
+    private val onState: (key: String, positionMs: Long, playing: Boolean, ended: Boolean, rate: Float) -> Boolean,
 ) {
     private val token = ByteArray(12).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
     private val server: HttpServer = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
-        executor = Executors.newFixedThreadPool(4) { r -> Thread(r, "video-server").apply { isDaemon = true } }
+        // As many threads as it takes: a paused video holds on to one, and a few of those left none for the reports.
+        executor = Executors.newCachedThreadPool { r -> Thread(r, "video-server").apply { isDaemon = true } }
         createContext("/") { ex -> runCatching { handle(ex) }.onFailure { runCatching { ex.sendResponseHeaders(500, -1); ex.close() } } }
         start()
     }
@@ -76,8 +78,8 @@ class VideoServer(
             path.startsWith("/state/") && ex.requestMethod == "POST" -> {
                 val body = ex.requestBody.readBytes().toString(Charsets.UTF_8).split(',')
                 val pos = (body.getOrNull(0)?.toDoubleOrNull() ?: 0.0) * 1000
-                onState(key, pos.toLong(), body.getOrNull(1) == "1", body.getOrNull(2) == "1", body.getOrNull(3)?.toFloatOrNull() ?: 1f)
-                send(ex, 204, "text/plain", ByteArray(0))
+                val pause = onState(key, pos.toLong(), body.getOrNull(1) == "1", body.getOrNull(2) == "1", body.getOrNull(3)?.toFloatOrNull() ?: 1f)
+                if (pause) send(ex, 200, "text/plain", "pause".toByteArray()) else send(ex, 204, "text/plain", ByteArray(0))
             }
             else -> send(ex, 404, "text/plain", ByteArray(0))
         }
@@ -124,7 +126,7 @@ class VideoServer(
         }
     }
 
-    /** The video's own transcript when the helper has made one, else the episode's: [[startMs, text], ...]. */
+    /** The video's own transcript as [[startMs, text], ...], or null until the helper has made one (the audio's times may not fit). */
     private fun transcriptJson(key: String): String {
         val r = PcResult.parse(videos.transcriptFile(key).takeIf { it.exists() }?.readText()) ?: return "null"
         val sb = StringBuilder("[")
@@ -236,7 +238,7 @@ class VideoServer(
 <button id="showtx" title="Show the transcript (T)">Transcript ‹</button>
 <aside id="side"><h2>Transcript</h2><div id="lines"><p style="color:#6B6790;font-size:13px;margin:8px">The transcript appears here once the PC has transcribed this video.</p></div></aside>
 <script>
-const KEY="{{KEY}}", TOKEN="{{TOKEN}}", START={{START}}, SAVED={{SAVED}}, YT="{{YT}}", BACK={{BACK}}, FWD={{FWD}};
+const KEY="{{KEY}}", TOKEN="{{TOKEN}}", START={{START}}, SAVED={{SAVED}}, YTID="{{YT}}", BACK={{BACK}}, FWD={{FWD}};
 let tx={{TX}}===1, txw={{TXW}}, font={{FONT}}, compact={{COMPACT}}===1;
 function savePrefs(extra){
   const b="tx="+(tx?1:0)+"&w="+txw+"&font="+font+"&compact="+(compact?1:0)+(extra||"");
@@ -255,16 +257,20 @@ function pip(){ if(!v) { alertless("Picture in picture works once the video is s
 function alertless(msg){ const b=document.getElementById("pip"); b.title=msg; b.textContent="PiP (saved videos only)"; setTimeout(()=>{ b.textContent="PiP"; },3000); }
 const SPEEDS=[1,1.25,1.5,1.8,2,2.2,2.5,3];
 function nudge(up){ const i=SPEEDS.findIndex(s=>s>=rate-0.001); const j=Math.max(0,Math.min(SPEEDS.length-1,(i<0?SPEEDS.length-1:i)+(up?1:-1))); setRate(SPEEDS[j]); }
-let rate={{RATE}}, ytPlayer=null, lines=[], lastSent=0;
+let rate={{RATE}}, ytPlayer=null, lines=[], lastSent=0, started=false;
 const v=document.getElementById("v");
 function now(){ return v ? v.currentTime : (ytPlayer && ytPlayer.getCurrentTime ? ytPlayer.getCurrentTime() : 0); }
-function playing(){ return v ? !v.paused && !v.ended : (ytPlayer && ytPlayer.getPlayerState && ytPlayer.getPlayerState()===1); }
+function playing(){ return v ? !v.paused && !v.ended && v.readyState>0 : (ytPlayer && ytPlayer.getPlayerState && ytPlayer.getPlayerState()===1); }
 function ended(){ return v ? v.ended : (ytPlayer && ytPlayer.getPlayerState && ytPlayer.getPlayerState()===0); }
 function seek(s){ s=Math.max(0,s); if(v) v.currentTime=s; else if(ytPlayer) ytPlayer.seekTo(s,true); report(true); }
 function setRate(r){ rate=r; if(v) v.playbackRate=r; else if(ytPlayer && ytPlayer.setPlaybackRate) ytPlayer.setPlaybackRate(Math.min(r,2)); drawSpeeds(); report(true); }
 function report(force){
+  // Nothing to say until it has played: a video that never starts would put the episode back to 0:00.
+  if(!started){ if(!playing()) return; started=true; }
   const t=Date.now(); if(!force && t-lastSent<2000) return; lastSent=t;
-  fetch("/state/"+KEY+"?k="+TOKEN,{method:"POST",body:[now().toFixed(2),playing()?1:0,ended()?1:0,rate].join(",")}).catch(()=>{});
+  fetch("/state/"+KEY+"?k="+TOKEN,{method:"POST",body:[now().toFixed(2),playing()?1:0,ended()?1:0,rate].join(",")})
+    // The audio was started in the app meanwhile.
+    .then(r=>r.text()).then(t=>{ if(t==="pause"){ if(v) v.pause(); else ytPlayer.pauseVideo(); } }).catch(()=>{});
 }
 function drawSpeeds(){
   const el=document.getElementById("speeds"); el.innerHTML="";
@@ -307,16 +313,17 @@ if(v){
   v.addEventListener("loadedmetadata",()=>{ if(START>0) v.currentTime=START; v.playbackRate=rate; v.preservesPitch=true; });
   ["play","pause","seeked","ended","ratechange"].forEach(n=>v.addEventListener(n,()=>{ if(n==="ratechange") rate=v.playbackRate; report(true); }));
 }
-if(!SAVED && YT){
+// YTID, not YT: YouTube's own script needs that name.
+if(!SAVED && YTID){
   const s=document.createElement("script"); s.src="https://www.youtube.com/iframe_api"; document.head.appendChild(s);
   window.onYouTubeIframeAPIReady=()=>{
-    ytPlayer=new YT.Player("yt",{ videoId:YT, host:"{{HOST}}",
+    ytPlayer=new YT.Player("yt",{ videoId:YTID, host:"{{HOST}}",
       playerVars:{ start:START, autoplay:1, rel:0, origin:location.origin },
       events:{ onReady:e=>{ e.target.setPlaybackRate(Math.min(rate,2)); e.target.playVideo(); }, onStateChange:()=>report(true) } });
   };
 }
 setInterval(()=>{ report(false); follow(); },1000);
-window.addEventListener("beforeunload",()=>{ navigator.sendBeacon && navigator.sendBeacon("/state/"+KEY+"?k="+TOKEN,[now().toFixed(2),0,ended()?1:0,rate].join(",")); });
+window.addEventListener("beforeunload",()=>{ started && navigator.sendBeacon && navigator.sendBeacon("/state/"+KEY+"?k="+TOKEN,[now().toFixed(2),0,ended()?1:0,rate].join(",")); });
 function follow(){
   if(!lines.length) return;
   const t=now()*1000; let cur=-1;

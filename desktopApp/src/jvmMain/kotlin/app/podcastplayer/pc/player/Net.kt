@@ -1,5 +1,6 @@
 package app.podcastplayer.pc.player
 
+import app.podcastplayer.core.feed.FeedText
 import app.podcastplayer.core.feed.ParsedEpisode
 import app.podcastplayer.core.feed.ParsedPodcast
 import app.podcastplayer.core.feed.RssParser
@@ -8,6 +9,7 @@ import app.podcastplayer.core.pc.PcResult
 import app.podcastplayer.core.transcript.TranscriptParsers
 import app.podcastplayer.core.transcript.TranscriptSegment
 import app.podcastplayer.pc.AppFiles
+import app.podcastplayer.pc.Stalls
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.builtins.ListSerializer
@@ -27,32 +29,61 @@ import java.util.Locale
 object Net {
     private val http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(20)).build()
 
+    /** A reply being read: its size (-1 when the server doesn't say) and what the server calls it. */
+    private class Reply(val body: InputStream, val size: Long, val type: String?)
+
     /** GET with redirects followed by hand (podcast hosts hop between https and http). */
-    private fun open(url: String, timeout: Duration): HttpResponse<InputStream> {
-        var uri = URI(url.trim())
+    private fun open(url: String): Reply {
+        var uri = address(url)
         repeat(10) {
             val r = http.send(
-                HttpRequest.newBuilder(uri).header("User-Agent", "PodcastPlayer").timeout(timeout).GET().build(),
+                HttpRequest.newBuilder(uri).header("User-Agent", "PodcastPlayer").timeout(Duration.ofSeconds(60)).GET().build(),
                 HttpResponse.BodyHandlers.ofInputStream(),
             )
             val loc = r.headers().firstValue("Location").orElse(null)
-            if (r.statusCode() in 300..399 && loc != null) { r.body().close(); uri = uri.resolve(loc.trim().replace(" ", "%20")); return@repeat }
+            if (r.statusCode() in 300..399 && loc != null) { r.body().close(); uri = uri.resolve(address(loc)); return@repeat }
             if (r.statusCode() !in 200..299) { r.body().close(); throw IOException("HTTP ${r.statusCode()}") }
-            return r
+            return Reply(Stalls.guard(r.body()), r.headers().firstValueAsLong("Content-Length").orElse(-1), r.headers().firstValue("Content-Type").orElse(null))
         }
         throw IOException("Too many redirects")
     }
 
-    fun bytes(url: String, maxBytes: Long = 64L * 1024 * 1024): ByteArray =
-        open(url, Duration.ofSeconds(60)).body().use { it.readNBytes(maxBytes.toInt()) }
+    /** Feeds have links with spaces, accents and stray characters in them, which [URI] refuses or sends wrongly. */
+    internal fun address(link: String): URI {
+        val clean = link.trim()
+            .replace(Regex("%(?![0-9A-Fa-f]{2})"), "%25")
+            .replace(Regex("""[\s"<>\\^`{|}\[\]]""")) { "%%%02X".format(it.value[0].code) }
+        return URI(URI(clean).toASCIIString())
+    }
+
+    fun bytes(url: String, maxBytes: Long = 64L * 1024 * 1024): ByteArray = open(url).body.use { it.readNBytes(maxBytes.toInt()) }
 
     fun text(url: String): String = bytes(url, 16L * 1024 * 1024).toString(Charsets.UTF_8)
 
-    /** Streams [url] to [dest] through a .part file, so a half download never looks finished. */
-    fun download(url: String, dest: File) {
+    /**
+     * Streams [url] to [dest] through a .part file, so a half download never looks finished.
+     * [progress] hears how much is in, and the whole size (-1 if not known), every few megabytes.
+     */
+    fun download(url: String, dest: File, progress: (Long, Long) -> Unit = { _, _ -> }) {
         val tmp = File(dest.parentFile, dest.name + ".part")
         try {
-            open(url, Duration.ofHours(1)).body().use { input -> tmp.outputStream().use { input.copyTo(it, 256 * 1024) } }
+            val reply = open(url)
+            reply.body.use { input ->
+                // An expired link, or a Wi-Fi sign-in page: saved as the episode, it would be kept and never play.
+                if (reply.type?.startsWith("text/html", ignoreCase = true) == true) throw IOException("The link opened a web page, not a file")
+                tmp.outputStream().use { out ->
+                    val buf = ByteArray(256 * 1024)
+                    var done = 0L
+                    var told = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        if (done - told > 4_000_000) { told = done; progress(done, reply.size) }
+                    }
+                }
+            }
             if (tmp.length() == 0L) throw IOException("Empty download")
             Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
         } finally {
@@ -68,7 +99,8 @@ object Net {
     /** A podcast's feed, kept for 15 minutes; [keep] false skips the memory cache. */
     fun feed(feedUrl: String, keep: Boolean = true): ParsedPodcast {
         synchronized(feeds) { feeds[feedUrl] }?.takeIf { System.currentTimeMillis() - it.first < 15 * 60_000 }?.let { return it.second }
-        val parsed = RssParser.parse(feedUrl, bytes(feedUrl).toString(Charsets.UTF_8))
+        val reply = open(feedUrl)
+        val parsed = RssParser.parse(feedUrl, FeedText.decode(reply.body.use { it.readNBytes(64 * 1024 * 1024) }, FeedText.charsetOf(reply.type)))
         if (keep) synchronized(feeds) { feeds[feedUrl] = System.currentTimeMillis() to parsed }
         return parsed
     }
@@ -79,11 +111,13 @@ object Net {
 
     /**
      * The publisher's transcript for an episode, if the feed links one. Saved on disk, so it's
-     * only fetched once (an empty list is saved too: "the feed has none").
+     * only fetched once. "The feed has none" is saved too, but only for a few hours: publishers
+     * often add the transcript some time after the episode.
      */
     fun feedTranscript(key: String, feedUrl: String, guid: String): List<TranscriptSegment> {
         val cache = File(AppFiles.feedTranscripts, "$key.json")
-        if (cache.exists()) runCatching { return PcFiles.json.decodeFromString(segs, cache.readText()) }
+        val kept = if (cache.exists()) runCatching { PcFiles.json.decodeFromString(segs, cache.readText()) }.getOrNull() else null
+        if (kept != null && (kept.isNotEmpty() || System.currentTimeMillis() - cache.lastModified() < NONE_FOR_MS)) return kept
         val ep = feedEpisode(feedUrl, guid) ?: return emptyList()
         val link = TranscriptParsers.bestLink(ep.transcripts, Locale.getDefault().language)
         val format = link?.let { TranscriptParsers.formatOf(it) }
@@ -93,6 +127,7 @@ object Net {
         return out
     }
     private val segs = ListSerializer(TranscriptSegment.serializer())
+    private const val NONE_FOR_MS = 6 * 60 * 60_000L
 
     /** Goes up when a transcript arrives (made here or shared by the phone), so open pages reload. */
     val resultsChanged = MutableStateFlow(0)

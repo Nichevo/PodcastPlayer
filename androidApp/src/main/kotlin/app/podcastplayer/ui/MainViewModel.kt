@@ -41,6 +41,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -88,7 +89,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val repo = podcastApp.repository
     val player = podcastApp.player
 
-    val upNext = repo.db.queue().observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    /** Null until it's been read. */
+    val upNext = repo.db.queue().observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val podcasts = repo.db.podcasts().observeAllWithCounts().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val latest = repo.db.episodes().observeLatest(100).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val settings = repo.settings.flow.stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
@@ -165,7 +167,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun removeFromUpNext(id: Long) = scope.launch { repo.removeFromUpNext(listOf(id)) }
-    fun reorderUpNext(ids: List<Long>) = scope.launch { repo.setUpNextOrder(ids) }
+    fun reorderUpNext(ids: List<Long>) = scope.launch { repo.reorderUpNext(ids) }
 
     fun setPlayed(ids: List<Long>, played: Boolean) = scope.launch { repo.setPlayed(ids, played) }
     fun setFavourite(id: Long, fav: Boolean) = scope.launch { repo.setFavourite(id, fav) }
@@ -203,15 +205,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cleanUpStorage() = scope.launch(Dispatchers.IO) {
-        SyncWorker.applyStoragePlan(podcastApp)
+        SyncWorker.applyStoragePlan(podcastApp, enforceCap = true)
         say("Storage rules applied")
     }
 
     fun refreshAll() = scope.launch {
         _busy.value = "Refreshing feeds"
-        val n = runCatching { repo.refreshAll() }.getOrDefault(0)
-        _busy.value = null
-        say(if (n == 0) "No new episodes" else "$n new episodes")
+        val n = try { repo.refreshAll() } finally { _busy.value = null }
+        val shows = repo.db.podcasts().subscribed()
+        say(
+            when {
+                n > 0 -> if (n == 1) "1 new episode" else "$n new episodes"
+                shows.isNotEmpty() && shows.all { it.lastRefreshError != null } -> "Couldn't refresh your podcasts. Check the connection."
+                else -> "No new episodes"
+            }
+        )
         Downloads.syncNow(getApplication(), refreshFeeds = false)
     }
 
@@ -254,15 +262,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun unsubscribe(id: Long) = scope.launch { repo.unsubscribe(id); say("Unsubscribed") }
-    fun updatePodcast(p: PodcastEntity) = scope.launch { repo.updatePodcast(p) }
+    fun updatePodcast(p: PodcastEntity) = scope.launch {
+        val old = repo.db.podcasts().get(p.id)
+        repo.updatePodcast(p)
+        if (old == null) return@launch
+        if (old.networkOverride != p.networkOverride || old.autoDownload != p.autoDownload || old.keepLatest != p.keepLatest) {
+            withContext(Dispatchers.IO) { Downloads.rulesChanged(podcastApp) }
+        }
+    }
 
     fun importOpml(uri: Uri) = scope.launch {
         val text = withContext(Dispatchers.IO) {
             getApplication<Application>().contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
         } ?: return@launch say("Couldn't read that file")
         _busy.value = "Importing"
-        val result = repo.importOpml(text) { done, total -> _busy.value = "Importing $done of $total" }
-        _busy.value = null
+        val result = try {
+            repo.importOpml(text) { done, total -> _busy.value = "Importing $done of $total" }
+        } finally {
+            _busy.value = null
+        }
         say(
             "Imported ${result.added} podcasts" +
                 if (result.failed.isNotEmpty()) ", ${result.failed.size} failed" else ""
@@ -321,7 +339,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun removeFromPlaylist(playlistId: Long, id: Long) = scope.launch { repo.removeFromPlaylist(playlistId, listOf(id)) }
-    fun reorderPlaylist(playlistId: Long, ids: List<Long>) = scope.launch { repo.setPlaylistOrder(playlistId, ids) }
+    fun reorderPlaylist(playlistId: Long, ids: List<Long>) = scope.launch { repo.reorderPlaylist(playlistId, ids) }
 
     // ----- Rules -----
     fun saveRule(rule: AutoAddRule) = scope.launch { repo.saveRule(rule); say("Rule saved") }
@@ -336,6 +354,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) = scope.launch { repo.settings.update(transform) }
 
+    /** For a setting that says when or how to download: what's already waiting goes by it too. */
+    fun updateDownloadRules(transform: (AppSettings) -> AppSettings) = scope.launch(Dispatchers.IO) {
+        repo.settings.update(transform)
+        Downloads.rulesChanged(podcastApp)
+    }
+
+    /** For a setting that says when or how the phone transcribes: a run that's going or waiting goes by it too. */
+    fun updateTranscription(transform: (AppSettings) -> AppSettings) = scope.launch {
+        repo.settings.update(transform)
+        Transcription.settingsChanged(getApplication())
+    }
+
     fun savePodcastSpeed(episodeId: Long, speed: Float) = scope.launch {
         val e = repo.db.episodes().get(episodeId) ?: return@launch
         val p = repo.db.podcasts().get(e.podcastId) ?: return@launch
@@ -346,7 +376,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ----- Transcripts -----
     fun transcript(episodeId: Long) = repo.db.transcripts().observe(episodeId)
     fun transcriptLines(episodeId: Long) = repo.db.transcripts().observeSegments(episodeId)
-    fun ads(episodeId: Long) = repo.db.ads().observe(episodeId)
+    /** The episode's ads; none while "Mark ads" is off, though the ones found stay stored. */
+    fun ads(episodeId: Long) = combine(repo.db.ads().observe(episodeId), repo.settings.flow.map { it.detectAds }.distinctUntilChanged()) { ads, on ->
+        ads.takeIf { on }.orEmpty()
+    }
 
     /** The episode's measured sound, loading a saved one first; null until measured. */
     fun sound(episodeId: Long): kotlinx.coroutines.flow.Flow<app.podcastplayer.core.audio.SoundProfile?> {
@@ -418,8 +451,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val e = repo.db.episodes().get(episodeId) ?: return@launch
         if (repo.transcripts.hasFeedTranscript(e)) {
             _busy.value = "Fetching transcript"
-            val ok = repo.transcripts.fetchFromFeed(episodeId)
-            _busy.value = null
+            val ok = try { repo.transcripts.fetchFromFeed(episodeId) } finally { _busy.value = null }
             if (ok) return@launch say("Transcript ready")
         }
         transcribeOnDevice(episodeId)
@@ -465,7 +497,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * saved position without logging MARKED_UNPLAYED, so the earlier finish stays in the history and stats.
      */
     fun listenAgain(episodeId: Long, how: ListenAgain) = scope.launch {
-        if (how == ListenAgain.NOW && player.seekIfCurrent(episodeId, 0)) return@launch
+        if (how == ListenAgain.NOW && player.seekIfCurrent(episodeId, 0)) return@launch repo.startOver(episodeId)
         repo.db.episodes().setPlayed(listOf(episodeId), false, null)
         repo.db.episodes().savePosition(episodeId, 0, System.currentTimeMillis())
         when (how) {
@@ -659,8 +691,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun downloadModel(m: WhisperModel) { WhisperModelStore.download(getApplication(), m); say("Downloading ${m.label}") }
     fun cancelModelDownload() { WhisperModelStore.cancelDownload(getApplication()) }
     fun deleteModel(m: WhisperModel) { WhisperModelStore.delete(getApplication(), m); say("${m.label} deleted") }
-
-    fun scheduleTranscription() = scope.launch { Transcription.schedule(getApplication()) }
 
     /**
      * The player's Auto-skip toggle. On: ads are skipped in every podcast. Off: in none, so this

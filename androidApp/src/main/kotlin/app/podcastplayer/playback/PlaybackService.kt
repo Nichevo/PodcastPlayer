@@ -4,6 +4,7 @@ import app.podcastplayer.diagnostics.CrashLog
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
@@ -17,9 +18,16 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
@@ -35,6 +43,7 @@ import app.podcastplayer.core.playback.PlaybackEventType
 import app.podcastplayer.core.rules.Trim
 import app.podcastplayer.data.AppSettings
 import app.podcastplayer.data.DownloadState
+import app.podcastplayer.data.Http
 import app.podcastplayer.data.Repository
 import java.io.File
 import com.google.common.collect.ImmutableList
@@ -142,7 +151,11 @@ class PlaybackService : MediaLibraryService() {
                 .build()
             arrayOf(MediaCodecAudioRenderer(this, MediaCodecSelector.DEFAULT, handler, audioListener, sink))
         }
+        // Publishers send streams through several addresses, some of them plain http in between.
+        val http = DefaultHttpDataSource.Factory().setUserAgent(Http.userAgent).setAllowCrossProtocolRedirects(true)
+        val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http)).setLoadErrorHandlingPolicy(PatientLoading())
         exo = ExoPlayer.Builder(this, renderers)
+            .setMediaSourceFactory(sources)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -443,12 +456,16 @@ class PlaybackService : MediaLibraryService() {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun observeAds() {
+        val marking = repo.settings.flow.map { it.detectAds }.distinctUntilChanged()
         loadedFlow
-            .flatMapLatest { l -> if (l == null) emptyFlow() else repo.db.ads().observe(l.episodeId).map { l to it } }
+            .flatMapLatest { l ->
+                if (l == null) emptyFlow()
+                else combine(repo.db.ads().observe(l.episodeId), marking) { rows, on -> l to rows.takeIf { on }.orEmpty() }
+            }
             .collect { (loaded, rows) ->
                 if (loaded.episodeId != currentEpisodeId) return@collect
                 val segments = rows
-                    .filter { settings.detectAds && (loaded.localFile || it.source == AdDetector.SOURCE_CHAPTER) }
+                    .filter { loaded.localFile || it.source == AdDetector.SOURCE_CHAPTER }
                     .map { AdSegment(it.startMs, it.endMs, it.source, it.confidence) }
                 adState = AdSkipState(segments, autoSkipAds)
                 offeredAd = null
@@ -585,7 +602,23 @@ class PlaybackService : MediaLibraryService() {
             if (state == Player.STATE_ENDED) {
                 currentEpisodeId?.let { finishEpisode(it, exo.duration.takeIf { d -> d > 0 } ?: exo.currentPosition) }
                 if (sleepAt == END_OF_EPISODE) clearSleepTimer()
+                // Nothing left to play: without this the player still counts as playing, on the widget too.
+                exo.pause()
             }
+        }
+
+        /** It can't go on: no connection for a while, or the audio is damaged or gone. Stopped until the next "play". */
+        override fun onPlayerError(error: PlaybackException) {
+            Log.w("Playback", "Stopped", error)
+            if (!exo.playWhenReady) return
+            // Saves the place, and the listening ends here in the log.
+            exo.pause()
+            val why = when (error.errorCode) {
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "no connection"
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "the audio isn't available"
+                else -> "the audio couldn't be read"
+            }
+            Toast.makeText(this@PlaybackService, "Playback stopped: $why", Toast.LENGTH_LONG).show()
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -596,13 +629,18 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (playWhenReady) {
+                // The last episode ran out and "play" starts it over: it's being listened to again.
+                currentEpisodeId?.takeIf { it == lastFinishedId && exo.currentPosition < 1000 }?.let { id -> scope.launch { repo.startOver(id) } }
                 lastFinishedId = null
+                // The timer stands still while the phone sleeps: one that ran out during a long pause is over.
+                if (sleepAt > 0 && System.currentTimeMillis() >= sleepAt) clearSleepTimer()
                 volumeKeeper.onPlay()
                 log(PlaybackEventType.PLAY)
             } else {
                 pausedAt = System.currentTimeMillis()
                 saveCurrentPosition()
-                if (reason != Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) log(PlaybackEventType.PAUSE)
+                // At the very end the listening is over already.
+                if (reason != Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && exo.playbackState != Player.STATE_ENDED) log(PlaybackEventType.PAUSE)
                 // A download that finished while this was streaming can be used from here on.
                 scope.launch { useDownloadedFiles() }
                 // Let the PC player know where you stopped.
@@ -883,7 +921,10 @@ class PlaybackService : MediaLibraryService() {
                 MediaItems.DOWNLOADED -> repo.db.episodes().downloaded().map(MediaItems::playable)
                 else -> MediaItems.parsePlaylistId(parentId)?.let { id -> playlistItems(id) }.orEmpty()
             }
-            LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
+            // In Long: "everything" is asked for as one page of Int.MAX_VALUE.
+            val from = (page.toLong() * pageSize).coerceAtMost(items.size.toLong())
+            val to = (from + pageSize).coerceAtMost(items.size.toLong())
+            LibraryResult.ofItemList(ImmutableList.copyOf(items.subList(from.toInt(), to.toInt())), params)
         }
 
         override fun onAddMediaItems(
@@ -933,6 +974,17 @@ class PlaybackService : MediaLibraryService() {
             ids.mapNotNull { byId[it] }
         }
         return episodes.map(MediaItems::playable)
+    }
+
+    /**
+     * Keeps trying to load a stream for a minute or two: a tunnel or a lift shouldn't end playback.
+     * An answer that says no (the file is gone) isn't asked for as often.
+     */
+    private class PatientLoading : DefaultLoadErrorHandlingPolicy() {
+        override fun getMinimumLoadableRetryCount(dataType: Int): Int = 20
+        override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+            if (loadErrorInfo.exception is HttpDataSource.InvalidResponseCodeException && loadErrorInfo.errorCount > 3) C.TIME_UNSET
+            else super.getRetryDelayMsFor(loadErrorInfo)
     }
 
     private companion object {

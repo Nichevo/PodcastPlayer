@@ -43,6 +43,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -82,7 +83,7 @@ fun EpisodeScreen(
     item: EpisodeWithPodcast?,
     isCurrent: Boolean,
     loadChapters: suspend () -> List<Chapter>,
-    /** Chapters and summary made on the phone, if any. */
+    /** Chapters and summary made on the phone or the PC, if any. */
     insight: EpisodeInsightEntity? = null,
     persons: List<Person>,
     /** The podcast's website, shown with the episode's own page. */
@@ -108,6 +109,7 @@ fun EpisodeScreen(
     onGetTranscript: () -> Unit = {},
     onPlayClip: (ClipEntity) -> Unit = {},
     onShareClip: (ClipEntity) -> Unit = {},
+    onClipNote: (ClipEntity, String) -> Unit = { _, _ -> },
     onDeleteClip: (ClipEntity) -> Unit = {},
     /** Opens guest search for a name ("" to type one). */
     onFindGuest: (String) -> Unit = {},
@@ -204,7 +206,7 @@ fun EpisodeScreen(
                 when (e.downloadState) {
                     DownloadState.DONE -> AssistChip(onClick = onDeleteDownload, label = { Text("Delete download") }, leadingIcon = { Icon(Icons.Filled.Delete, null) })
                     DownloadState.DOWNLOADING -> AssistChip(onClick = onDeleteDownload, label = { Text("Downloading ${(e.downloadProgress * 100).toInt()}% · Cancel") })
-                    DownloadState.QUEUED -> AssistChip(onClick = { onDownload(true) }, label = { Text("Waiting for Wi-Fi · Get now") }, leadingIcon = { Icon(Icons.Filled.Download, null) })
+                    DownloadState.QUEUED -> AssistChip(onClick = { onDownload(true) }, label = { Text("Waiting to download · Get now") }, leadingIcon = { Icon(Icons.Filled.Download, null) })
                     else -> AssistChip(onClick = { onDownload(false) }, label = { Text("Download") }, leadingIcon = { Icon(Icons.Filled.Download, null) })
                 }
                 if (e.played) AssistChip(onClick = { onSetPlayed(false) }, label = { Text("Mark unplayed") }, leadingIcon = { Icon(Icons.Filled.RemoveDone, null) })
@@ -258,20 +260,20 @@ fun EpisodeScreen(
                 Text("Your clips", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(6.dp))
                 clips.forEach { c ->
-                    ClipCard(c, onPlayClip, onShareClip, onEdit = {}, onDelete = { onDeleteClip(c) })
+                    key(c.id) { ClipCard(c, onPlayClip, onShareClip, onClipNote, onDeleteClip) }
                     Spacer(Modifier.height(8.dp))
                 }
             }
 
             insight?.summary?.let { summary ->
                 Spacer(Modifier.height(16.dp))
-                Text("Summary (made on this phone)", style = MaterialTheme.typography.titleSmall)
+                Text("Summary (made by AI)", style = MaterialTheme.typography.titleSmall)
                 Text(summary, style = MaterialTheme.typography.bodyMedium)
             }
             val autoChapters = remember(insight) { AutoChapters.decode(insight?.chaptersJson) }
             if (chapters.isEmpty() && autoChapters.isNotEmpty()) {
                 Spacer(Modifier.height(16.dp))
-                Text("Chapters (made on this phone)", style = MaterialTheme.typography.titleSmall)
+                Text("Chapters (made by AI)", style = MaterialTheme.typography.titleSmall)
                 autoChapters.forEach { c ->
                     Row(Modifier.fillMaxWidth().clickable { onPlayAt(c.startMs) }.padding(vertical = 6.dp)) {
                         Text(

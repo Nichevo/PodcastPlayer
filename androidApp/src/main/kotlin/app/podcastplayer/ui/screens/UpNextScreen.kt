@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,7 +67,8 @@ import app.podcastplayer.ui.components.Format
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UpNextScreen(
-    queue: List<QueuedEpisode>,
+    /** Null while it's still being read. */
+    queue: List<QueuedEpisode>?,
     player: PlayerUiState,
     onPlay: (Long) -> Unit,
     onOpenEpisode: (Long) -> Unit,
@@ -84,11 +86,11 @@ fun UpNextScreen(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     // Local copy so drags feel instant; committed to the database when the drag ends.
-    val items = remember { mutableStateListOf<QueuedEpisode>() }
+    val items = remember { mutableStateListOf<QueuedEpisode>().apply { addAll(queue.orEmpty()) } }
     var dragging by remember { mutableStateOf<Long?>(null) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(queue) {
-        if (dragging == null) { items.clear(); items.addAll(queue) }
+        if (dragging == null) { items.clear(); items.addAll(queue.orEmpty()) }
     }
     val listState = rememberLazyListState()
     // The playing episode, when it heads the list; the service moves it there as it starts.
@@ -98,6 +100,20 @@ fun UpNextScreen(
         items.clear()
         items.addAll(order.mapNotNull { byId[it] })
         onReorder(order)
+    }
+    // A drag's code is made once per row: it asks for these as they are when it's used.
+    val pinnedNow by rememberUpdatedState(pinned)
+    val queueNow by rememberUpdatedState(queue.orEmpty())
+    val reorderNow by rememberUpdatedState(onReorder)
+    fun endDrag(keep: Boolean) {
+        // What was played or added during the drag shows too.
+        val order = queueNow.map { it.episode.id }.let { now -> if (keep) UpNext.reorder(now, items.map { it.episode.id }) else now }
+        val byId = queueNow.associateBy { it.episode.id }
+        dragging = null
+        dragOffset = 0f
+        items.clear()
+        items.addAll(order.mapNotNull { byId[it] })
+        if (keep) reorderNow(order)
     }
     fun moveToTop(id: Long) = commit(UpNext.playNext(items.map { it.episode.id }, listOf(id), pinned))
     fun moveToBottom(id: Long) = commit(UpNext.playLast(items.map { it.episode.id }, listOf(id)))
@@ -126,7 +142,7 @@ fun UpNextScreen(
             },
         )
         if (items.isEmpty()) {
-            EmptyState(emptyTitle, emptyBody)
+            if (queue != null) EmptyState(emptyTitle, emptyBody)
             return
         }
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
@@ -191,11 +207,8 @@ fun UpNextScreen(
                         dragModifier = Modifier.pointerInput(q.episode.id) {
                             detectDragGesturesAfterLongPress(
                                 onDragStart = { dragging = q.episode.id; dragOffset = 0f },
-                                onDragEnd = {
-                                    dragging = null; dragOffset = 0f
-                                    onReorder(items.map { it.episode.id })
-                                },
-                                onDragCancel = { dragging = null; dragOffset = 0f },
+                                onDragEnd = { endDrag(keep = true) },
+                                onDragCancel = { endDrag(keep = false) },
                                 onDrag = { change, amount ->
                                     change.consume()
                                     dragOffset += amount.y
@@ -203,7 +216,7 @@ fun UpNextScreen(
                                     val info = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == from }
                                         ?: return@detectDragGesturesAfterLongPress
                                     // Nothing goes above the pinned playing episode.
-                                    val top = if (pinned != null) 1 else 0
+                                    val top = if (pinnedNow != null) 1 else 0
                                     val target = when {
                                         dragOffset > info.size / 2 && from < items.lastIndex -> from + 1
                                         dragOffset < -info.size / 2 && from > top -> from - 1

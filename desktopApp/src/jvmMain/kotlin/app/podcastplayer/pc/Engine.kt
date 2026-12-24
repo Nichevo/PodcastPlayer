@@ -24,6 +24,7 @@ import app.podcastplayer.pc.player.Offline
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,12 +38,6 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import java.io.File
 import java.io.IOException
-import java.net.URI
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
-import java.time.Duration
 
 /** What the window shows. */
 data class HelperUi(
@@ -93,14 +88,17 @@ class Engine {
     val forge = ForgeGate()
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
-    private var server: WhisperServer? = null
+    @Volatile private var server: WhisperServer? = null
     private var serverIdleSince = 0L
     private var wanted: PcWanted? = null
     private var remoteDone: Set<String> = emptySet()
     private val failedAt = HashMap<String, Long>()
     private var lastStatus: PcStatus? = null
     private var lastStatusAt = 0L
-    private var lastRefresh = 0L
+    @Volatile private var lastRefresh = 0L
+    private var cleanedAt = 0L
+    /** How often the Whisper server went down in a row. */
+    private var crashes = 0
 
     private val config get() = _ui.value.config
     private fun model() = PcModels.byId(config.model)
@@ -110,7 +108,8 @@ class Engine {
 
     fun start() {
         refreshModelState()
-        scope.launch { runCatching { cleanWork() } }
+        // However the app ends, the server goes with it: left behind, it would hold on to the graphics memory.
+        Runtime.getRuntime().addShutdownHook(Thread { server?.stop() })
         scope.launch { refreshOllama() }
         forge.start(scope) { p -> onForgePause(p) }
         scope.launch { forge.pause.collect { p -> _ui.update { it.copy(forgePause = p) }; wake.trySend(Unit) } }
@@ -125,7 +124,9 @@ class Engine {
             .forEach { it.delete() }
     }
 
+    /** The app is closing: no more work starts, and what's running ends. */
     fun stopAll() {
+        scope.cancel()
         server?.stop()
         ollama.cancel()
         ollama.unloadOurs()
@@ -165,7 +166,7 @@ class Engine {
         scope.launch {
             _ui.update { it.copy(modelDownload = 0f, problem = null) }
             try {
-                downloadUrl(m.url, PcModels.file(m)) { done, total ->
+                Net.download(m.url, PcModels.file(m)) { done, total ->
                     _ui.update { it.copy(modelDownload = if (total > 0) done.toFloat() / total else 0f) }
                 }
                 log("Downloaded ${m.label}")
@@ -193,6 +194,7 @@ class Engine {
     private suspend fun step(): Long {
         val c = config
         val now = System.currentTimeMillis()
+        if (now - cleanedAt > DAY_MS) { cleanedAt = now; runCatching { cleanWork() } }
         if (!c.dropboxConnected || !_ui.value.modelInstalled) return 5_000
         val dropbox = Dropbox(c.dropboxAppKey, c.dropboxRefreshToken)
         val pause = forge.pausedNow(now)
@@ -202,10 +204,22 @@ class Engine {
             publishStatus(dropbox, paused = true, pausedBy = if (c.paused) "you" else pause?.by, pausedUntil = pause?.untilMs)
             return 2_000
         }
-        if (now - lastRefresh > REFRESH_MS) refresh(dropbox)
+        if (now - lastRefresh > REFRESH_MS) {
+            online = try {
+                refresh(dropbox)
+                true
+            } catch (e: Exception) {
+                // No connection: the PC's own episodes can still be done, and the phone's wait (trying
+                // them now would only set each of them aside for hours as failed).
+                lastRefresh = now
+                if (online) problem("Can't reach Dropbox: ${e.message ?: e.javaClass.simpleName}")
+                false
+            }
+        }
         val done = remoteDone + Done.keys(wantedJobs())
-        val pending = PcQueue.pending(wanted, done, failedAt, now)
-        _ui.update { it.copy(queue = pending) }
+        val waiting = PcQueue.pending(wanted, done, failedAt, now)
+        _ui.update { it.copy(queue = waiting) }
+        val pending = if (online) waiting else emptyList()
         // Order: the phone's Up Next, then the PC's own (its Up Next and videos picked by hand),
         // then the phone's usual shows (which can be a long list).
         val phoneUpNext = pending.any { it.reason == PcReason.UP_NEXT }
@@ -218,7 +232,7 @@ class Engine {
         }
         val job = pending.firstOrNull()
         if (job == null) {
-            if (namePeople(dropbox, now)) return 0
+            if (online && namePeople(dropbox, now)) return 0
             // Nothing to do: give the graphics memory back after a while.
             if (server?.running == true && now - serverIdleSince > IDLE_UNLOAD_MS) server?.stop()
             publishStatus(dropbox)
@@ -228,6 +242,12 @@ class Engine {
         serverIdleSince = System.currentTimeMillis()
         return 0
     }
+
+    /** True when nothing may run on the graphics card: paused, or the app is closing. */
+    private fun held() = config.paused || forge.pausedNow() != null || !scope.isActive
+
+    /** False while Dropbox can't be reached. */
+    private var online = true
 
     private fun wantedJobs(): List<PcJob> = wanted?.jobs.orEmpty()
 
@@ -259,29 +279,36 @@ class Engine {
         publishStatus(dropbox, working = job, force = true)
         if (own == null && sendLocal(dropbox, job, title)) return
         redoReason(job, own)?.let { log("Doing again: $title ($it)") }
+        var fetched: File? = null
+        var sending = false
         try {
             val (audio, fromBackup) = if (own != null) (own.audio.takeIf { it.exists() } ?: throw IOException("The file is gone")) to false
-            else audioFor(dropbox, job)
+            else audioFor(dropbox, job).also { fetched = it.first }
             val bytes = audio.length()
-            val durationMs = Ffmpeg.durationMs(audio) ?: job.durationMs ?: throw IOException("Couldn't tell how long the episode is")
+            val durationMs = Ffmpeg.durationMs(audio) ?: job.durationMs ?: throw BadAudio("Couldn't tell how long the episode is")
             val partialFile = File(AppFiles.partial, if (own != null) "${own.resultFile.parentFile.name}-${job.key}.json" else "${job.key}.json")
             val partial = runCatching { PcFiles.json.decodeFromString(Partial.serializer(), partialFile.readText()) }.getOrNull()
                 ?.takeIf { it.model == m.id && it.audioBytes == bytes }
             val segments = ArrayList(partial?.segments.orEmpty())
             var doneMs = partial?.doneMs ?: 0L
             var computeMs = partial?.computeMs ?: 0L
-            val srv = server?.takeIf { s -> s.running } ?: WhisperServer(PcModels.file(m)).also { server?.stop(); server = it }
+            val srv = server?.takeIf { s -> s.running && s.modelFile == PcModels.file(m) } ?: WhisperServer(PcModels.file(m)).also { server?.stop(); server = it }
             val wav = File(AppFiles.work, "${job.key}.wav")
             val language = job.language ?: if (m.englishOnly) "en" else null
             while (doneMs < durationMs) {
-                if (config.paused || forge.pausedNow() != null) return
+                if (held()) return
                 val length = minOf(CHUNK_MS, durationMs - doneMs)
                 _ui.update { it.copy(workingStep = "Transcribing", workingProgress = doneMs.toFloat() / durationMs) }
-                Ffmpeg.slice(audio, doneMs, length, wav)
+                if (!Ffmpeg.slice(audio, doneMs, length, wav)) {
+                    if (doneMs == 0L) throw BadAudio("ffmpeg couldn't read the audio")
+                    break // The end came a little sooner than the file said.
+                }
+                if (held()) return
                 val started = System.currentTimeMillis()
                 forge.busy("whisper", m.id)
                 val result = try { srv.transcribe(wav, doneMs, language) } finally { forge.idle() }
                     ?: return // Stopped for a pause: resumes from doneMs.
+                crashes = 0
                 computeMs += System.currentTimeMillis() - started
                 segments += result.filter { it.startMs >= doneMs - 1_000 }
                 doneMs += length
@@ -302,7 +329,7 @@ class Engine {
                 readWithLlm(job, merged, durationMs, llm)
             } catch (e: LlmStopped) {
                 return // Paused: the transcript is saved, so this resumes at the reading step.
-            } catch (e: IOException) {
+            } catch (e: Exception) {
                 log("Ollama: ${e.message}; sending the transcript without its reading")
                 null
             }
@@ -317,18 +344,19 @@ class Engine {
             Net.resultArrived()
             partialFile.delete()
             if (own == null) {
-                _ui.update { it.copy(workingStep = "Sending to the phone") }
-                dropbox.write(PcFiles.result(job.key), out.toJson())
-                Done.add(job.key, out.fromBackup)
-                remoteDone = remoteDone + job.key
-                // Keep the audio for listening when the episode is near the top of Up Next: it is the
-                // very file the ad times were found in.
-                if (!(keepAudio(job.key) && Offline.adopt(job.key, audio))) audio.delete()
+                sending = true
+                send(dropbox, out, audio)
             }
             log("Done: $title (${durationMs / 60_000} min in ${computeMs / 1000} s)")
             _ui.update { it.copy(recent = (listOf(title) + it.recent).take(20)) }
         } catch (e: Exception) {
+            // Audio that can't be read is fetched again next time, not tried again as it is.
+            if (e is BadAudio) fetched?.delete()
+            // Not this episode's fault, most likely: the same one again in a minute, twice, before moving on.
+            if (e is WhisperCrashed && ++crashes < 3) throw e
+            crashes = 0
             failedAt[own?.resultFile?.path ?: job.key] = System.currentTimeMillis()
+            if (sending) sendAgainSoon(job.key)
             problem("$title: ${e.message ?: e.javaClass.simpleName}")
         } finally {
             _ui.update { it.copy(workingTitle = null, workingStep = null, workingProgress = 0f) }
@@ -336,26 +364,41 @@ class Engine {
     }
 
     /**
-     * The PC already transcribed this episode for itself from the publisher's file, and the phone
-     * has no copy of its own to offer: that's the same audio, so send the result instead of redoing it.
+     * The PC already has a transcript of the very audio it would use for this: it did the episode for
+     * itself from the publisher's file and the phone has no copy of its own to offer, or it did the
+     * phone's copy and couldn't send the result. Then send that instead of doing it again.
      */
     private fun sendLocal(dropbox: Dropbox, job: PcJob, title: String): Boolean {
-        if (job.backupPath != null) return false
         val local = File(AppFiles.results, "${job.key}.json").takeIf { it.exists() } ?: return false
         val result = runCatching { PcResult.parse(local.readText()) }.getOrNull() ?: return false
-        if (result.fromBackup || result.segments.isEmpty()) return false
-        return try {
-            _ui.update { it.copy(workingStep = "Sending to the phone") }
-            dropbox.write(PcFiles.result(job.key), result.toJson())
-            Done.add(job.key, false)
-            remoteDone = remoteDone + job.key
-            log("Sent the PC's own transcript of $title (no second run)")
-            true
+        val sameAudio = if (job.backupPath == null) !result.fromBackup else result.fromBackup && result.audioBytes == job.phoneBytes
+        if (!sameAudio || result.segments.isEmpty()) return false
+        try {
+            send(dropbox, result, AppFiles.work.listFiles { f -> f.name.startsWith(job.key) && f.length() == result.audioBytes }?.firstOrNull())
+            log("Sent the PC's transcript of $title (no second run)")
         } catch (e: Exception) {
-            false
+            sendAgainSoon(job.key)
+            problem("$title: ${e.message ?: e.javaClass.simpleName}")
         } finally {
             _ui.update { it.copy(workingTitle = null, workingStep = null, workingProgress = 0f) }
         }
+        return true
+    }
+
+    /** Puts a finished transcript where the phone looks for it. [audio] is what it was made from, if that's still here. */
+    private fun send(dropbox: Dropbox, result: PcResult, audio: File?) {
+        _ui.update { it.copy(workingStep = "Sending to the phone") }
+        dropbox.write(PcFiles.result(result.key), result.toJson())
+        Done.add(result.key, result.fromBackup)
+        remoteDone = remoteDone + result.key
+        // Keep the audio for listening when the episode is near the top of Up Next: it is the
+        // very file the ad times were found in.
+        if (audio != null && !(keepAudio(result.key) && Offline.adopt(result.key, audio))) audio.delete()
+    }
+
+    /** The transcript is made and kept, only the sending failed: no need to wait as long as for other failures. */
+    private fun sendAgainSoon(key: String) {
+        failedAt[key] = System.currentTimeMillis() - PcQueue.RETRY_MS + SEND_AGAIN_MS
     }
 
     /** Why an episode that was finished before is being done again, so the log can say. */
@@ -405,7 +448,7 @@ class Engine {
             LlmPass.parsePeople(ask(model, LlmPass.peopleAsk(lines, ads, job.podcastTitle, job.title, notes)), lines, ads, job.podcastTitle, job.title, notes)
         } catch (e: LlmStopped) {
             throw e
-        } catch (e: IOException) {
+        } catch (e: Exception) {
             log("Ollama couldn't say who's talking: ${e.message}")
             null
         }
@@ -452,7 +495,7 @@ class Engine {
 
     /** One request to Ollama, marked busy for Forge; stops before starting if a pause is on. */
     private fun ask(model: String, a: LlmAsk): String {
-        if (config.paused || forge.pausedNow() != null) throw LlmStopped()
+        if (held()) throw LlmStopped()
         forge.busy("ollama", model)
         try {
             return ollama.chat(model, a)
@@ -487,58 +530,8 @@ class Engine {
         }
         val file = File(AppFiles.work, "${job.key}.$ext")
         if (file.length() > 0) return file to false
-        downloadUrl(job.audioUrl, file) { _, _ -> }
+        Net.download(job.audioUrl, file)
         return file to false
-    }
-
-    /**
-     * Podcast audio links usually go through several tracking redirects, and some of them
-     * hop from https to http, which the JDK client refuses to follow on its own. Follow
-     * them here, up to [MAX_REDIRECTS] hops.
-     */
-    private fun openFollowingRedirects(url: String): HttpResponse<java.io.InputStream> {
-        var uri = URI(url)
-        repeat(MAX_REDIRECTS) {
-            val resp = audioHttp.send(
-                HttpRequest.newBuilder(uri).header("User-Agent", "PodcastPlayer").timeout(Duration.ofHours(1)).GET().build(),
-                HttpResponse.BodyHandlers.ofInputStream(),
-            )
-            val location = resp.headers().firstValue("Location").orElse(null)
-            if (resp.statusCode() !in 300..399 || location == null) return resp
-            resp.body().close()
-            uri = uri.resolve(location.trim().replace(" ", "%20"))
-        }
-        throw IOException("Too many redirects for the audio")
-    }
-
-    private fun downloadUrl(url: String, dest: File, progress: (Long, Long) -> Unit) {
-        val tmp = File(dest.parentFile, dest.name + ".part")
-        val resp = openFollowingRedirects(url)
-        if (resp.statusCode() !in 200..299) {
-            resp.body().close()
-            throw IOException("HTTP ${resp.statusCode()} for the audio")
-        }
-        val total = resp.headers().firstValueAsLong("Content-Length").orElse(-1)
-        // A cut-off download leaves no half file behind in the work folder.
-        try {
-            resp.body().use { input ->
-                tmp.outputStream().use { out ->
-                    val buf = ByteArray(256 * 1024)
-                    var done = 0L
-                    var lastReport = 0L
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        done += n
-                        if (done - lastReport > 4_000_000) { lastReport = done; progress(done, total) }
-                    }
-                }
-            }
-            Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        } finally {
-            tmp.delete()
-        }
     }
 
     private fun recordSpeed(audioMs: Long, computeMs: Long) {
@@ -625,18 +618,13 @@ class Engine {
     }
 
     companion object {
-        private const val MAX_REDIRECTS = 10
-
-        /** Redirects are followed by hand in [openFollowingRedirects]. */
-        private val audioHttp: java.net.http.HttpClient = java.net.http.HttpClient.newBuilder()
-            .followRedirects(java.net.http.HttpClient.Redirect.NEVER)
-            .connectTimeout(Duration.ofSeconds(30))
-            .build()
         const val CHUNK_MS = 10 * 60_000L
         const val REFRESH_MS = 60_000L
         const val STATUS_EVERY_MS = 5 * 60_000L
         const val IDLE_UNLOAD_MS = 10 * 60_000L
-        const val KEEP_WORK_MS = 7 * 24 * 60 * 60_000L
+        const val DAY_MS = 24 * 60 * 60_000L
+        const val KEEP_WORK_MS = 7 * DAY_MS
         const val OLLAMA_CHECK_MS = 5 * 60_000L
+        const val SEND_AGAIN_MS = 10 * 60_000L
     }
 }

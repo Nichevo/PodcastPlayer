@@ -40,7 +40,8 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         /** Leftover files are only removed once they are this old, so a download finishing right now is safe. */
         private const val ORPHAN_AGE_MS = 6 * 60 * 60 * 1000L
 
-        suspend fun applyStoragePlan(app: PodcastApp) {
+        /** [enforceCap] true for "Clean up now": gets under the storage cap even when nothing new needs the room. */
+        suspend fun applyStoragePlan(app: PodcastApp, enforceCap: Boolean = false) {
             val repo = app.repository
             val settings = repo.settings.current()
             val podcasts = repo.db.podcasts().all().associateBy { it.id }
@@ -68,6 +69,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 keepLatestByPodcast = { DownloadRules.keepLatestFor(settings.download, Downloads.overridesOf(podcasts[it])) },
                 autoDownloadByPodcast = { podcasts[it]?.autoDownload ?: false },
                 upNextOrder = queue,
+                enforceCap = enforceCap,
             )
 
             val byId = episodes.associateBy { it.id }

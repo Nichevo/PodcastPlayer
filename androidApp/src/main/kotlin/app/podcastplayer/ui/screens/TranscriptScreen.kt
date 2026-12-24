@@ -102,6 +102,8 @@ fun TranscriptScreen(
     /** The same transcript laid out by person, when it's known who speaks. */
     people: PeopleTranscript? = null,
     onNameVoice: (voice: Int) -> Unit = {},
+    /** How far (0..1) the phone is with a new transcript that will replace the one shown. */
+    redoing: Float? = null,
 ) {
     var finding by remember { mutableStateOf(false) }
     var find by remember { mutableStateOf("") }
@@ -138,6 +140,12 @@ fun TranscriptScreen(
         } else {
             // Inside the player's pages: the tabs already say where we are.
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, content = actions)
+        }
+        if (redoing != null && transcript?.status == TranscriptStatus.DONE) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Text("Transcribing again on the phone… ${(redoing * 100).toInt()}%. Until it's done, this is the transcript from before.", style = MaterialTheme.typography.labelMedium)
+                LinearProgressIndicator(progress = { redoing }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+            }
         }
         when (transcript?.status) {
             TranscriptStatus.DONE -> TranscriptBody(

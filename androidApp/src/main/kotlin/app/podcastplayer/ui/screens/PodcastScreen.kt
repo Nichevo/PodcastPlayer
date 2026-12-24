@@ -41,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,7 +89,8 @@ private val filterLabels = linkedMapOf(
 @Composable
 fun PodcastScreen(
     podcast: PodcastEntity?,
-    episodes: List<EpisodeEntity>,
+    /** Null while they're still being read. */
+    episodes: List<EpisodeEntity>?,
     onBack: () -> Unit,
     onOpenEpisode: (Long) -> Unit,
     onPlay: (Long) -> Unit,
@@ -102,14 +104,15 @@ fun PodcastScreen(
     /** Subscribes to a show that's only here for an episode picked from guest search. */
     onSubscribe: () -> Unit = {},
 ) {
-    var filter by remember { mutableStateOf(EpisodeFilter.ALL) }
-    var newestFirst by remember { mutableStateOf(true) }
+    // Still there on the way back from an episode, like the place in the list.
+    var filter by rememberSaveable { mutableStateOf(EpisodeFilter.ALL) }
+    var newestFirst by rememberSaveable { mutableStateOf(true) }
     var selected by remember { mutableStateOf(setOf<Long>()) }
     val transcripts = LocalTranscriptStatus.current
     fun hasTranscript(id: Long) = transcripts[id] == TranscriptStatus.DONE
 
     val shown = remember(episodes, filter, newestFirst, transcripts) {
-        episodes
+        episodes.orEmpty()
             .filter {
                 EpisodeFilters.matches(
                     filter,
@@ -135,7 +138,7 @@ fun PodcastScreen(
             val ids = shown.filter { it.id in selected }.map { it.id }.let { if (newestFirst) it.reversed() else it }
             fun act(label: String, icon: ImageVector, run: () -> Unit) = SelectionAction(label, icon) { run(); selected = emptySet() }
             SelectionTopBar(
-                count = selected.size,
+                count = ids.size,
                 onClear = { selected = emptySet() },
                 // Most-used first; whatever doesn't fit the screen width goes into the overflow menu.
                 actions = listOf(
@@ -150,6 +153,8 @@ fun PodcastScreen(
             )
         }
 
+        // The list waits for its episodes: drawn short first, it would forget the place it was at.
+        if (episodes == null) return
         LazyColumn(Modifier.fillMaxSize()) {
             item {
                 if (podcast != null) {

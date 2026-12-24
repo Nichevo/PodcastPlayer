@@ -2,6 +2,7 @@ package app.podcastplayer.export
 
 import android.content.Context
 import android.content.pm.ServiceInfo
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -88,19 +89,22 @@ class AudioBackupRunner(private val context: Context, private val repo: Reposito
         val mode = AudioBackupMode.parse(settings.audio)
         val target = Exporter(context, repo).target(settings) ?: throw IOException("Choose where to export first")
         val mf = manifestFile(target)
-        val plan = AudioBackup.plan(
-            candidates(mode),
-            AudioManifest.parse(mf.takeIf { it.exists() }?.readText()),
-            repo.stats.zone,
-            System.currentTimeMillis(),
-        )
-        val files = plan.manifest.files.toMutableMap()
+        val before = AudioManifest.parse(mf.takeIf { it.exists() }?.readText())
+        val plan = AudioBackup.plan(candidates(mode), before, repo.stats.zone, System.currentTimeMillis())
+        // A file stays listed until it's really deleted, so one that couldn't be is tried again next time.
+        val files = (plan.manifest.files + before.files.filterKeys { it in plan.delete }).toMutableMap()
         fun save() = mf.writeText(AudioManifest(files).toJson())
-        save()
         var removed = 0
         for (path in plan.delete) {
-            runCatching { target.delete(path) }.onSuccess { removed++ }
+            try {
+                target.delete(path)
+                files.remove(path)
+                removed++
+            } catch (e: IOException) {
+                Log.w("AudioBackup", "Couldn't delete a file from the export", e)
+            }
         }
+        save()
         var uploaded = 0
         var failed = 0
         var lastError: String? = null

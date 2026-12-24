@@ -31,6 +31,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -255,15 +256,27 @@ private fun Lane(
             )
         }
         Spacer(Modifier.height(4.dp))
-        fun at(x: Float, w: Int) = fromMs + ((x / w).coerceIn(0f, 1f) * (toMs - fromMs)).toLong()
+        // The stretch shown moves along as the episode plays: a drag must outlive that, and jumps once, at its end.
+        val from by rememberUpdatedState(fromMs)
+        val to by rememberUpdatedState(toMs)
+        val seek by rememberUpdatedState(onSeek)
+        var dragged by remember { mutableStateOf<Long?>(null) }
+        fun at(x: Float, w: Int) = from + ((x / w).coerceIn(0f, 1f) * (to - from)).toLong()
         Canvas(
             Modifier.fillMaxWidth().height(height)
-                .pointerInput(fromMs, toMs) { detectTapGestures { onSeek(at(it.x, size.width)) } }
-                .pointerInput(fromMs, toMs) { detectHorizontalDragGestures { change, _ -> onSeek(at(change.position.x, size.width)) } },
+                .pointerInput(Unit) { detectTapGestures { seek(at(it.x, size.width)) } }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { dragged = at(it.x, size.width) },
+                        onDragEnd = { dragged?.let { seek(it) }; dragged = null },
+                        onDragCancel = { dragged = null },
+                    ) { change, _ -> dragged = at(change.position.x, size.width) }
+                },
         ) {
             draw()
-            if (positionMs in fromMs..toMs) {
-                val x = size.width * (positionMs - fromMs) / (toMs - fromMs).coerceAtLeast(1)
+            val shown = dragged ?: positionMs
+            if (shown in fromMs..toMs) {
+                val x = size.width * (shown - fromMs) / (toMs - fromMs).coerceAtLeast(1)
                 drawRect(cursor, Offset(x - 1.dp.toPx(), 0f), Size(2.dp.toPx(), size.height))
             }
         }

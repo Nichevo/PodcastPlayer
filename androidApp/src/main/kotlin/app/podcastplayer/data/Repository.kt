@@ -194,9 +194,23 @@ class Repository(
         newIds.size
     }
 
+    /**
+     * Stores a show's episodes and returns the ids of the new ones. The ones already here take what
+     * the feed changed since: a new audio address (the old one may no longer work), corrected
+     * notes, or chapters and a transcript that came later.
+     */
     internal suspend fun insertEpisodes(podcastId: Long, episodes: List<ParsedEpisode>): List<Long> {
         val rows = episodes.map { it.toEntity(podcastId) }
-        return db.episodes().insertAll(rows).filter { it > 0 }
+        val ids = db.episodes().insertAll(rows)
+        // An id used twice in a feed says nothing about which of the two is the episode here.
+        val twice = rows.groupingBy { it.guid }.eachCount().filterValues { it > 1 }.keys
+        val known = rows.filterIndexed { i, r -> ids[i] <= 0 && r.guid !in twice }.sortedByDescending { it.publishedAt }
+        if (known.isNotEmpty()) {
+            val addresses = db.episodes().addresses(podcastId).associate { it.guid to it.audioUrl }
+            // Details are only compared for recent episodes: nobody rewrites the notes of old ones.
+            db.episodes().setAllFeedInfo(known.filterIndexed { i, r -> i < FEED_CHECK || addresses[r.guid] != r.audioUrl })
+        }
+        return ids.filter { it > 0 }
     }
 
     internal fun ParsedEpisode.toEntity(podcastId: Long) = EpisodeEntity(
@@ -415,6 +429,13 @@ class Repository(
         db.queue().replace(ids, entries.associateBy { it.episodeId })
     }
 
+    /** The order the listener dragged Up Next into; episodes added or finished meanwhile stay added or finished. */
+    suspend fun reorderUpNext(ids: List<Long>) = queueLock.withLock {
+        val entries = db.queue().entries()
+        val q = entries.sortedBy { it.position }.map { it.episodeId }
+        db.queue().replace(UpNext.reorder(q, ids), entries.associateBy { it.episodeId })
+    }
+
     /** Where "top of Up Next" is: after the episode that's playing, or after a started head. */
     private suspend fun topAnchor(): Long? {
         nowPlayingId?.let { return it }
@@ -478,22 +499,28 @@ class Repository(
             ids.filter { id -> entries.any { it.episodeId == id } }.forEach { log(it, type) }
         }
 
-    suspend fun setPlaylistOrder(playlistId: Long, ids: List<Long>) = playlistLock.withLock {
+    /** Like [reorderUpNext], for a playlist. */
+    suspend fun reorderPlaylist(playlistId: Long, ids: List<Long>) = playlistLock.withLock {
         val entries = db.playlists().entries(playlistId)
-        db.playlists().replaceEntries(playlistId, ids, entries.associateBy { it.episodeId })
-    }
-
-    /** Facts about every episode, for smart playlists and rule previews. */
-    suspend fun allFacts(rows: List<EpisodeFactsRow>? = null, withNotes: Boolean = false): List<EpisodeFacts> {
-        val r = rows ?: db.episodes().facts()
-        val notes = if (withNotes) db.episodes().allNotes().associate { it.id to it.showNotes?.lowercase() } else emptyMap()
-        return r.map { it.toFacts(notes[it.id]) }
+        db.playlists().replaceEntries(playlistId, UpNext.reorder(entries.map { it.episodeId }, ids), entries.associateBy { it.episodeId })
     }
 
     /** Evaluates a smart playlist now. */
     suspend fun evaluate(query: SmartPlaylistQuery, rows: List<EpisodeFactsRow>? = null): List<EpisodeWithPodcast> {
-        val facts = allFacts(rows, withNotes = Conditions.needsNotes(query.conditions))
-        val ids = SmartPlaylists.evaluate(query.copy(limit = (query.limit ?: MAX_SMART).coerceAtMost(MAX_SMART)), facts, System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        var facts = (rows ?: db.episodes().facts()).map { it.toFacts(null) }
+        var conditions = query.conditions
+        if (Conditions.needsNotes(conditions)) {
+            // Show notes are most of the database, so they're only read for episodes that fit
+            // everything else, some at a time. The ones left over have the keywords.
+            conditions = conditions.copy(keywords = emptyList())
+            facts = facts.filter { Conditions.matches(conditions, it, now) }.chunked(200).flatMap { some ->
+                val notes = db.episodes().notesFor(some.map { it.id }).associate { it.id to it.showNotes?.lowercase() }
+                some.filter { Conditions.matches(query.conditions, it.copy(notes = notes[it.id]), now) }
+            }
+        }
+        val limit = (query.limit ?: MAX_SMART).coerceAtMost(MAX_SMART)
+        val ids = SmartPlaylists.evaluate(query.copy(conditions = conditions, limit = limit), facts, now)
         val byId = db.episodes().withPodcastByIds(ids).associateBy { it.episode.id }
         return ids.mapNotNull { byId[it] }
     }
@@ -640,6 +667,15 @@ class Repository(
         if (played) finished(ids)
     }
 
+    /**
+     * An episode is played again from the start, right now: it has a place of its own once more and
+     * heads Up Next. Not logged as "marked unplayed", so the earlier finish stays in the history.
+     */
+    suspend fun startOver(id: Long) {
+        db.episodes().setPlayed(listOf(id), false, null)
+        addToUpNext(listOf(id), playNext = true)
+    }
+
     /** Finished episodes leave Up Next and every playlist. */
     suspend fun finished(ids: List<Long>) {
         removeFromUpNext(ids, logRemoval = false)
@@ -698,6 +734,9 @@ class Repository(
     companion object {
         /** Smart playlists show at most this many episodes. */
         const val MAX_SMART = 500
+
+        /** How many of a show's newest episodes are compared in full with the feed at each refresh. */
+        private const val FEED_CHECK = 100
     }
 
     fun episodesDir(): File = File(context.getExternalFilesDir(null) ?: context.filesDir, "episodes").apply { mkdirs() }

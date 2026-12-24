@@ -23,6 +23,18 @@ class UpNextTest {
         assertEquals(listOf(1L, 2L, 3L), UpNext.move(listOf(1, 2, 3), 0, 5))
     }
 
+    @Test fun reorderFollowsTheListener() =
+        assertEquals(listOf(3L, 1L, 2L), UpNext.reorder(listOf(1, 2, 3), listOf(3, 1, 2)))
+
+    @Test fun reorderKeepsWhatChangedMeanwhile() {
+        // 9 was added after 1 and 4 finished while 3 was being dragged to the top.
+        assertEquals(listOf(3L, 1L, 9L, 2L), UpNext.reorder(listOf(1, 9, 2, 3), listOf(3, 1, 2, 4)))
+        // Added at the very top, and two in a row.
+        assertEquals(listOf(8L, 9L, 2L, 1L), UpNext.reorder(listOf(8, 9, 1, 2), listOf(2, 1)))
+        assertEquals(listOf(5L), UpNext.reorder(listOf(5), emptyList()))
+        assertEquals(emptyList(), UpNext.reorder(emptyList(), listOf(1, 2)))
+    }
+
     @Test fun nextAfter() {
         assertEquals(3L, UpNext.nextAfter(listOf(1, 2, 3), 2))
         assertNull(UpNext.nextAfter(listOf(1, 2, 3), 3))

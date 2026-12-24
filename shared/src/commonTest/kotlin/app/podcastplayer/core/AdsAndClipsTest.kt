@@ -41,6 +41,31 @@ class AdsAndClipsTest {
         assertTrue(ad.confidence >= 0.5f)
     }
 
+    /** [n] one-minute sponsor reads in a row, from [fromSec]. */
+    private fun reads(fromSec: Int, n: Int) = (0 until n).flatMap { i ->
+        val t = fromSec + i * 60
+        listOf(
+            line(t, t + 15, "This episode is brought to you by Examplely number $i."),
+            line(t + 15, t + 30, "It makes planning trips easy, and you can get started right now."),
+            line(t + 30, t + 45, "Go to examplely dot com slash tides and use code TIDES for a discount."),
+            line(t + 45, t + 60, "Terms apply."),
+        )
+    }
+
+    @Test fun aLongBreakOfManyAdsIsFound() {
+        val before = listOf(line(0, 30, "Crabs live between the rocks."), line(30, 60, "They come out when the water rises."))
+        val after = listOf(line(420, 450, "Okay, back to the show. Anemones are animals."), line(450, 480, "They have tentacles."))
+        val ad = AdDetector.detect(before + reads(60, 6) + after).single()
+        assertEquals(60_000L, ad.startMs)
+        assertEquals(420_000L, ad.endMs)
+        assertTrue(ad.confidence >= 0.5f)
+        // Twenty minutes of it is an episode about shopping.
+        assertTrue(AdDetector.detect(reads(0, 20)).isEmpty())
+        // Now and then a sponsor phrase in a long stretch: offered, but not skipped by itself.
+        val thin = (0 until 24).map { i -> line(i * 15, i * 15 + 15, if (i % 6 == 0) "They have a free trial." else "You can sign up and get started right now.") }
+        assertEquals(AdDetector.UNSURE, AdDetector.detect(thin).single().confidence)
+    }
+
     @Test fun normalTalkIsNotAnAd() {
         val talk = listOf(
             line(0, 30, "We went to the coast and checked out the rock pools."),

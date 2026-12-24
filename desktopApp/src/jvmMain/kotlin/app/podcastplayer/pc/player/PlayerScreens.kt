@@ -44,6 +44,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -278,7 +279,7 @@ fun PlayerApp(
                     Tab.PODCASTS -> {
                         val p = podcast
                         if (p == null) PodcastsPage(data.podcasts) { podcast = it }
-                        else PodcastPage(p, lib, now, onBack = { podcast = null }, onSelect = { select(it) }, onPlay = { player.play(it) }, sync = sync)
+                        else key(p.feedUrl) { PodcastPage(p, lib, now, onBack = { podcast = null }, onSelect = { select(it) }, onPlay = { player.play(it) }, sync = sync) }
                     }
                     Tab.STATS -> {
                         val y = recapYear
@@ -297,7 +298,7 @@ fun PlayerApp(
                     Tab.DISCOVER -> {
                         val p = podcast
                         if (p == null) DiscoverPage(discover, lib, scope) { podcast = it }
-                        else PodcastPage(p, lib, now, onBack = { podcast = null }, onSelect = { select(it) }, onPlay = { player.play(it) }, sync = sync, back = "‹ Discover")
+                        else key(p.feedUrl) { PodcastPage(p, lib, now, onBack = { podcast = null }, onSelect = { select(it) }, onPlay = { player.play(it) }, sync = sync, back = "‹ Discover") }
                     }
                     Tab.HISTORY -> HistoryScreen(
                         stats = statsState.stats,
@@ -320,7 +321,11 @@ fun PlayerApp(
                         Modifier.width(36.dp).fillMaxHeight().background(Color.White).clickable { Prefs.change { it.copy(paneHidden = false) } }.padding(top = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) { Text("‹", fontSize = 20.sp, color = Accent); Text("Show", fontSize = 10.sp, color = Quiet) }
-                } else if (ep != null) EpisodePane(ep, now, player, videos, videoServer)
+                } else if (ep != null) key(ep.key) {
+                    // A pane of its own for each episode: reused, it showed the last one's notes and
+                    // publisher transcript under the new title until the new ones had loaded.
+                    EpisodePane(ep, now, player, videos, videoServer)
+                }
             }
         }
         PlayerBar(now, player)
@@ -586,7 +591,8 @@ private fun VideoRow(e: SyncEpisode, positionMs: Long, videos: Videos, server: V
     // The status gets the pane's full width above the buttons: beside them, a long message
     // (a failed save) was squeezed into a column one word wide.
     Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
-        Text(listOfNotNull(videoStatus(en, working?.takeIf { it.first == e.key }?.second, videos.saved(e.key) != null, listed), videos.transcriptState(e.key)).joinToString(" · "), color = Quiet, fontSize = 12.sp)
+        val soon = remember(data, working) { e.key in videos.toSave() }
+        Text(listOfNotNull(videoStatus(en, working?.takeIf { it.first == e.key }?.second, videos.saved(e.key) != null, listed, soon), videos.transcriptState(e.key)).joinToString(" · "), color = Quiet, fontSize = 12.sp)
         val p = remember(working) { videos.saving() }?.takeIf { it.first == e.key }?.second
         if (p != null) LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(5.dp), color = Accent, trackColor = Soft)
     }
@@ -602,7 +608,8 @@ private fun VideoRow(e: SyncEpisode, positionMs: Long, videos: Videos, server: V
     }
 }
 
-private fun videoStatus(en: VideoEntry?, working: String?, saved: Boolean, listed: Boolean): String = when {
+/** [soon]: it's one of the videos the PC will save by itself. */
+private fun videoStatus(en: VideoEntry?, working: String?, saved: Boolean, listed: Boolean, soon: Boolean): String = when {
     working != null -> "$working…"
     saved -> "Video saved on this PC"
     en == null -> if (listed) "Looking for a video soon" else "Video: not looked for yet"
@@ -612,7 +619,7 @@ private fun videoStatus(en: VideoEntry?, working: String?, saved: Boolean, liste
     else -> "Video found (" + when (en.source.foundBy) {
         "feed" -> "in the feed"; "notes" -> "linked in the notes"; "channel" -> "on the show's YouTube channel"
         "search" -> "by a YouTube search"; else -> "set by you"
-    } + "); saving soon"
+    } + ")" + (if (soon) "; saving soon" else "")
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -654,6 +661,7 @@ private fun VideosPage(videos: Videos, youtube: YouTube, now: NowPlaying, onSele
         Spacer(Modifier.height(12.dp))
         if (list.isEmpty()) Text("No videos yet. Open an episode and press Find video, or wait while the PC checks the top of Up Next.", color = Quiet, fontSize = 13.sp)
         val saving = remember(working) { videos.saving() }
+        val toSave = remember(data, working) { videos.toSave() }
         val cards = list.map { e ->
             val en = data.entries[e.key]
             val listed = e.key in data.list
@@ -666,7 +674,7 @@ private fun VideosPage(videos: Videos, youtube: YouTube, now: NowPlaying, onSele
                 line = listOfNotNull(e.podcastTitle.ifBlank { null }, date(e.publishedAt)).joinToString(" · "),
                 status = listOfNotNull(
                     if (ytOnly) "From YouTube" + (if (videos.isWatched(e.key)) " · watched" else "")
-                    else videoStatus(en, working?.takeIf { it.first == e.key }?.second, videos.saved(e.key) != null, listed),
+                    else videoStatus(en, working?.takeIf { it.first == e.key }?.second, videos.saved(e.key) != null, listed, soon = e.key in toSave),
                     videos.transcriptState(e.key),
                     if (videos.isKept(e.key)) "Kept" else null,
                     if (videos.isNoSave(e.key) && videos.saved(e.key) == null) "Not saved (streams)" else null,
@@ -875,7 +883,7 @@ private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player, videos:
                 val feedChapters = feedEp?.getOrNull()?.inlineChapters.orEmpty().map { AutoChapter((it.startSeconds * 1000).toLong(), it.title) }
                 Chapters(r?.chapters?.takeIf { it.isNotEmpty() } ?: feedChapters, pos, ::jump)
             }
-            PaneTab.SOUND -> EpisodeSound(e, heard, pos, (e.durationMs ?: 0), ::jump) { naming = it }
+            PaneTab.SOUND -> EpisodeSound(e, heard, pos, (if (isCurrent) now.durationMs else e.durationMs ?: 0), ::jump) { naming = it }
             PaneTab.NOTES -> Notes(feedEp)
         }
     }

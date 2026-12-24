@@ -37,6 +37,9 @@ object AdDetector {
     /** A stretch the listener skipped by hand that sounded like an ad (only learned from, never stored). */
     const val SOURCE_SKIPPED = "skipped"
 
+    /** Confidence of a find worth offering to skip, but not worth skipping by itself. */
+    const val UNSURE = 0.45f
+
     /** Phrases that on their own say "this is an ad". */
     private val strong = listOf(
         "brought to you by", "sponsored by", "is sponsored", "our sponsor", "today's sponsor", "this week's sponsor",
@@ -71,6 +74,8 @@ object AdDetector {
         val maxMs: Long = 4 * 60_000,
         /** Ad blocks this close together are one break. */
         val joinGapMs: Long = 20_000,
+        /** Several ads in a row can run on well past [maxMs]; past this it's an episode about shopping, not a break. */
+        val maxBreakMs: Long = 10 * 60_000,
     )
 
     fun score(text: String): Int {
@@ -142,9 +147,16 @@ object AdDetector {
             val start = segs[range.first].startMs
             val end = segs[range.last].endMs
             val dur = end - start
-            if (dur < options.minMs || dur > options.maxMs + options.joinGapMs) return@mapNotNull null
+            if (dur < options.minMs || dur > options.maxBreakMs) return@mapNotNull null
             val strongLines = range.count { seeds[it] }
-            val confidence = (0.35f + 0.15f * strongLines + 0.03f * total).coerceAtMost(1f)
+            var confidence = (0.35f + 0.15f * strongLines + 0.03f * total).coerceAtMost(1f)
+            if (dur > options.maxMs + options.joinGapMs) {
+                // A long break of many ads keeps bringing up sponsors. With fewer of those it's only
+                // offered, not skipped by itself, and with hardly any it's talk about a product.
+                val perMinute = strongLines * 60_000f / dur
+                if (perMinute < 0.5f) return@mapNotNull null
+                if (perMinute < 1f) confidence = minOf(confidence, UNSURE)
+            }
             AdSegment(start, end, SOURCE_TRANSCRIPT, confidence)
         }
     }

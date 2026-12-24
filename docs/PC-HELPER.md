@@ -30,8 +30,12 @@ episode the PC already did for itself is sent to the phone as it is. When an epi
 offers its backed-up copy only when that is the very file it has downloaded; after a new download
 (which can have other ads) the backup is sent again and the PC does the episode again from it.
 
+When Dropbox can't be reached, the PC goes on with its own episodes and the phone's wait. A transcript
+that's finished but couldn't be sent is kept, and only the sending is tried again.
+
 Closing the window keeps the helper working in the system tray. Use the tray icon to open it again,
-pause it or quit.
+pause it or quit. Only one copy of the app runs: starting it again shows the window of the one that's
+already running.
 
 ## How the phone and the PC talk
 
@@ -168,7 +172,8 @@ which keeps voices natural at any speed.
 - **Offline copies**: all of Up Next (or fewer, in Settings) is kept on disk in `offline\` (an episode the helper
   has just transcribed keeps that very file, so its ad times match). Copies are deleted once an
   episode leaves Up Next (with a limit set, once it's three places below it). Each copy's sound and voices are
-  measured by themselves; the Sound tab can also fetch an episode that isn't in Up Next.
+  measured by themselves; the Sound tab can also fetch an episode that isn't in Up Next. An episode that
+  was streaming when its copy arrived plays from the copy after the next pause.
 - **Stats**: the phone's stats pages (Overview, Rhythm, Shows, Habits and the yearly recaps),
   worked out on the PC from the phone's listening history. With sync on, the phone uploads
   `sync/listening-log.json.gz` (every event plus the episodes they belong to) when it changed, at
@@ -181,7 +186,7 @@ which keeps voices natural at any speed.
   into `video-results\`. *Watch* opens the video in its own window (Edge's app mode, served from
   127.0.0.1 with a random token) with a read-along transcript; it plays from the saved file, or
   streams from YouTube when not saved yet. Where you are, play/pause and the end are logged, so the
-  phone and the stats keep up. Saved videos are deleted two days after they're no longer wanted, and (by default) as
+  phone and the stats keep up. Starting the audio pauses the video, and the other way round. Saved videos are deleted two days after they're no longer wanted, and (by default) as
   soon as they've been watched and transcribed. *Keep* protects a video's file; *Delete video* removes
   the file and it streams from then on. *Free up space* deletes every file not kept. Transcripts are
   never deleted.
@@ -197,7 +202,8 @@ which keeps voices natural at any speed.
   debugging port (127.0.0.1) into `youtube-cookies.txt`: from the open window if there is one,
   otherwise from a hidden instance started for a moment. Subscribed channels are also matched to shows by name to find
   their videos. The history hides videos already watched on YouTube from those lists, and New can
-  hide episodes whose video was watched there. Saving videos never uses the account. *Sign out* deletes the profile.
+  hide episodes whose video was watched there. Videos are saved without the account, unless
+  YouTube asks for a sign-in. *Sign out* deletes the profile (close the video window first).
 - **Keys**: Space plays and pauses, ← / → skip back / forward (15 s / 30 s unless changed in
   Settings), Shift+← / Shift+→ change speed.
 - Closing the window minimises it (or hides it to the tray, if chosen in Settings);

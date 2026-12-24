@@ -63,6 +63,9 @@ class PcLinkTest {
         assertTrue(s.takingWork(1_000_000 + 60_000))
         assertFalse(s.online(1_000_000 + PcStatus.ONLINE_MS + 1))
         assertFalse(s.copy(paused = true).takingWork(1_000_000))
+        // A PC clock a minute ahead of the phone's; far ahead means nothing.
+        assertTrue(s.online(1_000_000 - 60_000))
+        assertFalse(s.online(1_000_000 - 60 * 60_000))
         assertEquals(s, PcStatus.parse(s.toJson()))
     }
 

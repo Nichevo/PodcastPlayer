@@ -64,7 +64,8 @@ data class NamedVoices(
 
         /**
          * The listener says [voice] is [name]. Returns what to save for the episode and the show:
-         * the show remembers the voice when [remember] is set, and a guess it had wrong is taken out.
+         * the show remembers the voice when [remember] is set, and a name it had wrong is taken out,
+         * also one the listener gave this voice before (a slip, or a spelling put right).
          */
         fun choose(
             now: NamedVoices, voice: Int, name: String, remember: Boolean,
@@ -74,12 +75,21 @@ data class NamedVoices(
             val tidy = name.trim().replace(Regex("\\s+"), " ")
             if (tidy.isEmpty()) return saved to book
             val chosen = SavedVoice(tidy, VoiceBook.pack(print), confirmed = true, updatedAt = at)
+            /** Another voice here that the listener gave this name. */
+            fun namesake(of: String): Int? =
+                now.names.entries.firstOrNull { (v, n) -> v != voice && n.source == NameSource.LISTENER && n.name.equals(of, ignoreCase = true) }?.key
             var b = book
             val was = now.names[voice]?.name
             if (was != null && !was.equals(tidy, ignoreCase = true)) {
-                b.voices.firstOrNull { it.name.equals(was, ignoreCase = true) && !it.confirmed }?.let { b = b.without(it.name, at) }
+                // A confirmed name stays when this voice was only taken for that person's.
+                b.voices.firstOrNull { it.name.equals(was, ignoreCase = true) && (!it.confirmed || VoiceBook.alike(it.voice, print) >= VoiceBook.SURELY_SAME) }?.let { wrong ->
+                    b = b.without(wrong.name, at)
+                    namesake(was)?.let { v -> b = b.with(wrong.name, now.summary.centres[v], episode, wrong.host, confirmed = true, now = at) }
+                }
             }
-            if (remember) b = b.with(tidy, print, episode, host = now.names[voice]?.host == true, confirmed = true, now = at)
+            // A second voice with the same name says they're one person: the voice saved first will do.
+            val known = namesake(tidy) != null && b.voices.any { it.name.equals(tidy, ignoreCase = true) }
+            if (remember && !known) b = b.with(tidy, print, episode, host = now.names[voice]?.host == true, confirmed = true, now = at)
             return saved.copy(chosen = saved.chosen.filter { VoiceBook.alike(it.voice, print) < SAME_CHOICE } + chosen) to b
         }
 

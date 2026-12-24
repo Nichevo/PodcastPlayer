@@ -80,6 +80,21 @@ class DownloadRulesTest {
         assertFalse(2L in plan.toDelete)
     }
 
+    @Test fun cleaningUpGetsUnderALoweredCap() {
+        val settings = s.copy(storageCapBytes = 100 * mb, deleteAfterPlayed = false)
+        val eps = listOf(
+            ep(1, 1, 1, bytes = 50 * mb),
+            ep(2, 1, 2, bytes = 50 * mb, played = true),
+            ep(3, 1, 3, bytes = 50 * mb),
+            ep(4, 1, 4, bytes = 50 * mb),
+        )
+        fun plan(enforce: Boolean) = StoragePlanner.plan(eps, settings, { 1 }, { true }, upNextOrder = listOf(1L), enforceCap = enforce)
+        // Played first, then the oldest unplayed one outside the rules; Up Next and the latest stay.
+        assertEquals(listOf(2L, 3L), plan(true).toDelete)
+        // By itself, nothing goes until the room is needed.
+        assertTrue(plan(false).toDelete.isEmpty())
+    }
+
     @Test fun playlistEpisodesComeAfterLatestAndAreKept() {
         val eps = listOf(
             ep(1, 1, 1).copy(inPlaylist = true),

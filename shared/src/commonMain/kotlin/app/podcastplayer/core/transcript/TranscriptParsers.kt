@@ -2,6 +2,7 @@ package app.podcastplayer.core.transcript
 
 import app.podcastplayer.core.feed.TranscriptLink
 import app.podcastplayer.core.util.Durations
+import app.podcastplayer.core.xml.XmlParser
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -169,19 +170,6 @@ object TranscriptParsers {
                 TranscriptSegment(TranscriptSegment.UNTIMED, TranscriptSegment.UNTIMED, txt, spk)
             }
 
-    private fun decodeEntities(s: String): String = s
-        .replace("&nbsp;", " ")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&quot;", "\"")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&rsquo;", "’")
-        .replace("&lsquo;", "‘")
-        .replace("&ldquo;", "“")
-        .replace("&rdquo;", "”")
-        .replace("&hellip;", "…")
-        .replace("&mdash;", "—")
-        .replace("&ndash;", "–")
-        .replace("&amp;", "&")
+    /** Entities as characters, with a no-break space as a plain one. */
+    private fun decodeEntities(s: String): String = XmlParser.decodeEntities(s).replace('\u00A0', ' ')
 }

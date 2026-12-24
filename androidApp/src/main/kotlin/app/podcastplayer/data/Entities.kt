@@ -308,6 +308,8 @@ data class TranscriptHit(
 
 data class EpisodeNotesRow(val id: Long, val showNotes: String?)
 
+data class EpisodeAddressRow(val guid: String, val audioUrl: String)
+
 data class PlaylistCount(val playlistId: Long, val n: Int)
 
 /**

@@ -14,6 +14,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import kotlin.concurrent.thread
 
 data class SyncStatus(val lastAt: Long = 0, val phoneWrittenAt: Long = 0, val error: String? = null)
 
@@ -44,13 +45,27 @@ class SyncLoop(
         if (changed) Net.resultArrived()
     }
 
+    private val turn = Any()
+
+    /** Takes the phone's news and gives it the PC's, one at a time. */
+    private fun exchange(c: HelperConfig): Dropbox {
+        val dropbox = Dropbox(c.dropboxAppKey, c.dropboxRefreshToken)
+        synchronized(turn) { lib.sync(dropbox, playing()) }
+        return dropbox
+    }
+
+    /** One more exchange before the app closes, so the phone knows where you got to. Given up after [ms]. */
+    fun last(ms: Long) {
+        val c = config()
+        if (c.dropboxConnected) thread(isDaemon = true, name = "last-sync") { runCatching { exchange(c) } }.join(ms)
+    }
+
     fun start(scope: CoroutineScope) = scope.launch {
         while (isActive) {
             val c = config()
             if (c.dropboxConnected) {
                 try {
-                    val dropbox = Dropbox(c.dropboxAppKey, c.dropboxRefreshToken)
-                    lib.sync(dropbox, playing())
+                    val dropbox = exchange(c)
                     _status.value = SyncStatus(System.currentTimeMillis(), lib.data.value.phone?.writtenAt ?: 0)
                     stats.sync(dropbox)
                     runCatching { phoneTranscripts(dropbox) }

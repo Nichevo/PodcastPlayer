@@ -137,6 +137,16 @@ class DiscoveryTest {
     }
 
     @Test
+    fun aShowCutFromAFullRowCanStillBeInALaterOne() {
+        val row = listOf("https://a.com", "https://b.com", "https://c.com").map { Suggestion(show(it), "x") }
+        val out = Recommendations.tidy(
+            listOf(DiscoverRow(DiscoverKind.PODROLL, "A", row), DiscoverRow(DiscoverKind.CHART, "B", row)),
+            subscribed = emptyList(), dismissed = emptyList(), perRow = 2,
+        )
+        assertEquals(listOf(listOf("https://a.com", "https://b.com"), listOf("https://c.com")), out.map { r -> r.items.map { it.show.feedUrl } })
+    }
+
+    @Test
     fun podrollRanksShowsPickedBySeveral() {
         val picks = listOf(show("https://x") to "Big", show("https://y") to "Big", show("https://y") to "Small")
         val s = Recommendations.podroll(picks) { if (it == "Big") 10 else 1 }

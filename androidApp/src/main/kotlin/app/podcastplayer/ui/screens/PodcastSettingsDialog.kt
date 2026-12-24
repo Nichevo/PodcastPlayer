@@ -28,6 +28,7 @@ import app.podcastplayer.core.playback.Speed
 import app.podcastplayer.data.AppSettings
 import app.podcastplayer.data.PodcastEntity
 import app.podcastplayer.ui.components.NumberField
+import kotlin.math.roundToInt
 
 /** Per-podcast overrides of the global download, speed and Up Next defaults, plus intro/outro trim. */
 @Composable
@@ -74,7 +75,10 @@ fun PodcastSettingsDialog(
                     "Keep latest $keep downloaded" + if (p.keepLatest == null) " (default)" else "",
                     style = MaterialTheme.typography.labelLarge,
                 )
-                Slider(value = keep.toFloat(), onValueChange = { p = p.copy(keepLatest = it.toInt()) }, valueRange = 0f..10f, steps = 9)
+                Slider(value = keep.toFloat(), onValueChange = { p = p.copy(keepLatest = it.roundToInt()) }, valueRange = 0f..10f, steps = 9)
+                if (p.keepLatest != null) {
+                    TextButton(onClick = { p = p.copy(keepLatest = null) }) { Text("Use default (${global.download.keepLatestPerPodcast})") }
+                }
 
                 val speed = p.speed ?: global.defaultSpeed
                 Text("Speed ${Speed.label(speed)}" + if (p.speed == null) " (default)" else "", style = MaterialTheme.typography.labelLarge)

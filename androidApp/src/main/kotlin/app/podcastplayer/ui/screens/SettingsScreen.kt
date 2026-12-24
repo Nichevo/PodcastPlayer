@@ -143,6 +143,9 @@ private val SETTINGS_INDEX: List<Pair<String, SettingsPage>> = listOf(
     "Listening history" to SettingsPage.DATA,
     "Clips" to SettingsPage.DATA,
     "Nightly export (folder or Dropbox)" to SettingsPage.BACKUP,
+    "Dropbox sign-in" to SettingsPage.BACKUP,
+    "Let the PC helper transcribe" to SettingsPage.BACKUP,
+    "Sync with the PC player" to SettingsPage.BACKUP,
     "Back up episode audio (starred, clipped, Up Next)" to SettingsPage.BACKUP,
     "Back up all transcripts" to SettingsPage.BACKUP,
     "Export OPML (subscriptions)" to SettingsPage.BACKUP,
@@ -158,6 +161,10 @@ fun SettingsScreen(
     podcasts: List<PodcastWithCounts>,
     eventCount: Int,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
+    /** For the settings that say when to download, so what's already waiting goes by them too. */
+    onUpdateDownloads: ((AppSettings) -> AppSettings) -> Unit,
+    /** For the settings that say when and how to transcribe, likewise. */
+    onUpdateTranscription: ((AppSettings) -> AppSettings) -> Unit,
     onCleanUp: () -> Unit,
     onExportOpml: (Uri) -> Unit,
     transcribedCount: Int = 0,
@@ -168,7 +175,6 @@ fun SettingsScreen(
     onCancelModelDownload: () -> Unit = {},
     onDeleteModel: (WhisperModel) -> Unit = {},
     onStopTranscription: () -> Unit = {},
-    onTranscriptionChanged: () -> Unit = {},
     /** Live status of the transcription queue; collected only while the Transcripts page is open. */
     transcribeAhead: (() -> Flow<TranscribeStatus.Ahead>)? = null,
     onTurnOnTranscription: () -> Unit = {},
@@ -219,10 +225,10 @@ fun SettingsScreen(
                         onForgetAll = onForgetAllVolumes,
                     ) }
                 }
-                SettingsPage.DOWNLOADS -> DownloadsPage(settings, downloadedBytes, podcasts, onUpdate, onCleanUp, onPauseAutoDownloads)
+                SettingsPage.DOWNLOADS -> DownloadsPage(settings, downloadedBytes, podcasts, onUpdate, onUpdateDownloads, onCleanUp, onPauseAutoDownloads)
                 SettingsPage.TRANSCRIPTS -> TranscriptsPage(
-                    settings, onUpdate, transcribedCount, transcribingNow, installedModels, modelDownload,
-                    onDownloadModel, onCancelModelDownload, onDeleteModel, onStopTranscription, onTranscriptionChanged,
+                    settings, onUpdate, onUpdateTranscription, transcribedCount, transcribingNow, installedModels, modelDownload,
+                    onDownloadModel, onCancelModelDownload, onDeleteModel, onStopTranscription,
                     transcribeAhead, onTurnOnTranscription,
                 )
                 SettingsPage.SEARCH -> SearchPage(settings, onUpdate)
@@ -489,6 +495,7 @@ private fun DownloadsPage(
     downloadedBytes: Long,
     podcasts: List<PodcastWithCounts>,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
+    onUpdateRules: ((AppSettings) -> AppSettings) -> Unit,
     onCleanUp: () -> Unit,
     onPauseAutoDownloads: (Long) -> Unit,
 ) {
@@ -506,7 +513,7 @@ private fun DownloadsPage(
                 options.forEachIndexed { i, (policy, label) ->
                     SegmentedButton(
                         selected = d.network == policy,
-                        onClick = { onUpdate { it.copy(download = it.download.copy(network = policy)) } },
+                        onClick = { onUpdateRules { it.copy(download = it.download.copy(network = policy)) } },
                         shape = SegmentedButtonDefaults.itemShape(i, options.size),
                         label = { Text(label, maxLines = 1) },
                     )
@@ -514,37 +521,28 @@ private fun DownloadsPage(
             }
         }
         Hint("\"Get now\" on any episode downloads it once on cellular, whatever this says.")
-        CardSwitch("Only while charging", d.requireCharging) { v -> onUpdate { it.copy(download = it.download.copy(requireCharging = v)) } }
+        CardSwitch("Only while charging", d.requireCharging) { v -> onUpdateRules { it.copy(download = it.download.copy(requireCharging = v)) } }
     }
     SettingsCard("What to keep") {
         CardSwitch("Delete episodes after playing", d.deleteAfterPlayed) { v -> onUpdate { it.copy(download = it.download.copy(deleteAfterPlayed = v)) } }
         CardSwitch("Never auto-delete favourites", d.keepFavourites) { v -> onUpdate { it.copy(download = it.download.copy(keepFavourites = v)) } }
         Column(Inset) {
-            Text("Keep the latest ${d.keepLatestPerPodcast} of each podcast", style = MaterialTheme.typography.bodyLarge)
-            Text("plus everything in Up Next", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Slider(
-                value = d.keepLatestPerPodcast.toFloat(),
-                onValueChange = { v -> onUpdate { it.copy(download = it.download.copy(keepLatestPerPodcast = v.toInt())) } },
-                valueRange = 0f..10f,
-                steps = 9,
-            )
+            NumberSlider(
+                d.keepLatestPerPodcast, 0..10, steps = 9,
+                label = { "Keep the latest $it of each podcast" },
+                detail = "plus everything in Up Next",
+            ) { v -> onUpdateRules { it.copy(download = it.download.copy(keepLatestPerPodcast = v)) } }
         }
     }
     SettingsCard("Storage") {
         StorageBar(downloadedBytes, d.storageCapBytes, d.minFreeBytes, podcasts)
         Column(Inset) {
-            Text("Storage cap: ${d.storageCapBytes / GB} GB", style = MaterialTheme.typography.bodyLarge)
-            Slider(
-                value = (d.storageCapBytes / GB).toFloat(),
-                onValueChange = { v -> onUpdate { it.copy(download = it.download.copy(storageCapBytes = v.toLong().coerceAtLeast(1) * GB)) } },
-                valueRange = 1f..256f,
-            )
-            Text("Always leave ${d.minFreeBytes / GB} GB free on the phone", style = MaterialTheme.typography.bodyLarge)
-            Slider(
-                value = (d.minFreeBytes / GB).toFloat(),
-                onValueChange = { v -> onUpdate { it.copy(download = it.download.copy(minFreeBytes = v.toLong() * GB)) } },
-                valueRange = 0f..32f,
-            )
+            NumberSlider((d.storageCapBytes / GB).toInt(), 1..256, label = { "Storage cap: $it GB" }) { v ->
+                onUpdate { it.copy(download = it.download.copy(storageCapBytes = v * GB)) }
+            }
+            NumberSlider((d.minFreeBytes / GB).toInt(), 0..32, label = { "Always leave $it GB free on the phone" }) { v ->
+                onUpdate { it.copy(download = it.download.copy(minFreeBytes = v * GB)) }
+            }
         }
         Text(
             "Clean up now",
@@ -554,6 +552,21 @@ private fun DownloadsPage(
             color = MaterialTheme.colorScheme.primary,
         )
     }
+}
+
+/** A whole number picked with a slider. It's saved once, on release, so the thumb doesn't fight saves in flight. */
+@Composable
+private fun NumberSlider(value: Int, range: IntRange, steps: Int = 0, label: (Int) -> String, detail: String? = null, onChange: (Int) -> Unit) {
+    var draft by remember(value) { mutableStateOf(value.toFloat()) }
+    Text(label(draft.roundToInt()), style = MaterialTheme.typography.bodyLarge)
+    if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Slider(
+        value = draft,
+        onValueChange = { draft = it },
+        onValueChangeFinished = { onChange(draft.roundToInt()) },
+        valueRange = range.first.toFloat()..range.last.toFloat(),
+        steps = steps,
+    )
 }
 
 /** Used space as one bar split by podcast (the biggest few, then everything else). */
@@ -606,6 +619,7 @@ private fun StorageBar(used: Long, cap: Long, minFree: Long, podcasts: List<Podc
 private fun TranscriptsPage(
     settings: AppSettings,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
+    onUpdateTranscription: ((AppSettings) -> AppSettings) -> Unit,
     transcribedCount: Int,
     transcribingNow: Boolean,
     installedModels: Set<String>,
@@ -614,7 +628,6 @@ private fun TranscriptsPage(
     onCancelModelDownload: () -> Unit,
     onDeleteModel: (WhisperModel) -> Unit,
     onStopTranscription: () -> Unit,
-    onTranscriptionChanged: () -> Unit,
     transcribeAhead: (() -> Flow<TranscribeStatus.Ahead>)?,
     onTurnOnTranscription: () -> Unit,
 ) {
@@ -627,8 +640,7 @@ private fun TranscriptsPage(
             onUpdate { it.copy(fetchFeedTranscripts = v) }
         }
         CardSwitch("Transcribe on the phone", settings.onDeviceTranscription) { v ->
-            onUpdate { it.copy(onDeviceTranscription = v) }
-            onTranscriptionChanged()
+            onUpdateTranscription { it.copy(onDeviceTranscription = v) }
         }
         Hint(
             "Free and private: Whisper runs on the phone so episodes are ready before you reach them. Up Next goes first, " +
@@ -636,8 +648,7 @@ private fun TranscriptsPage(
                 "to do one by hand). Progress is saved as it goes, so unplugging only pauses it."
         )
         CardSwitch("Only while charging", settings.transcribeOnlyWhileCharging) { v ->
-            onUpdate { it.copy(transcribeOnlyWhileCharging = v) }
-            onTranscriptionChanged()
+            onUpdateTranscription { it.copy(transcribeOnlyWhileCharging = v) }
         }
         Hint("$transcribedCount episodes have transcripts")
     }
@@ -648,7 +659,7 @@ private fun TranscriptsPage(
             Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(
                     selected = settings.whisperModel == m.id,
-                    onClick = { onUpdate { it.copy(whisperModel = m.id) }; onTranscriptionChanged() },
+                    onClick = { onUpdateTranscription { it.copy(whisperModel = m.id) } },
                 )
                 Column(Modifier.weight(1f)) {
                     Text(m.label, style = MaterialTheme.typography.bodyMedium)
@@ -675,7 +686,7 @@ private fun TranscriptsPage(
         }
     }
     SettingsCard("Ads") {
-        CardSwitch("Mark ads", settings.detectAds) { v -> onUpdate { it.copy(detectAds = v) }; onTranscriptionChanged() }
+        CardSwitch("Mark ads", settings.detectAds) { v -> onUpdateTranscription { it.copy(detectAds = v) } }
         CardSwitch(
             "Skip ads automatically",
             settings.skipAdsEverywhere,
@@ -697,8 +708,9 @@ private fun SearchPage(settings: AppSettings, onUpdate: ((AppSettings) -> AppSet
             "Search uses Apple's free podcast directory. Add a free Podcast Index key (podcastindex.org) to search that " +
                 "instead; Find a guest then also finds episodes where the publisher lists someone as a guest."
         )
-        var key by remember(settings.podcastIndexKey) { mutableStateOf(settings.podcastIndexKey) }
-        var secret by remember(settings.podcastIndexSecret) { mutableStateOf(settings.podcastIndexSecret) }
+        // Not tied to the saved values: they lag behind the typing, and would take letters back.
+        var key by remember { mutableStateOf(settings.podcastIndexKey) }
+        var secret by remember { mutableStateOf(settings.podcastIndexSecret) }
         Column(Inset, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(key, { key = it; onUpdate { s -> s.copy(podcastIndexKey = it) } }, label = { Text("Podcast Index API key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(
