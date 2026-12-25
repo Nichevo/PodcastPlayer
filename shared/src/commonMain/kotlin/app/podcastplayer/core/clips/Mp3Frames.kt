@@ -1,5 +1,8 @@
 package app.podcastplayer.core.clips
 
+import kotlin.math.abs
+import kotlin.math.floor
+
 /** Random access to a file's bytes, so the frame scan works on JVM files without loading them whole. */
 interface ByteReader {
     val size: Long
@@ -22,7 +25,7 @@ class ByteArrayReader(private val bytes: ByteArray) : ByteReader {
  * self-describing frames, so copying the frames between two times gives a playable clip.
  */
 object Mp3Frames {
-    data class FrameHeader(val sizeBytes: Int, val samples: Int, val sampleRate: Int) {
+    data class FrameHeader(val sizeBytes: Int, val samples: Int, val sampleRate: Int, val bitrate: Int) {
         val durationUs: Double get() = samples * 1_000_000.0 / sampleRate
     }
 
@@ -57,11 +60,11 @@ object Mp3Frames {
         val baseRate = intArrayOf(44100, 48000, 32000)[srIdx]
         val sampleRate = when (version) { 3 -> baseRate; 2 -> baseRate / 2; else -> baseRate / 4 }
         return when (layer) {
-            3 -> FrameHeader((12 * bitrate / sampleRate + padding) * 4, 384, sampleRate)
-            2 -> FrameHeader(144 * bitrate / sampleRate + padding, 1152, sampleRate)
+            3 -> FrameHeader((12 * bitrate / sampleRate + padding) * 4, 384, sampleRate, bitrate)
+            2 -> FrameHeader(144 * bitrate / sampleRate + padding, 1152, sampleRate, bitrate)
             else -> {
                 val samples = if (mpeg1) 1152 else 576
-                FrameHeader((if (mpeg1) 144 else 72) * bitrate / sampleRate + padding, samples, sampleRate)
+                FrameHeader((if (mpeg1) 144 else 72) * bitrate / sampleRate + padding, samples, sampleRate, bitrate)
             }
         }
     }
@@ -132,6 +135,70 @@ object Mp3Frames {
         }
         return if (frames == 0) null else (timeUs / 1000).toLong()
     }
+
+    /**
+     * What a few kilobytes of an MP3 tell: [start] is where the first whole frame of sound begins in them, a frame lasts
+     * [frameMs], and takes [frameBytes] on average if the bit rate is constant (null if it isn't).
+     */
+    data class Piece(val start: Int, val frameMs: Double, val frameBytes: Double?) {
+        /** How many bytes of sound come before [ms] in the file, or null if that can't be told. */
+        fun bytesBefore(ms: Long): Long? = frameBytes?.let { (floor(ms / frameMs) * it).toLong() }
+    }
+
+    /**
+     * Reads the frames in [bytes], cut out of a file at any place, from [from] on. Null if that isn't MP3 audio.
+     * At the start of a file the first frame can hold a note for players instead of sound; it's passed over.
+     */
+    fun piece(bytes: ByteArray, from: Int = 0): Piece? {
+        fun header(at: Int): FrameHeader? =
+            if (at + 3 > bytes.size) null else parseHeader(bytes[at].toInt() and 0xFF, bytes[at + 1].toInt() and 0xFF, bytes[at + 2].toInt() and 0xFF)
+
+        for (i in from..bytes.size - 3) {
+            val first = header(i) ?: continue
+            // Two bytes in the middle of a frame can look like a header by chance. In a real one, the
+            // next frame begins where this one ends, and so on up to the end of the piece.
+            var at = i
+            val frames = ArrayList<FrameHeader>()
+            while (at + 3 <= bytes.size) {
+                val h = header(at)?.takeIf { it.samples == first.samples && it.sampleRate == first.sampleRate } ?: break
+                frames += h
+                at += h.sizeBytes
+            }
+            if (at + 3 <= bytes.size || frames.size < MIN_FRAMES) continue
+            val note = note(bytes, i, first.sizeBytes)
+            if (note != null) frames.removeAt(0)
+            return Piece(
+                start = if (note != null) i + first.sizeBytes else i,
+                frameMs = first.durationUs / 1000,
+                frameBytes = if (note == "Xing" || note == "VBRI") null else frameBytes(frames),
+            )
+        }
+        return null
+    }
+
+    /** The average size of [frames] in a whole file, or null if they differ by more than a byte of padding. */
+    private fun frameBytes(frames: List<FrameHeader>): Double? {
+        val f = frames.first()
+        if (frames.any { it.bitrate != f.bitrate }) return null
+        val total = frames.sumOf { it.sizeBytes }
+        val exact = f.samples / 8.0 * f.bitrate / f.sampleRate
+        // Most encoders add a byte to some frames, so that the average comes out right. A few never do.
+        return when {
+            abs(total - exact * frames.size) < 2 -> exact
+            frames.all { it.sizeBytes == f.sizeBytes } -> f.sizeBytes.toDouble()
+            else -> null
+        }
+    }
+
+    /** The mark of the note that encoders leave in the first frame: "Info" at a constant bit rate, else "Xing" or "VBRI". */
+    private fun note(bytes: ByteArray, at: Int, length: Int): String? {
+        // It follows the frame's 4-byte header and 0 to 32 bytes that depend on the kind of file.
+        val text = bytes.decodeToString(at + 4, minOf(at + minOf(length, 48), bytes.size))
+        return listOf("Info", "Xing", "VBRI").firstOrNull { it in text }
+    }
+
+    /** Fewer frames in a row than this can be chance. */
+    private const val MIN_FRAMES = 6
 
     /** Reads in 64 KB blocks so a frame-by-frame walk doesn't hit the file for every header. */
     private class Cached(private val reader: ByteReader) {

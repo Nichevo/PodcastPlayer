@@ -170,6 +170,65 @@ class AdsAndClipsTest {
         assertNull(Mp3Frames.byteRange(ByteArrayReader(ByteArray(5000) { 1 }), 0, 1000))
     }
 
+    /** An MP3 of silence (MPEG-1 Layer III, 44.1 kHz), each frame at its own bit rate, and the byte each begins at. */
+    private fun mp3(kbps: List<Int>, padded: Boolean = true, note: String? = null): Pair<ByteArray, List<Int>> {
+        val rates = listOf(0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320)
+        val starts = ArrayList<Int>()
+        val out = ArrayList<Byte>()
+        var owed = 0
+        kbps.forEachIndexed { i, k ->
+            owed += 144_000 * k % 44_100
+            val pad = if (padded && owed >= 44_100) 1 else 0
+            if (pad == 1) owed -= 44_100
+            starts += out.size
+            val frame = ByteArray(144_000 * k / 44_100 + pad)
+            byteArrayOf(0xFF.toByte(), 0xFB.toByte(), (rates.indexOf(k) * 16 + pad * 2).toByte()).copyInto(frame)
+            if (i == 0) note?.encodeToByteArray()?.copyInto(frame, 36)
+            out.addAll(frame.asList())
+        }
+        return out.toByteArray() to starts
+    }
+
+    @Test fun aPieceOfAnMp3TellsWhereEveryMinuteBegins() {
+        for (kbps in listOf(64, 128, 160, 320)) for (padded in listOf(true, false)) {
+            val (bytes, starts) = mp3(List(5_000) { kbps }, padded)
+            // Cut in the middle of a frame, as when a piece is asked for by its bytes.
+            val piece = assertNotNull(Mp3Frames.piece(bytes.copyOfRange(300_001, 316_385)), "$kbps")
+            assertEquals(starts.first { it >= 300_001 }, 300_001 + piece.start)
+            for (ms in listOf(0L, 26, 27, 1_000, 61_234, 130_000)) {
+                val frame = (ms * 44_100 / 1_152_000).toInt()
+                assertEquals(starts[frame].toDouble(), assertNotNull(piece.bytesBefore(ms)).toDouble(), 1.0, "$kbps kbps, $ms ms")
+            }
+        }
+    }
+
+    @Test fun placesInAnMp3AreOnlyWorkedOutAtAConstantBitRate() {
+        val varied = mp3(List(300) { if (it % 9 == 4) 96 else 128 }).first
+        assertNull(assertNotNull(Mp3Frames.piece(varied.copyOf(16_384))).frameBytes)
+        // The rate changes on the way, as where an ad was joined on.
+        val joined = mp3(List(20) { 128 } + List(60) { 96 }).first
+        assertNull(assertNotNull(Mp3Frames.piece(joined.copyOf(16_384))).frameBytes)
+
+        // The first frame can hold a note instead of sound, which also tells whether the rate is constant.
+        val (constant, starts) = mp3(List(300) { 128 }, note = "Info")
+        val piece = assertNotNull(Mp3Frames.piece(constant.copyOf(16_384)))
+        assertEquals(starts[1], piece.start)
+        assertEquals(417.96, assertNotNull(piece.frameBytes), 0.01)
+        assertNull(assertNotNull(Mp3Frames.piece(mp3(List(300) { 128 }, note = "Xing").first.copyOf(16_384))).frameBytes)
+    }
+
+    @Test fun otherFilesAreNotTakenForAnMp3() {
+        assertNull(Mp3Frames.piece(ByteArray(16_384)))
+        assertNull(Mp3Frames.piece(ByteArray(16_384) { 0xFF.toByte() }))
+        assertNull(Mp3Frames.piece("<!DOCTYPE html><html><body>Sign in to the Wi-Fi".encodeToByteArray()))
+        // Bytes that look like a frame header here and there, in something else.
+        val noise = kotlin.random.Random(7).nextBytes(16_384)
+        for (i in 0 until 16_000 step 700) byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x90.toByte()).copyInto(noise, i)
+        assertNull(Mp3Frames.piece(noise))
+        // Too short to be sure.
+        assertNull(Mp3Frames.piece(mp3(List(4) { 128 }).first))
+    }
+
     @Test fun clipExport() {
         val c = ClipRecord(
             id = 7, podcastTitle = "Tide Talk", episodeTitle = "Anemones: a/b test?", episodeGuid = "g1",
