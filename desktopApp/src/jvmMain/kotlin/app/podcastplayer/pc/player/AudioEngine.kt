@@ -32,6 +32,10 @@ class AudioEngine {
     val state: StateFlow<AudioState> = _state
 
     private var process: Process? = null
+    /** The stream that [process] is given, if it doesn't open the file or link itself. */
+    private var feeding: WebAudio.Rest? = null
+    /** The last stream that was started in its middle, with what is known about its file. */
+    private var web: WebAudio? = null
     private var thread: Thread? = null
     @Volatile private var line: SourceDataLine? = null
     @Volatile private var startMs = 0L
@@ -100,68 +104,61 @@ class AudioEngine {
 
     private fun run(src: String, fromMs: Long, speed: Float, gen: Int) {
         val stream = src.startsWith("http", ignoreCase = true)
-        val straightThere = stream && fromMs > NEAR_START_MS && steady(src, fromMs, gen)
+        val web = if (stream && fromMs > NEAR_START_MS) webAudio(src) else null
+        val rest = web?.from(fromMs) { gen == generation }
         val cmd = buildList {
             add(Ffmpeg.tool("ffmpeg")); add("-nostdin"); add("-hide_banner"); add("-loglevel"); add("error")
-            if (stream) {
-                addAll(NETWORK); add("-reconnect"); add("1"); add("-reconnect_streamed"); add("1")
+            if (rest != null) {
+                // Read by [feed], which starts at the right place.
+                add("-f"); add("mp3"); add("-i"); add("pipe:0")
+            } else {
+                // A stream that goes quiet is picked up again after 15 s; without the timeout it stayed silent for good.
+                if (stream) addAll(listOf("-user_agent", "PodcastPlayer", "-rw_timeout", "15000000", "-reconnect", "1", "-reconnect_streamed", "1"))
+                add("-ss"); add(String.format(Locale.ROOT, "%.3f", fromMs / 1000.0))
+                add("-i"); add(web?.address ?: src)
             }
-            if (straightThere) { add("-fflags"); add("+fastseek") }
-            add("-ss"); add(seconds(fromMs))
-            add("-i"); add(src)
             add("-vn")
             if (speed != 1f) { add("-af"); add(tempo(speed)) }
             add("-f"); add("s16le"); add("-ac"); add("2"); add("-ar"); add(RATE.toString()); add("-")
         }
         val p = try {
-            launch(cmd, gen) ?: return
+            launch(cmd, rest, gen)
         } catch (e: Exception) {
             synchronized(this) {
                 if (gen == generation) _state.update { it.copy(playing = false, error = "Couldn't start ffmpeg: ${e.message}") }
             }
-            return
+            null
         }
-        pump(p, gen)
+        if (p == null) { rest?.close(); return }
+        if (rest != null) feed(rest, p)
+        pump(p, rest, gen)
     }
 
-    /** Starts ffmpeg or ffprobe for run [gen], or gives null if a pause or seek has ended that run. */
     @Synchronized
-    private fun launch(cmd: List<String>, gen: Int): Process? =
+    private fun webAudio(link: String): WebAudio = web?.takeIf { it.link == link } ?: WebAudio(link).also { web = it }
+
+    /** Starts ffmpeg for run [gen], or gives null if a pause or jump has ended that run. */
+    @Synchronized
+    private fun launch(cmd: List<String>, rest: WebAudio.Rest?, gen: Int): Process? =
         if (gen != generation) null
-        else ProcessBuilder(cmd).redirectError(ProcessBuilder.Redirect.DISCARD).start().also { process = it }
+        else ProcessBuilder(cmd).redirectError(ProcessBuilder.Redirect.DISCARD).start().also { process = it; feeding = rest }
 
-    /** What [steady] found for a stream, up to which place. */
-    private class Checked(val url: String, val upToMs: Long, val steady: Boolean)
-    @Volatile private var checked: Checked? = null
-
-    /**
-     * True when every second of the stream takes the same number of bytes, as in most podcasts. ffmpeg can then work
-     * out where [atMs] is and go straight there. In other files that lands seconds or even minutes off, so there it
-     * downloads everything before [atMs] first: exact, but slow.
-     */
-    private fun steady(url: String, atMs: Long, gen: Int): Boolean {
-        checked?.takeIf { it.url == url }?.let { if (!it.steady || atMs <= it.upToMs) return it.steady }
-        // Some packets from the start, from half-way and from there: an ad joined on can differ from the rest.
-        val cmd = listOf(Ffmpeg.tool("ffprobe"), "-v", "error") + NETWORK + listOf(
-            "-fflags", "+fastseek", "-select_streams", "a:0", "-show_entries", "packet=size",
-            "-read_intervals", "%+#200,${seconds(atMs / 2)}%+#50,${seconds(atMs)}%+#50", "-of", "csv=p=0", url,
-        )
-        val sizes = try {
-            val p = launch(cmd, gen) ?: return false
-            // The list is short enough to wait in the pipe. No answer in time counts as "don't know".
-            if (!p.waitFor(10, TimeUnit.SECONDS)) { p.destroy(); return false }
-            if (p.exitValue() != 0) return false
-            p.inputStream.bufferedReader().readLines().mapNotNull { it.trim().trimEnd(',').toIntOrNull() }
-        } catch (_: Exception) {
-            return false
+    /** Hands a stream to ffmpeg as it comes in, until its end or until ffmpeg is stopped. */
+    private fun feed(rest: WebAudio.Rest, p: Process) = Thread({
+        runCatching {
+            p.outputStream.use { out ->
+                rest.use {
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = it.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        out.flush()
+                    }
+                }
+            }
         }
-        // One byte more or less is padding.
-        val steady = sizes.size >= 250 && sizes.max() - sizes.min() <= 1
-        checked = Checked(url, atMs, steady)
-        return steady
-    }
-
-    private fun seconds(ms: Long): String = String.format(Locale.ROOT, "%.3f", ms / 1000.0)
+    }, "audio-stream").apply { isDaemon = true; start() }
 
     /** Above 2x one atempo drops samples instead of blending them, so two share the work. */
     private fun tempo(speed: Float): String {
@@ -169,7 +166,7 @@ class AudioEngine {
         return if (speed > 2f) sqrt(speed.toDouble()).let { step(it) + "," + step(it) } else step(speed.toDouble())
     }
 
-    private fun pump(p: Process, gen: Int) {
+    private fun pump(p: Process, rest: WebAudio.Rest?, gen: Int) {
         val format = AudioFormat(RATE.toFloat(), 16, 2, true, false)
         val l = try {
             AudioSystem.getSourceDataLine(format).apply { open(format, RATE * 4 / 4); start() }
@@ -215,11 +212,12 @@ class AudioEngine {
             val end = position()
             line = null
             runCatching { l.stop(); l.close() }
+            val lost = rest?.lost == true
             // Nothing to play from here, but no error either: the place is past the end of this copy
             // (it can be shorter than the one it was left in, with fewer ads).
-            val pastEnd = wrote == 0L && exit == 0 && startMs > 0
+            val pastEnd = wrote == 0L && exit == 0 && startMs > 0 && !lost
             val failed = wrote == 0L && !pastEnd
-            val broke = !failed && exit != 0
+            val broke = !failed && (exit != 0 || lost)
             _state.update {
                 it.copy(
                     playing = false,
@@ -239,6 +237,8 @@ class AudioEngine {
         generation++
         process?.let { runCatching { it.destroy() } }
         process = null
+        feeding?.stop()
+        feeding = null
         line?.let { l -> runCatching { l.stop(); l.flush(); l.close() } }
         line = null
         thread = null
@@ -246,9 +246,7 @@ class AudioEngine {
 
     companion object {
         const val RATE = 44_100
-        /** Up to here a stream is simply read from its start. */
+        /** Up to here, ffmpeg gets there quickly enough by reading a stream from its start. */
         private const val NEAR_START_MS = 60_000L
-        // A connection that goes quiet is picked up again after 15 s; without the timeout it stayed silent for good.
-        private val NETWORK = listOf("-user_agent", "PodcastPlayer", "-rw_timeout", "15000000")
     }
 }
