@@ -169,6 +169,10 @@ which keeps voices natural at any speed.
   with resume and listen again.
 - **Settings**: skip lengths, how many Up Next episodes and videos are kept on the PC, video
   quality, the New page's window, the YouTube account, Dropbox, the Whisper and Ollama models.
+- **Window Dock**: when `%LOCALAPPDATA%\WindowDock` exists, the app keeps `feeds\podcastplayer.json` in it up to
+  date with two views for its card: *At a glance* (playing, Up Next, new episodes, transcribing, problems) and
+  *My listening*. Each has a switch in Settings. The file holds titles and numbers, no links or error texts, and
+  is deleted when the app closes. The views are one list in `WindowDock.kt`.
 - **Offline copies**: all of Up Next (or fewer, in Settings) is kept on disk in `offline\` (an episode the helper
   has just transcribed keeps that very file, so its ad times match). Copies are deleted once an
   episode leaves Up Next (with a limit set, once it's three places below it). Each copy's sound and voices are

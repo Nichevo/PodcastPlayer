@@ -22,6 +22,9 @@ kotlin {
             implementation(libs.kotlinx.coroutines.swing)
             implementation(libs.onnxruntime)
         }
+        jvmTest.dependencies {
+            implementation(libs.kotlin.test)
+        }
     }
 }
 

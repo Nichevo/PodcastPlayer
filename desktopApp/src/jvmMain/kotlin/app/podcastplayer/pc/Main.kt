@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -169,6 +170,15 @@ private fun runApp() = application {
         Offline.start(library, scope) { player.now.value.episode?.key }
         Sound.start(library, scope, player.now.map { it.episode?.key })
     }
+    val dock = remember {
+        WindowDock {
+            DockState(
+                now = player.now.value, library = library.data.value, news = news.state.value, helper = engine.ui.value,
+                sync = sync.status.value, stats = statsData.state.value, offline = Offline.have.value,
+                failedDownloads = Offline.failed.value.keys, nowMs = System.currentTimeMillis(),
+            )
+        }.also { it.start(scope) }
+    }
     var visible by remember { mutableStateOf(true) }
     val ui by engine.ui.collectAsState()
     val now by player.now.collectAsState()
@@ -189,6 +199,7 @@ private fun runApp() = application {
         if (!quitting) return@LaunchedEffect
         visible = false
         withContext(Dispatchers.IO) {
+            dock.stop()
             player.close()
             launch { engine.stopAll() }
             // Where you got to, for the phone.
@@ -304,6 +315,18 @@ private fun SettingsScreen(engine: Engine, ui: HelperUi, youtube: YouTube) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(ui.config.closeToTray, onCheckedChange = { v -> engine.setConfig { it.copy(closeToTray = v) } })
                 Text("Close button hides to the tray (off: it minimises to the taskbar). Quit from the tray icon.", fontSize = 13.sp)
+            }
+        }
+        Section("Window Dock") {
+            Text("Views for this app's card on Window Dock. Pick one on the dock; ones switched off here aren't offered there.", color = Quiet, fontSize = 13.sp)
+            WindowDock.VIEWS.forEach { v ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(v.id !in prefs.dockViewsOff, onCheckedChange = { on -> Prefs.change { it.copy(dockViewsOff = if (on) it.dockViewsOff - v.id else it.dockViewsOff + v.id) } })
+                    Column(Modifier.padding(start = 12.dp)) {
+                        Text(v.name, fontSize = 14.sp)
+                        Text(v.about, color = Quiet, fontSize = 12.sp)
+                    }
+                }
             }
         }
         if (!ui.config.dropboxConnected) DropboxCard(engine, ui.config)
