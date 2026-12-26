@@ -46,6 +46,8 @@ data class PlayerPrefs(
     val autoSkipAds: Boolean = true,
     /** Copied transcripts have each paragraph's start time in front of it. */
     val copyTimes: Boolean = false,
+    /** Window Dock views switched off in Settings, by id (WindowDock.VIEWS). */
+    val dockViewsOff: Set<String> = emptySet(),
 ) {
     /** How many Up Next episodes get an offline copy (and so their sound and voices measured). */
     val upNextKept: Int get() = keepUpNext ?: if (offlineKeep < 5) offlineKeep else ALL

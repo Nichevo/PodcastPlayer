@@ -1117,24 +1117,6 @@ private fun PlayerBar(now: NowPlaying, player: Player) {
 
 fun clock(ms: Long): String = LlmPass.clock(ms.coerceAtLeast(0))
 
-fun hm(ms: Long): String {
-    val m = (ms.coerceAtLeast(0) + 30_000) / 60_000
-    return if (m >= 60) "${m / 60} h ${m % 60} m" else "$m m"
-}
-
-fun speedLabel(s: Float): String = (if (s % 1f == 0f) "%.1f" else "%.2f").format(s).trimEnd('0').let { if (it.endsWith('.')) it + "0" else it } + "x"
-
 private fun longDate(ms: Long): String? = if (ms <= 0) null else SimpleDateFormat("d MMM yyyy").format(Date(ms))
 
 fun date(ms: Long): String? = if (ms <= 0) null else SimpleDateFormat("d MMM").format(Date(ms))
-
-fun ago(ms: Long): String {
-    if (ms <= 0) return "never"
-    val m = (System.currentTimeMillis() - ms) / 60_000
-    return when {
-        m < 1 -> "just now"
-        m < 60 -> "$m min ago"
-        m < 48 * 60 -> "${m / 60} h ago"
-        else -> "${m / 1440} days ago"
-    }
-}
