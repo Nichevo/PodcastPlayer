@@ -24,6 +24,8 @@ class SyncLoop(
     private val config: () -> HelperConfig,
     private val playing: () -> String?,
     private val stats: StatsData,
+    /** The audiobooks' own exchange with the phone. */
+    private val books: (Dropbox) -> Unit = {},
 ) {
     private val _status = MutableStateFlow(SyncStatus())
     val status: StateFlow<SyncStatus> = _status
@@ -57,7 +59,7 @@ class SyncLoop(
     /** One more exchange before the app closes, so the phone knows where you got to. Given up after [ms]. */
     fun last(ms: Long) {
         val c = config()
-        if (c.dropboxConnected) thread(isDaemon = true, name = "last-sync") { runCatching { exchange(c) } }.join(ms)
+        if (c.dropboxConnected) thread(isDaemon = true, name = "last-sync") { runCatching { books(exchange(c)) } }.join(ms)
     }
 
     fun start(scope: CoroutineScope) = scope.launch {
@@ -70,6 +72,7 @@ class SyncLoop(
                     stats.sync(dropbox)
                     runCatching { phoneTranscripts(dropbox) }
                     runCatching { VoiceNames.sync(dropbox) }
+                    books(dropbox)
                 } catch (e: Exception) {
                     _status.value = _status.value.copy(error = e.message ?: e.javaClass.simpleName)
                 }
