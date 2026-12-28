@@ -1,5 +1,11 @@
 package app.podcastplayer.ui
 
+import android.util.Log
+import app.podcastplayer.books.BookReceiver
+import app.podcastplayer.books.syncBooks
+import app.podcastplayer.core.books.BookMark
+import app.podcastplayer.core.books.BookStatus
+import kotlinx.coroutines.CancellationException
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -89,6 +95,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val podcastApp = app as PodcastApp
     val repo = podcastApp.repository
     val player = podcastApp.player
+    val books = podcastApp.books
 
     /** Null until it's been read. */
     val upNext = repo.db.queue().observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
@@ -139,6 +146,53 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun removeFromUpNextWithNote(id: Long) = scope.launch {
         repo.removeFromUpNext(listOf(id))
         say("Removed from Up Next")
+    }
+
+    // ----- Audiobooks -----
+
+    /** Plays a book that's here, or pauses it if it's playing; [atMs] jumps to a place in it. */
+    fun playBook(id: String, atMs: Long? = null) {
+        val now = player.state.value
+        if (atMs == null && now.bookId == id) player.togglePlayPause() else player.playBook(id, atMs)
+    }
+
+    fun wantBook(id: String, on: Boolean) {
+        books.want(id, on)
+        // The file goes once the book is out of the player.
+        if (!on && player.state.value.bookId == id) player.closeBook()
+        if (on) BookReceiver.start(podcastApp)
+        shareBooks()
+    }
+
+    fun fetchBooksNow() = scope.launch {
+        refreshBooks()
+        BookReceiver.start(podcastApp, again = true)
+    }
+
+    fun setBookStatus(id: String, status: BookStatus) {
+        if (player.state.value.bookId == id && status != BookStatus.PLAYING) player.bookStatus(status)
+        else books.change(id) { it.with(status, System.currentTimeMillis()) }
+        shareBooks()
+    }
+
+    fun deleteBookmark(id: String, m: BookMark) {
+        books.change(id) { it.withoutMark(m.at, System.currentTimeMillis()) }
+        shareBooks()
+    }
+
+    /** Without a connection the list stays as it was. */
+    suspend fun refreshBooks() {
+        try {
+            podcastApp.syncBooks()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("Books", "Couldn't sync", e)
+        }
+    }
+
+    private fun shareBooks() {
+        podcastApp.appScope.launch { delay(1_500); refreshBooks() }
     }
 
     // ----- Playback -----

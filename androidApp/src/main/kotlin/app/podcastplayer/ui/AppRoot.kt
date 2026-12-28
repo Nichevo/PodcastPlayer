@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.Podcasts
@@ -62,7 +63,15 @@ import app.podcastplayer.ui.screens.PLAYER_PAGES
 import app.podcastplayer.ui.screens.PlayerPages
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import app.podcastplayer.export.PhoneSync
+import app.podcastplayer.ui.screens.BookPlayerScreen
+import app.podcastplayer.ui.screens.BookScreen
+import app.podcastplayer.ui.screens.BooksScreen
 import app.podcastplayer.ui.screens.TranscriptSearchScreen
 import androidx.compose.runtime.mutableIntStateOf
 import app.podcastplayer.core.rules.SmartPlaylistQuery
@@ -106,7 +115,7 @@ private val tabs = listOf(
     Tab("recent", "New", Icons.Filled.NewReleases),
     Tab("podcasts", "Podcasts", Icons.Filled.Podcasts),
     Tab("playlists", "Playlists", Icons.AutoMirrored.Filled.PlaylistPlay),
-    Tab("settings", "Settings", Icons.Filled.Settings),
+    Tab("audiobooks", "Audiobooks", Icons.Filled.Headphones),
 )
 
 @Composable
@@ -155,6 +164,8 @@ fun AppRoot(
             else -> Unit
         }
     }
+    val books by vm.books.data.collectAsStateWithLifecycle()
+    val openSettings = { nav.navigate("settings") { launchSingleTop = true } }
     val snackbar = remember { SnackbarHostState() }
 
     // Unfolded inner screen: show Up Next and the player side by side.
@@ -224,7 +235,8 @@ fun AppRoot(
                     val upNext = @Composable {
                         UpNextScreen(
                             queue = queue,
-                            player = player,
+                            // The time left is at the podcasts' speed, not an audiobook's.
+                            player = if (player.bookId != null) player.copy(speed = settings.defaultSpeed) else player,
                             onPlay = vm::play,
                             onOpenEpisode = { nav.navigate("episode/$it") },
                             onRemove = { vm.removeFromUpNext(it) },
@@ -234,6 +246,7 @@ fun AppRoot(
                             topLabel = "Play next",
                             actions = {
                                 IconButton(onClick = { nav.navigate("history") }) { Icon(Icons.Filled.History, "Listening history") }
+                                IconButton(onClick = openSettings) { Icon(Icons.Filled.Settings, "Settings") }
                             },
                         )
                     }
@@ -270,6 +283,7 @@ fun AppRoot(
                         tidyBytes = tidy.sumOf { it.downloadedBytes },
                         onTidy = { nav.navigate("tidy") { launchSingleTop = true } },
                         onHideTidy = vm::hideTidyCard,
+                        onOpenSettings = openSettings,
                     )
                 }
                 composable("discover") {
@@ -334,6 +348,7 @@ fun AppRoot(
                         onRefresh = vm::refreshAll,
                         onAddPodcast = { nav.navigate("add") { launchSingleTop = true } },
                         usualShows = usualShows,
+                        onOpenSettings = openSettings,
                     )
                 }
                 composable("stats") {
@@ -396,6 +411,7 @@ fun AppRoot(
                         onOpenRules = { nav.navigate("rules") },
                         onNewPlaylist = { name -> vm.createPlaylist(name, null) { id -> nav.navigate("playlist/$id") } },
                         onNewSmartPlaylist = { nav.navigate("smart/0") },
+                        onOpenSettings = openSettings,
                     )
                 }
                 composable("playlist/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { entry ->
@@ -560,6 +576,36 @@ fun AppRoot(
                         onForgetVolume = { vm.repo.deviceVolumes.forget(it) },
                         onForgetAllVolumes = { vm.repo.deviceVolumes.forgetAll() },
                         onShowCrashReport = { crashReport = true },
+                        onBack = { nav.popBackStack() },
+                    )
+                }
+                composable("audiobooks") {
+                    BooksFresh(vm)
+                    BooksScreen(
+                        d = books,
+                        player = player,
+                        synced = PhoneSync.enabled(settings.export),
+                        cover = { id -> remember(id, books.covers) { vm.books.coverUrl(id) } },
+                        onOpen = { nav.navigate("book/$it") },
+                        onPlay = { vm.playBook(it) },
+                        onOpenSettings = openSettings,
+                    )
+                }
+                composable("book/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
+                    val id = entry.arguments?.getString("id").orEmpty()
+                    BooksFresh(vm)
+                    BookScreen(
+                        b = books.book(id),
+                        d = books,
+                        player = player,
+                        cover = remember(id, books.covers) { vm.books.coverUrl(id) },
+                        onBack = { nav.popBackStack() },
+                        onPlay = { at -> vm.playBook(id, at) },
+                        onWant = { vm.wantBook(id, it) },
+                        onTryNow = vm::fetchBooksNow,
+                        onStatus = { vm.setBookStatus(id, it) },
+                        onDeleteMark = { vm.deleteBookmark(id, it) },
+                        onRemoveFinished = { vm.books.setRemoveFinished(it) },
                     )
                 }
                 composable("player") {
@@ -750,6 +796,20 @@ fun AppRoot(
     }
 }
 
+/** While the audiobooks are on screen, the PC's news about them comes every 20 seconds. */
+@Composable
+private fun BooksFresh(vm: MainViewModel) {
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                vm.refreshBooks()
+                delay(20_000)
+            }
+        }
+    }
+}
+
 @Composable
 private fun Player(
     vm: MainViewModel,
@@ -759,6 +819,28 @@ private fun Player(
     nav: (String) -> Unit,
     onAddToPlaylist: (List<Long>) -> Unit,
 ) {
+    val bookId = player.bookId
+    if (bookId != null) {
+        val books by vm.books.data.collectAsStateWithLifecycle()
+        BookPlayerScreen(
+            b = books.book(bookId),
+            state = player,
+            cover = remember(bookId, books.covers) { vm.books.coverUrl(bookId) },
+            skipBackSeconds = settings.skipBackSeconds,
+            skipForwardSeconds = settings.skipForwardSeconds,
+            onClose = onClose,
+            onOpenBook = { nav("book/$bookId") },
+            onPlayPause = vm.player::togglePlayPause,
+            onSkipBack = vm.player::skipBack,
+            onSkipForward = vm.player::skipForward,
+            onSeek = vm.player::seekTo,
+            onSpeed = vm.player::setSpeed,
+            onSleep = vm.player::sleep,
+            onBookmark = { vm.player.clipLast() },
+            onPutAway = vm.player::closeBook,
+        )
+        return
+    }
     val id = player.episodeId ?: -1L
     val ads by remember(id) { vm.ads(id) }.collectAsStateWithLifecycle(emptyList())
     val lines by remember(id) { vm.transcriptLines(id) }.collectAsStateWithLifecycle(emptyList())

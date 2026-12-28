@@ -35,6 +35,13 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import app.podcastplayer.MainActivity
 import app.podcastplayer.PodcastApp
+import app.podcastplayer.books.BookSources
+import app.podcastplayer.books.BookStore
+import app.podcastplayer.books.bookId
+import app.podcastplayer.core.books.BookShelf
+import app.podcastplayer.core.books.BookStatus
+import app.podcastplayer.core.books.BookSync
+import app.podcastplayer.core.sync.SyncFiles
 import androidx.media3.session.CommandButton
 import app.podcastplayer.core.ads.AdDetector
 import app.podcastplayer.core.ads.AdSegment
@@ -70,6 +77,7 @@ import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 
 /**
  * Plays Up Next. The player's playlist mirrors the Up Next table: when the
@@ -83,6 +91,7 @@ class PlaybackService : MediaLibraryService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + CrashLog.handler("playback service"))
     private val repo get() = (application as PodcastApp).repository
+    private val books get() = (application as PodcastApp).books
 
     private lateinit var exo: ExoPlayer
     private lateinit var player: PodcastForwardingPlayer
@@ -90,6 +99,10 @@ class PlaybackService : MediaLibraryService() {
 
     @Volatile private var settings = AppSettings()
     private var currentEpisodeId: Long? = null
+    /** The audiobook that's loaded. Then the playlist is that book alone, and Up Next waits. */
+    private var currentBookId: String? = null
+    /** Where a sleep timer set to "end of chapter" stops the book. */
+    private var sleepChapterEndMs = 0L
     private var pausedAt: Long = 0
     private var sleepJob: Job? = null
     private var sleepAt: Long = 0
@@ -155,7 +168,7 @@ class PlaybackService : MediaLibraryService() {
         val http = DefaultHttpDataSource.Factory().setUserAgent(Http.userAgent).setAllowCrossProtocolRedirects(true)
         val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http)).setLoadErrorHandlingPolicy(PatientLoading())
         exo = ExoPlayer.Builder(this, renderers)
-            .setMediaSourceFactory(sources)
+            .setMediaSourceFactory(BookSources(sources, books))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -214,6 +227,7 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         scope.launch { repo.movedElsewhere.collect { followOtherDevice(it) } }
+        scope.launch { books.movedElsewhere.collect { followPcInBook(it) } }
         scope.launch { savePositionLoop() }
         scope.launch { tickLoop() }
         scope.launch { observeAds() }
@@ -234,7 +248,7 @@ class PlaybackService : MediaLibraryService() {
         volumeKeeper.stop()
         // On the app's scope: this service's own scope is cancelled a few lines down, before a save could run.
         saveCurrentPosition((application as PodcastApp).appScope)
-        PlayerWidgets.saveState(this, currentEpisodeId, false, exo.currentPosition, exo.duration, offeredAd != null)
+        PlayerWidgets.saveState(this, currentEpisodeId, false, exo.currentPosition, exo.duration, offeredAd != null, bookId = currentBookId)
         PlayerWidgets.requestUpdate(this)
         session?.release()
         exo.release()
@@ -252,10 +266,18 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private suspend fun reconcile(queue: List<Long>) {
+        books.ready()
+        // The service starts with what was playing last, also when that was a book.
+        if (exo.mediaItemCount == 0) books.last?.let { id ->
+            val item = books.playable(id) ?: return@let
+            exo.setMediaItem(item, books.startAt(id))
+            exo.prepare()
+        }
         // Loading episodes suspends, and the player can move on meanwhile: go round again if it did.
         repeat(3) {
+            if (exo.currentMediaItem?.bookId != null) return
             val currentId = exo.currentMediaItem?.mediaId?.toLongOrNull()
-            val playlistIds = (0 until exo.mediaItemCount).map { exo.getMediaItemAt(it).mediaId.toLong() }
+            val playlistIds = (0 until exo.mediaItemCount).mapNotNull { exo.getMediaItemAt(it).mediaId.toLongOrNull() }
 
             // Nothing loaded, or what's loaded has finished and left Up Next while not playing:
             // load Up Next from its head, so "play" starts the next episode and not the finished one again.
@@ -265,7 +287,7 @@ class PlaybackService : MediaLibraryService() {
                 if (queue.isEmpty()) return
                 val first = repo.db.episodes().get(queue.first()) ?: return
                 val items = playables(queue)
-                if (exo.currentMediaItem?.mediaId?.toLongOrNull() != currentId) return@repeat
+                if (exo.currentMediaItem?.bookId != null || exo.currentMediaItem?.mediaId?.toLongOrNull() != currentId) return@repeat
                 // An episode added after everything finished waits for "play"; it doesn't start by itself.
                 if (finishedAndGone) exo.pause()
                 exo.setMediaItems(items, 0, if (first.played) 0 else first.positionMs)
@@ -339,6 +361,51 @@ class PlaybackService : MediaLibraryService() {
         if (queue.isEmpty()) exo.clearMediaItems() else reconcile(queue)
     }
 
+    /** The loaded book was played further, finished or removed elsewhere: a paused player moves with it. */
+    private suspend fun followPcInBook(id: String) {
+        if (id != currentBookId || exo.playWhenReady) return
+        val s = books.data.value.state(id)
+        if (s.status == BookStatus.FINISHED || !books.data.value.wanted(id)) { closeBook(); return }
+        heardSinceSave = false
+        silentSeek = true
+        exo.seekTo(s.positionMs)
+        updateWidgets()
+    }
+
+    /** Takes the book out of the player and puts Up Next back, waiting for "play". */
+    private suspend fun closeBook() {
+        val id = currentBookId ?: return
+        exo.pause()
+        // Stopped in the closing credits: that's finished.
+        val length = books.data.value.book(id)?.durationMs ?: 0
+        if (BookSync.nearEnd(exo.currentPosition, length)) {
+            heardSinceSave = false
+            books.change(id) { it.finished(System.currentTimeMillis()) }
+        }
+        putBookAway()
+    }
+
+    private suspend fun putBookAway() {
+        exo.clearMediaItems()
+        books.setLast(null)
+        withContext(Dispatchers.IO) { books.tidy() }
+        if (exo.mediaItemCount == 0) reconcile(repo.db.queue().ids())
+        if (app.podcastplayer.export.PhoneSync.enabled(settings.export)) app.podcastplayer.export.PcHelper.runNow(this)
+    }
+
+    /** The book ran to its end. */
+    private fun finishBook(id: String) {
+        heardSinceSave = false
+        books.change(id) { it.finished(System.currentTimeMillis()) }
+        clearSleepTimer()
+        scope.launch { putBookAway() }
+    }
+
+    private fun bookSpeed(id: String) = books.data.value.state(id).speed ?: settings.defaultSpeed
+
+    private fun saveBook(id: String, positionMs: Long) =
+        books.change(id) { it.heard(positionMs, books.data.value.book(id)?.durationMs ?: 0, SyncFiles.DEVICE_PHONE, System.currentTimeMillis()) }
+
     private suspend fun resolveQueueFrom(episodeId: Long): MediaSession.MediaItemsWithStartPosition {
         val queue = repo.db.queue().ids().let { q -> if (episodeId in q) q else listOf(episodeId) + q }
         val byId = queue.chunked(500).flatMap { repo.db.episodes().withPodcastByIds(it) }.associateBy { it.episode.id }
@@ -358,6 +425,12 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun saveCurrentPosition(on: CoroutineScope = scope) {
+        exo.currentMediaItem?.bookId?.let { id ->
+            if (!heardSinceSave) return
+            heardSinceSave = exo.isPlaying
+            saveBook(id, exo.currentPosition)
+            return
+        }
         val id = exo.currentMediaItem?.mediaId?.toLongOrNull() ?: return
         if (id == lastFinishedId || !heardSinceSave) return
         heardSinceSave = exo.isPlaying
@@ -424,6 +497,10 @@ class PlaybackService : MediaLibraryService() {
             delay(1000)
             if (!exo.isPlaying) continue
             if (++ticks % 30 == 0) updateWidgets()
+            if (currentBookId != null && sleepAt == END_OF_EPISODE && exo.currentPosition >= sleepChapterEndMs) {
+                exo.pause()
+                clearSleepTimer()
+            }
             val id = currentEpisodeId ?: continue
             exo.duration.takeIf { it > 0 }?.let { knownDurationMs = it }
             if (id != outroDoneFor && Trim.inOutro(exo.currentPosition, exo.duration, outroSec)) {
@@ -552,6 +629,8 @@ class PlaybackService : MediaLibraryService() {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val previous = currentEpisodeId
             val newId = mediaItem?.mediaId?.toLongOrNull()
+            val book = mediaItem?.bookId
+            val otherBook = book != currentBookId
             if (previous != null && previous != newId && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                 // The player is already on the next episode here, so its position and length are the
                 // new episode's: use where the old one actually ended.
@@ -566,9 +645,16 @@ class PlaybackService : MediaLibraryService() {
             // An episode finished a moment ago and started again counts as playing: its place is saved again.
             if (newId != previous && newId == lastFinishedId) lastFinishedId = null
             currentEpisodeId = newId
+            currentBookId = book
             repo.nowPlayingId = newId
             updateWidgets()
-            if (newId != previous) {
+            if (otherBook) {
+                // Not when the player is just empty for a moment.
+                if (mediaItem != null) books.setLast(book)
+                if (sleepAt == END_OF_EPISODE) sleepAt = 0
+                book?.let { exo.playbackParameters = PlaybackParameters(bookSpeed(it)) }
+            }
+            if (newId != previous || otherBook) {
                 autoEnd = null
                 knownDurationMs = 0
                 outroDoneFor = null
@@ -600,6 +686,7 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onPlaybackStateChanged(state: Int) {
             if (state == Player.STATE_ENDED) {
+                currentBookId?.let(::finishBook)
                 currentEpisodeId?.let { finishEpisode(it, exo.duration.takeIf { d -> d > 0 } ?: exo.currentPosition) }
                 if (sleepAt == END_OF_EPISODE) clearSleepTimer()
                 // Nothing left to play: without this the player still counts as playing, on the widget too.
@@ -651,6 +738,10 @@ class PlaybackService : MediaLibraryService() {
         override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
             val oldId = old.mediaItem?.mediaId?.toLongOrNull()
             val newId = new.mediaItem?.mediaId?.toLongOrNull()
+            val oldBook = old.mediaItem?.bookId
+            if (oldBook != null && oldBook != new.mediaItem?.bookId && heardSinceSave) saveBook(oldBook, old.positionMs)
+            // Straight from an episode to a book: the listening to the episode ends here.
+            if (oldId != null && new.mediaItem?.bookId != null && exo.playWhenReady) log(PlaybackEventType.PAUSE, oldId, pos = old.positionMs)
             if (oldId != null && oldId != newId && reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
                 autoEnd = oldId to old.positionMs
             }
@@ -659,7 +750,7 @@ class PlaybackService : MediaLibraryService() {
                 val pos = old.positionMs
                 scope.launch(Dispatchers.IO) { repo.db.episodes().savePosition(oldId, pos, System.currentTimeMillis()) }
             }
-            if (oldId != newId) heardSinceSave = exo.playWhenReady
+            if (old.mediaItem?.mediaId != new.mediaItem?.mediaId) heardSinceSave = exo.playWhenReady
             if (reason == Player.DISCONTINUITY_REASON_SEEK && oldId == newId && !silentSeek) {
                 val type = pendingSeekType ?: PlaybackEventType.SEEK
                 log(type, pos = old.positionMs, to = new.positionMs)
@@ -683,6 +774,8 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onPlaybackParametersChanged(params: PlaybackParameters) {
             log(PlaybackEventType.SPEED_CHANGE)
+            val book = currentBookId ?: return
+            if (params.speed != bookSpeed(book)) books.change(book) { it.copy(speed = params.speed, speedAt = System.currentTimeMillis()) }
         }
     }
 
@@ -691,7 +784,10 @@ class PlaybackService : MediaLibraryService() {
     private fun setSleepTimer(minutes: Int) {
         sleepJob?.cancel()
         when {
-            minutes == Commands.SLEEP_END_OF_EPISODE -> sleepAt = END_OF_EPISODE
+            minutes == Commands.SLEEP_END_OF_EPISODE -> {
+                sleepAt = END_OF_EPISODE
+                currentBookId?.let { books.data.value.book(it) }?.let { b -> sleepChapterEndMs = b.chapterEnd(b.chapterAt(exo.currentPosition)) }
+            }
             minutes <= 0 -> sleepAt = 0
             else -> {
                 sleepAt = System.currentTimeMillis() + minutes * 60_000L
@@ -729,7 +825,7 @@ class PlaybackService : MediaLibraryService() {
         // and "Skip ad" while an ad plays.
         val clip = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
             .setCustomIconResId(R.drawable.ic_w_clip)
-            .setDisplayName("Clip last 30 seconds")
+            .setDisplayName(if (currentBookId != null) "Bookmark" else "Clip last 30 seconds")
             .setSessionCommand(Commands.clipLast)
             .build()
         val buttons = if (offeredAd != null) listOf(
@@ -750,7 +846,7 @@ class PlaybackService : MediaLibraryService() {
     /** Tells the home-screen widgets what's playing; throttled so a burst of events is one redraw. */
     private fun updateWidgets() {
         if (!::exo.isInitialized) return
-        PlayerWidgets.saveState(this, currentEpisodeId, exo.isPlaying || exo.playWhenReady, exo.currentPosition, exo.duration, offeredAd != null, exo.playbackParameters.speed)
+        PlayerWidgets.saveState(this, currentEpisodeId, exo.isPlaying || exo.playWhenReady, exo.currentPosition, exo.duration, offeredAd != null, exo.playbackParameters.speed, currentBookId)
         val now = System.currentTimeMillis()
         if (now - lastWidgetUpdate < 700) {
             scope.launch {
@@ -768,6 +864,12 @@ class PlaybackService : MediaLibraryService() {
 
     /** Saves the last [seconds] heard as a clip, from the notification, car, watch or widget. */
     private fun clipLast(seconds: Int) {
+        currentBookId?.let { book ->
+            val at = exo.currentPosition
+            books.change(book) { it.withMark(at, System.currentTimeMillis()) }
+            Toast.makeText(this, "Bookmark saved", Toast.LENGTH_SHORT).show()
+            return
+        }
         val id = currentEpisodeId ?: return
         val end = exo.currentPosition
         val start = (end - seconds * 1000L).coerceAtLeast(0)
@@ -864,6 +966,15 @@ class PlaybackService : MediaLibraryService() {
                 Commands.SLEEP -> setSleepTimer(args.getInt(Commands.ARG_MINUTES, 0))
                 Commands.SKIP_AD -> skipAd()
                 Commands.UNDO_AD_SKIP -> undoAdSkip()
+                Commands.CLOSE_BOOK -> scope.launch { closeBook() }
+                Commands.BOOK_STATUS -> currentBookId?.let { id ->
+                    val status = BookStatus.entries.firstOrNull { it.name == args.getString(Commands.ARG_STATUS) } ?: return@let
+                    // What was set by hand counts, not the place it was paused at.
+                    heardSinceSave = false
+                    exo.pause()
+                    books.change(id) { it.with(status, System.currentTimeMillis()) }
+                    scope.launch { putBookAway() }
+                }
                 Commands.CLIP_LAST -> clipLast(args.getInt(Commands.ARG_SECONDS, 30))
                 Commands.NEXT_EPISODE -> {
                     currentEpisodeId?.let { id ->
@@ -894,6 +1005,7 @@ class PlaybackService : MediaLibraryService() {
             browser: MediaSession.ControllerInfo,
             mediaId: String,
         ): ListenableFuture<LibraryResult<MediaItem>> = scope.future {
+            BookStore.idOf(mediaId)?.let { b -> books.ready(); books.playable(b) }?.let { return@future LibraryResult.ofItem(it, null) }
             val id = mediaId.toLongOrNull()
             val e = id?.let { repo.db.episodes().getWithPodcast(it) }
             if (e != null) LibraryResult.ofItem(MediaItems.playable(e), null)
@@ -909,13 +1021,19 @@ class PlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = scope.future {
             val items: List<MediaItem> = when (parentId) {
-                MediaItems.ROOT -> listOf(
+                MediaItems.ROOT -> listOfNotNull(
                     MediaItems.folder(MediaItems.UP_NEXT, "Up Next"),
                     MediaItems.folder(MediaItems.LATEST, "New episodes"),
+                    // A car shows four at the top: with books on the phone, "Downloaded" is under Playlists.
+                    if (anyBooks()) MediaItems.folder(MediaItems.BOOKS, "Audiobooks") else null,
                     MediaItems.folder(MediaItems.PLAYLISTS, "Playlists"),
-                    MediaItems.folder(MediaItems.DOWNLOADED, "Downloaded"),
+                    if (anyBooks()) null else MediaItems.folder(MediaItems.DOWNLOADED, "Downloaded"),
                 )
-                MediaItems.PLAYLISTS -> repo.db.playlists().all().map { MediaItems.folder(MediaItems.playlistId(it.id), it.name) }
+                MediaItems.BOOKS -> books.data.value.let { d ->
+                    BookShelf.arrange(d.books.filter { it.id in d.have }, d.states).flatMap { it.books }.mapNotNull { books.playable(it.id) }
+                }
+                MediaItems.PLAYLISTS -> listOfNotNull(if (anyBooks()) MediaItems.folder(MediaItems.DOWNLOADED, "Downloaded") else null) +
+                    repo.db.playlists().all().map { MediaItems.folder(MediaItems.playlistId(it.id), it.name) }
                 MediaItems.UP_NEXT -> playables(repo.db.queue().ids())
                 MediaItems.LATEST -> repo.db.episodes().latest(50).filter { !it.episode.played }.map(MediaItems::playable)
                 MediaItems.DOWNLOADED -> repo.db.episodes().downloaded().map(MediaItems::playable)
@@ -943,6 +1061,11 @@ class PlaybackService : MediaLibraryService() {
             startIndex: Int,
             startPositionMs: Long,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future {
+            BookStore.idOf(mediaItems.firstOrNull()?.mediaId)?.let { book ->
+                books.ready()
+                val item = books.playable(book) ?: return@future MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0)
+                return@future MediaSession.MediaItemsWithStartPosition(listOf(item), 0, if (startPositionMs == C.TIME_UNSET) books.startAt(book) else startPositionMs)
+            }
             val id = mediaItems.getOrNull(startIndex.coerceAtLeast(0))?.mediaId?.toLongOrNull()
                 ?: mediaItems.firstOrNull()?.mediaId?.toLongOrNull()
             if (id == null) {
@@ -959,9 +1082,16 @@ class PlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             isForPlayback: Boolean,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future {
+            books.ready()
+            books.last?.let { id -> books.playable(id)?.let { return@future MediaSession.MediaItemsWithStartPosition(listOf(it), 0, books.startAt(id)) } }
             val head = repo.db.queue().ids().firstOrNull()
             if (head == null) MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0) else resolveQueueFrom(head)
         }
+    }
+
+    private suspend fun anyBooks(): Boolean {
+        books.ready()
+        return books.data.value.have.isNotEmpty()
     }
 
     private suspend fun playlistItems(id: Long): List<MediaItem> {

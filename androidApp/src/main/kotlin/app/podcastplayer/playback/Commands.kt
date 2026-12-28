@@ -12,10 +12,15 @@ object Commands {
     /** Saves the last [ARG_SECONDS] (default 30) as a clip. */
     const val CLIP_LAST = "app.podcastplayer.CLIP_LAST"
     const val ARG_SECONDS = "seconds"
+    /** Takes a loaded audiobook out of the player. */
+    const val CLOSE_BOOK = "app.podcastplayer.CLOSE_BOOK"
+    /** Marks the loaded audiobook finished or not started ([ARG_STATUS], a BookStatus name) and takes it out of the player. */
+    const val BOOK_STATUS = "app.podcastplayer.BOOK_STATUS"
+    const val ARG_STATUS = "status"
 
     const val ARG_MINUTES = "minutes"
 
-    /** Sleep timer: minutes > 0 sets a timer, 0 cancels, [SLEEP_END_OF_EPISODE] stops at the end of this episode. */
+    /** Sleep timer: minutes > 0 sets a timer, 0 cancels, [SLEEP_END_OF_EPISODE] stops at the end of this episode (or of a book's chapter). */
     const val SLEEP_END_OF_EPISODE = -1
 
     const val EXTRA_SLEEP_AT = "sleepAt"
@@ -34,5 +39,7 @@ object Commands {
     val nextEpisode = SessionCommand(NEXT_EPISODE, Bundle.EMPTY)
     val undoAdSkip = SessionCommand(UNDO_AD_SKIP, Bundle.EMPTY)
     val clipLast = SessionCommand(CLIP_LAST, Bundle.EMPTY)
-    val all = listOf(sleep, skipAd, nextEpisode, undoAdSkip, clipLast)
+    val closeBook = SessionCommand(CLOSE_BOOK, Bundle.EMPTY)
+    val bookStatus = SessionCommand(BOOK_STATUS, Bundle.EMPTY)
+    val all = listOf(sleep, skipAd, nextEpisode, undoAdSkip, clipLast, closeBook, bookStatus)
 }

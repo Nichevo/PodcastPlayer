@@ -14,6 +14,7 @@ object MediaItems {
     const val LATEST = "latest"
     const val DOWNLOADED = "downloaded"
     const val PLAYLISTS = "playlists"
+    const val BOOKS = "books"
     private const val PLAYLIST_PREFIX = "playlist:"
 
     fun playlistId(id: Long) = PLAYLIST_PREFIX + id

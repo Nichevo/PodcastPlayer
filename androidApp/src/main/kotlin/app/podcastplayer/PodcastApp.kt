@@ -1,6 +1,7 @@
 package app.podcastplayer
 
 import android.app.Application
+import app.podcastplayer.books.BookStore
 import app.podcastplayer.data.AppDatabase
 import app.podcastplayer.diagnostics.CrashLog
 import app.podcastplayer.data.Repository
@@ -26,12 +27,15 @@ class PodcastApp : Application() {
         private set
     lateinit var player: PlayerConnection
         private set
+    lateinit var books: BookStore
+        private set
 
     override fun onCreate() {
         super.onCreate()
         CrashLog.install(this)
         repository = Repository(this, AppDatabase.build(this), SettingsStore(this))
         player = PlayerConnection(this)
+        books = BookStore(this, appScope)
         Downloads.schedulePeriodicSync(this)
         appScope.launch { Exports.schedule(this@PodcastApp, repository.settings.current().export) }
         repairImportedPlayedOnce()

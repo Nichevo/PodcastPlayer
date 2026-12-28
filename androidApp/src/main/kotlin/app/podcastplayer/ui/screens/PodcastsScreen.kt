@@ -21,6 +21,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.ContentCut
@@ -82,6 +83,7 @@ fun PodcastsScreen(
     tidyBytes: Long = 0,
     onTidy: () -> Unit = {},
     onHideTidy: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var folder by rememberSaveable { mutableStateOf<String?>(null) }
@@ -124,11 +126,16 @@ fun PodcastsScreen(
                         }
                     }
                 }
-                IconButton(onClick = onOpenStats) { Icon(Icons.Filled.BarChart, "Listening stats") }
                 IconButton(onClick = onSearchTranscripts) { Icon(Icons.Filled.Search, "Search transcripts") }
+                IconButton(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, "Settings") }
                 Box {
                     IconButton(onClick = { moreOpen = true }) { Icon(Icons.Filled.MoreVert, "More") }
                     DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Listening stats") },
+                            leadingIcon = { Icon(Icons.Filled.BarChart, null) },
+                            onClick = { moreOpen = false; onOpenStats() },
+                        )
                         DropdownMenuItem(
                             text = { Text("Clips") },
                             leadingIcon = { Icon(Icons.Filled.ContentCut, null) },

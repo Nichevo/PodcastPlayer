@@ -20,6 +20,7 @@ import okhttp3.OkHttpClient
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 
@@ -209,6 +210,21 @@ class DropboxTarget(private val appKey: String, private val refreshToken: String
                 .build()
         }
         return if (missing) null else text
+    }
+
+    /** Fetches a bigger file into [to]; false when it isn't there. */
+    suspend fun download(path: String, to: File): Boolean = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(DOWNLOAD)
+            .header("Authorization", "Bearer ${token()}")
+            .header("Dropbox-API-Arg", DropboxAuth.asciiJson("{\"path\":${DropboxAuth.jsonString("/$path")}}"))
+            .post(ByteArray(0).toRequestBody(OCTETS))
+            .build()
+        Http.downloadClient.newCall(req).execute().use { resp ->
+            if (resp.code == 409) return@withContext false
+            if (!resp.isSuccessful) throw IOException("Dropbox: HTTP ${resp.code}")
+            to.outputStream().use { out -> resp.body.byteStream().use { it.copyTo(out) } }
+            true
+        }
     }
 
     /** Paths of the files directly in [folder]; empty when the folder isn't there yet. */

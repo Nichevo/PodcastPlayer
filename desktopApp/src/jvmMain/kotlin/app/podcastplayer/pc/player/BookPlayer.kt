@@ -29,6 +29,8 @@ class BookPlayer(
     private val books: Books,
     private val scope: CoroutineScope,
     private val turn: Turn = Turn(),
+    /** For books without a speed of their own. */
+    private val usualSpeed: () -> Float = { 1f },
     /** Asked to sync when you stop, so the phone knows soon. */
     private val onPause: () -> Unit = {},
 ) {
@@ -63,11 +65,11 @@ class BookPlayer(
     fun play(id: String) {
         if (_now.value.book?.id == id) { toggle(); return }
         val b = books.book(id) ?: return
-        if (_now.value.book != null) pause()
+        if (_now.value.book != null) leave()
         _now.value = BookNow(b)
         val s = books.data.value.state(id)
         turn.take(Turn.Who.BOOK)
-        open(b, if (s.status == BookStatus.FINISHED) 0 else s.positionMs, s.speed ?: 1f, play = true)
+        open(b, if (s.status == BookStatus.FINISHED) 0 else s.positionMs, s.speed ?: usualSpeed(), play = true)
         keep()
     }
 
@@ -104,7 +106,6 @@ class BookPlayer(
         if (was) {
             wasPlaying = false
             keep()
-            if (BookSync.nearEnd(position(), b.durationMs)) books.change(b.id) { it.finished(System.currentTimeMillis()) }
             onPause()
         }
         publish()
@@ -157,9 +158,16 @@ class BookPlayer(
     /** Puts the book away: the podcasts have the player bar again. */
     @Synchronized
     fun close() {
-        pause()
+        leave()
         audio.close()
         _now.value = BookNow()
+    }
+
+    /** Stopped in the closing credits, and not coming back to them: that's finished. */
+    private fun leave() {
+        val b = _now.value.book ?: return
+        pause()
+        if (audio.state.value.source != null && BookSync.nearEnd(position(), b.durationMs)) books.change(b.id) { it.finished(System.currentTimeMillis()) }
     }
 
     private fun keep() {

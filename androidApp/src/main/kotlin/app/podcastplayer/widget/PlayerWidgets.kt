@@ -45,9 +45,10 @@ object PlayerWidgets {
     private const val PREFS = "widget_state"
 
     /** Called by the playback service whenever playback changes. Cheap: a few prefs writes. */
-    fun saveState(context: Context, episodeId: Long?, playing: Boolean, positionMs: Long, durationMs: Long, inAd: Boolean, speed: Float = 0f) {
+    fun saveState(context: Context, episodeId: Long?, playing: Boolean, positionMs: Long, durationMs: Long, inAd: Boolean, speed: Float = 0f, bookId: String? = null) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
             putLong("episode", episodeId ?: 0)
+            putString("book", bookId)
             putBoolean("playing", playing)
             putLong("position", positionMs.coerceAtLeast(0))
             putLong("duration", durationMs.takeIf { it > 0 } ?: 0)
@@ -83,6 +84,13 @@ object PlayerWidgets {
         val usual = podcast?.speed ?: settings.defaultSpeed
         val speed = (if (loaded != null) prefs.getFloat("speed", usual) else usual).takeIf { it > 0f } ?: 1f
 
+        val books = app.books
+        books.ready()
+        val book = prefs.getString("book", null)?.let { books.data.value.book(it) }
+        val bookRow = book?.let { b ->
+            val left = ((b.durationMs - prefs.getLong("position", 0)) / 1000).coerceAtLeast(0)
+            WidgetEpisode(0, b.title, b.author, "${b.author} · ${Durations.short((left / prefs.getFloat("speed", 1f).coerceAtLeast(0.5f)).toLong())} left", bookArt(books.cover(b.id)))
+        }
         val currentRow = current?.let { e ->
             val leftSec = ((durationMs - positionMs) / 1000).coerceAtLeast(0)
             val parts = buildList {
@@ -93,7 +101,8 @@ object PlayerWidgets {
             WidgetEpisode(e.episode.id, e.episode.title, e.podcastTitle, parts.joinToString(" · "), art(context, e.artworkUrl, 192))
         }
 
-        val rest = queue.filter { it != current?.episode?.id }
+        // With a book loaded, all of Up Next is still to come.
+        val rest = queue.filter { book != null || it != current?.episode?.id }
         val rows = if (upNextRows > 0) {
             rest.take(upNextRows).mapNotNull { id -> repo.db.episodes().getWithPodcast(id) }.map { e ->
                 val len = e.episode.durationSec?.let { Durations.short((it * 1000 - e.episode.positionMs).coerceAtLeast(0) / 1000) }
@@ -102,15 +111,17 @@ object PlayerWidgets {
         } else emptyList()
 
         WidgetData(
-            current = currentRow,
-            isPlaying = playing,
-            progress = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
+            current = bookRow ?: currentRow,
+            isPlaying = if (book != null) prefs.getBoolean("playing", false) else playing,
+            progress = if (book != null) (prefs.getLong("position", 0).toFloat() / book.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f) else if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
             inAd = loaded != null && prefs.getBoolean("inAd", false),
-            resume = loaded == null && current != null,
+            resume = book == null && loaded == null && current != null,
             upNext = rows,
             upNextCount = rest.size,
         )
     }
+
+    private fun bookArt(f: File?): Bitmap? = f?.let { runCatching { BitmapFactory.decodeFile(it.path)?.let { b -> Bitmap.createScaledBitmap(b, 192, 192, true) } }.getOrNull() }
 
     /** Small artwork for the widget, cached on disk. Widgets can't load images themselves. */
     private fun art(context: Context, url: String?, sizePx: Int): Bitmap? {
