@@ -64,6 +64,10 @@ import app.podcastplayer.core.pc.LlmPass
 import app.podcastplayer.core.pc.PcJob
 import app.podcastplayer.core.pc.PcReason
 import app.podcastplayer.core.sync.SyncEpisode
+import app.podcastplayer.pc.player.BookDesk
+import app.podcastplayer.pc.player.BookPlayer
+import app.podcastplayer.pc.player.BookServer
+import app.podcastplayer.pc.player.Books
 import app.podcastplayer.pc.player.Discover
 import app.podcastplayer.pc.player.Library
 import app.podcastplayer.pc.player.Picker
@@ -78,6 +82,7 @@ import app.podcastplayer.pc.player.PlayerPrefs
 import app.podcastplayer.pc.player.Sound
 import app.podcastplayer.pc.player.StatsData
 import app.podcastplayer.pc.player.SyncLoop
+import app.podcastplayer.pc.player.Turn
 import app.podcastplayer.pc.player.Typing
 import app.podcastplayer.pc.player.typing
 import app.podcastplayer.pc.player.VideoServer
@@ -125,10 +130,19 @@ private fun runApp() = application {
     val scope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
     val library = remember { Library() }
     val syncRef = remember { arrayOfNulls<SyncLoop>(1) }
-    val player = remember { Player(library, scope) { syncRef[0]?.soon() } }
+    val turn = remember { Turn(scope) }
+    val player = remember { Player(library, scope, turn) { syncRef[0]?.soon() } }
+    val desk = remember {
+        val books = Books()
+        val server = BookServer(books)
+        books.server = server::info
+        books.rescan { syncRef[0]?.soon() }
+        books.watchSeries()
+        BookDesk(books, BookPlayer(books, scope, turn, { library.data.value.phone?.defaultSpeed ?: 1f }) { syncRef[0]?.soon() }, server, turn) { syncRef[0]?.soon() }
+    }
     val statsData = remember { StatsData() }
     val sync = remember {
-        SyncLoop(library, { engine.ui.value.config }, { player.playingKey }, statsData).also { syncRef[0] = it; it.start(scope) }
+        SyncLoop(library, { engine.ui.value.config }, { player.playingKey }, statsData, books = desk.books::sync).also { syncRef[0] = it; it.start(scope) }
     }
     val news = remember { NewEpisodes(library).also { it.start(scope) } }
     val videos = remember { Videos(library).also { it.start(scope) } }
@@ -182,6 +196,7 @@ private fun runApp() = application {
     var visible by remember { mutableStateOf(true) }
     val ui by engine.ui.collectAsState()
     val now by player.now.collectAsState()
+    val bookNow by desk.player.now.collectAsState()
     val icon = remember { AppIcon() }
 
     val windowState = rememberWindowState(size = DpSize(1360.dp, 860.dp))
@@ -201,6 +216,8 @@ private fun runApp() = application {
         withContext(Dispatchers.IO) {
             dock.stop()
             player.close()
+            desk.player.close()
+            desk.server.stop()
             launch { engine.stopAll() }
             // Where you got to, for the phone.
             sync.last(5_000)
@@ -215,7 +232,8 @@ private fun runApp() = application {
         menu = {
             Item("Open", onClick = { show() })
             Item("Hide to tray", onClick = { visible = false })
-            if (now.episode != null) Item(if (now.playing) "Pause" else "Play", onClick = { player.toggle() })
+            if (bookNow.book != null && desk.inFront) Item(if (bookNow.playing) "Pause" else "Play", onClick = { desk.player.toggle() })
+            else if (now.episode != null) Item(if (now.playing) "Pause" else "Play", onClick = { player.toggle() })
             Item(if (ui.config.paused) "Resume processing" else "Pause processing", onClick = { engine.setConfig { it.copy(paused = !it.paused) } })
             Item("Quit", onClick = { quitting = true })
         },
@@ -228,7 +246,7 @@ private fun runApp() = application {
         title = "PodcastPlayer",
         icon = icon,
         state = windowState,
-        onKeyEvent = { ev -> ev.type == KeyEventType.KeyDown && shortcut(ev, player) },
+        onKeyEvent = { ev -> ev.type == KeyEventType.KeyDown && shortcut(ev, player, desk) },
     ) {
         // Open from the tray, and a second start, also bring it out from behind other windows.
         LaunchedEffect(raised) { if (raised > 0) { window.toFront(); window.requestFocus() } }
@@ -239,7 +257,7 @@ private fun runApp() = application {
                 else -> null
             }
             PlayerApp(
-                library, player, sync, news, statsData, videos, videoServer, discover, youtube, label,
+                library, player, sync, news, statsData, videos, videoServer, discover, youtube, desk, ui.config.dropboxConnected, label,
                 processing = { HelperScreen(engine, ui) },
                 settings = { SettingsScreen(engine, ui, youtube) },
             )
@@ -251,8 +269,19 @@ private fun runApp() = application {
  * Player keys (when no text box has them): Space play/pause, ← / → back 15 s / on 30 s,
  * Shift+← / Shift+→ slower / faster.
  */
-private fun shortcut(ev: KeyEvent, player: Player): Boolean {
-    if (ev.isCtrlPressed || ev.isAltPressed || ev.isMetaPressed || Typing.active || player.now.value.episode == null) return false
+private fun shortcut(ev: KeyEvent, player: Player, desk: BookDesk): Boolean {
+    if (ev.isCtrlPressed || ev.isAltPressed || ev.isMetaPressed || Typing.active) return false
+    if (desk.inFront) {
+        val book = desk.player
+        when (ev.key) {
+            Key.Spacebar -> book.toggle()
+            Key.DirectionLeft -> if (ev.isShiftPressed) book.nudgeSpeed(up = false) else book.skip(-Prefs.value.skipBackSec * 1000L)
+            Key.DirectionRight -> if (ev.isShiftPressed) book.nudgeSpeed(up = true) else book.skip(Prefs.value.skipForwardSec * 1000L)
+            else -> return false
+        }
+        return true
+    }
+    if (player.now.value.episode == null) return false
     when (ev.key) {
         Key.Spacebar -> player.toggle()
         Key.DirectionLeft -> if (ev.isShiftPressed) player.nudgeSpeed(up = false) else player.skip(-Prefs.value.skipBackSec * 1000L)

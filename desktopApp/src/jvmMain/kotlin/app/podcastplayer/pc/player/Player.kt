@@ -35,7 +35,7 @@ data class NowPlaying(
  */
 val SPEEDS = listOf(0.8f, 1f, 1.2f, 1.5f, 1.7f, 1.8f, 1.9f, 2f, 2.1f, 2.2f, 2.3f, 2.5f, 2.75f, 3f)
 
-class Player(private val lib: Library, private val scope: CoroutineScope, private val onPause: () -> Unit) {
+class Player(private val lib: Library, private val scope: CoroutineScope, private val turn: Turn = Turn(), private val onPause: () -> Unit) {
     private val audio = AudioEngine()
     private val _now = MutableStateFlow(NowPlaying())
     val now: StateFlow<NowPlaying> = _now
@@ -49,7 +49,14 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
             audio.load(Offline.source(e.key, e.audioUrl), e.positionMs, lib.speedFor(e), play = false)
             publish(e)
         }
+        turn.onChange { giveWay() }
         scope.launch { tick() }
+    }
+
+    /** An audiobook was started. (Videos have a say of their own: [videoTurn].) */
+    @Synchronized
+    private fun giveWay() {
+        if (turn.holder == Turn.Who.BOOK && audio.state.value.playing) toggle()
     }
 
     val playingKey: String? get() = _now.value.episode?.key?.takeIf { _now.value.playing }
@@ -130,6 +137,7 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
         val start = if (fresh.played) 0 else fresh.positionMs
         val speed = lib.speedFor(fresh)
         handledEnd = false
+        turn.take(Turn.Who.PODCAST)
         audio.load(Offline.source(fresh.key, fresh.audioUrl), start, speed, play = true)
         lib.setNowPlaying(fresh.key)
         lib.pinToTop(fresh.key)
@@ -148,6 +156,7 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
             onPause()
         } else {
             handledEnd = false
+            turn.take(Turn.Who.PODCAST)
             // The offline copy may have come in while this was streaming (or gone since): play what's there now.
             val s = audio.state.value
             val source = Offline.source(e.key, e.audioUrl)
@@ -202,7 +211,9 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
     fun videoTurn(key: String, playing: Boolean): Boolean {
         val was = videoPlays(key)
         if (playing) videoPlayedAt[key] = System.currentTimeMillis() else videoPlayedAt.remove(key)
-        if (!playing || !audio.state.value.playing) return false
+        if (!playing) return false
+        if (!was) turn.take(Turn.Who.VIDEO) else if (turn.holder == Turn.Who.BOOK) return true
+        if (!audio.state.value.playing) return false
         if (!was) toggle()
         return was
     }

@@ -1,5 +1,8 @@
 package app.podcastplayer.playback
 
+import app.podcastplayer.books.BookStore
+import app.podcastplayer.books.bookId
+import app.podcastplayer.core.books.BookStatus
 import app.podcastplayer.diagnostics.CrashLog
 import android.content.ComponentName
 import android.content.Context
@@ -24,6 +27,8 @@ import kotlinx.coroutines.launch
 data class PlayerUiState(
     val connected: Boolean = false,
     val episodeId: Long? = null,
+    /** The audiobook that's loaded, if it isn't an episode. */
+    val bookId: String? = null,
     val title: String = "",
     val podcastTitle: String = "",
     val artworkUrl: String? = null,
@@ -113,6 +118,7 @@ class PlayerConnection(private val context: Context) {
         _state.value = _state.value.copy(
             connected = true,
             episodeId = c.currentMediaItem?.mediaId?.toLongOrNull(),
+            bookId = c.currentMediaItem?.bookId,
             title = md.title?.toString() ?: "",
             podcastTitle = md.artist?.toString() ?: "",
             artworkUrl = md.artworkUri?.toString(),
@@ -144,6 +150,25 @@ class PlayerConnection(private val context: Context) {
         c.prepare()
         c.play()
     }
+
+    /** Plays an audiobook that's on the phone, from where you left it or from [atMs]. */
+    fun playBook(id: String, atMs: Long? = null) = withController { c ->
+        if (c.currentMediaItem?.bookId == id) {
+            atMs?.let { c.seekTo(it) }
+        } else {
+            val item = MediaItem.Builder().setMediaId(BookStore.MEDIA + id).build()
+            if (atMs != null) c.setMediaItem(item, atMs) else c.setMediaItem(item)
+        }
+        if (c.playbackState == Player.STATE_IDLE || c.currentMediaItem?.bookId != id) c.prepare()
+        c.play()
+        publish()
+    }
+
+    /** Puts a loaded audiobook away; Up Next is loaded again, waiting for "play". */
+    fun closeBook() = send(Commands.closeBook)
+
+    /** Marks the loaded book finished or not started, and puts it away. */
+    fun bookStatus(status: BookStatus) = send(Commands.bookStatus, Bundle().apply { putString(Commands.ARG_STATUS, status.name) })
 
     fun togglePlayPause() = withController(loaded = true) { c ->
         if (c.going) c.pause() else if (c.mediaItemCount > 0) {

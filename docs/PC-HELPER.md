@@ -221,8 +221,39 @@ To share one listening life with the phone, turn on **Sync with the PC player** 
 | `sync/phone.json` | phone | Subscriptions, Up Next, and the state of Up Next and recently played episodes |
 | `sync/pc.json` | PC | The PC's Up Next, episode states, and its listening events |
 | `sync/listening-log.json.gz` | phone | The whole listening history, for the PC's stats pages |
+| `sync/books.json`, `sync/book-covers.zip` | PC | The audiobooks it found (no file names or folders), their series, what the Goodreads file says about them, and small covers |
+| `sync/books-pc.json` | PC | Place, status and bookmarks of each book, which ones should be on the phone, and how the phone reaches the PC at home |
+| `sync/books-phone.json` | phone | The same from the phone's side, and which books it has |
 
 Each episode state and the Up Next list carry the time they last changed on that device; the newer
 one wins. Listening on the PC is copied into the phone's history, so stats include it. The phone
 syncs when playback pauses, when the app opens and every half hour; the PC every minute and a few
 seconds after a pause or an Up Next change. Either works alone when the other is off.
+
+## Audiobooks
+
+The Audiobooks page finds books in any number of folders (**Book folders**). A Libation library in
+its usual place is found by itself. The files are only read, never changed.
+
+- An `.m4b` is one book. Other files (`.mp3`, `.m4a`, `.flac`, `.ogg`, `.opus`) in one folder, with
+  its `CD 1`, `CD 2` folders, are one book in parts, unless their album names differ. Loose files at
+  the top of a chosen folder are a book each. Audible's locked files (`.aax`, `.aaxc`) are counted
+  but can't be played.
+- Title, author, narrator, series, chapters and cover come from the files. A folder on a drive that's
+  switched off keeps its books on the page.
+- **Series** shows each series with the books you have, the ones you don't, and what's new or
+  coming. The lists come from Audible's public catalogue: it gets the books' Audible numbers (or
+  title and author), without an account, once a day for new books and once a week for the series.
+  It can be switched off under **Book folders**.
+- **Paper** ticks a book you have in print, also one that isn't in the library.
+- **From Goodreads** marks books finished from the file that Goodreads gives under My Books › Import
+  and export › Export Library. The matches are shown first, and only the ticked ones are marked.
+- **Send to phone** is per book; nothing goes by itself. The phone fetches the file straight from the
+  PC, so both have to be on the same network with this app running. The app opens a port (47812 when
+  it's free) only once a book is to be sent. Windows may then ask about its firewall: allow private
+  networks. Every request is signed with a secret the two share through Dropbox, and only books
+  chosen for the phone are given out.
+- Place and status go through Dropbox with the rest. For each book the newest place wins; bookmarks
+  from both sides are kept.
+- Podcasts, audiobooks and videos don't play at the same time. While a book is loaded the player bar
+  and the keys are the book's; ✕ puts it away.

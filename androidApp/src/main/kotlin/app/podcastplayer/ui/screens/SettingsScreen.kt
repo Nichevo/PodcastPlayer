@@ -193,6 +193,7 @@ fun SettingsScreen(
     onForgetVolume: (String) -> Unit = {},
     onForgetAllVolumes: () -> Unit = {},
     onShowCrashReport: () -> Unit = {},
+    onBack: () -> Unit = {},
 ) {
     var pageName by rememberSaveable { mutableStateOf<String?>(null) }
     val page = pageName?.let { n -> SettingsPage.entries.firstOrNull { it.name == n } }
@@ -206,6 +207,7 @@ fun SettingsScreen(
             transcribedCount = transcribedCount,
             volumes = rememberedVolumes.size,
             onOpen = { pageName = it.name },
+            onBack = onBack,
         )
         return
     }
@@ -272,6 +274,7 @@ private fun SettingsHome(
     transcribedCount: Int,
     volumes: Int,
     onOpen: (SettingsPage) -> Unit,
+    onBack: () -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     val d = settings.download
@@ -310,7 +313,7 @@ private fun SettingsHome(
         SettingsPage.HELP to "Crash report · version ${BuildConfig.VERSION_NAME}",
     )
     Column(Modifier.fillMaxSize()) {
-        TopAppBar(title = { Text("Settings") })
+        TopAppBar(title = { Text("Settings") }, navigationIcon = { BackButton(onBack) })
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
             TextField(
                 value = query,

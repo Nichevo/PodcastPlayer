@@ -70,13 +70,15 @@ class Dropbox(private val appKey: String, private val refreshToken: String) {
         }
     }
 
-    fun write(path: String, text: String) {
+    fun write(path: String, text: String) = write(path, text.toByteArray())
+
+    fun write(path: String, bytes: ByteArray) {
         send { tok ->
             HttpRequest.newBuilder(URI(DropboxAuth.UPLOAD))
                 .header("Authorization", "Bearer $tok")
                 .header("Dropbox-API-Arg", DropboxAuth.uploadArg("/$path"))
                 .header("Content-Type", "application/octet-stream")
-                .POST(HttpRequest.BodyPublishers.ofByteArray(text.toByteArray()))
+                .POST(HttpRequest.BodyPublishers.ofByteArray(bytes))
         }.text()
     }
 

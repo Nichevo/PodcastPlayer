@@ -176,7 +176,8 @@ fun EpisodeMenu(e: SyncEpisode, content: @Composable () -> Unit) {
 }
 
 enum class Tab(val label: String) {
-    UP_NEXT("Up Next"), NEW("New"), VIDEOS("Videos"), PODCASTS("Podcasts"), DISCOVER("Discover"),
+    UP_NEXT("Up Next"), NEW("New"), VIDEOS("Videos"), PODCASTS("Podcasts"),
+    AUDIOBOOKS("Audiobooks"), DISCOVER("Discover"),
     HISTORY("History"), STATS("Stats"), PROCESSING("Processing"), SETTINGS("Settings"),
 }
 
@@ -192,6 +193,8 @@ fun PlayerApp(
     videoServer: VideoServer,
     discover: Discover,
     youtube: YouTube,
+    desk: BookDesk,
+    dropboxConnected: Boolean,
     processingLabel: String?,
     processing: @Composable () -> Unit,
     settings: @Composable () -> Unit,
@@ -199,6 +202,8 @@ fun PlayerApp(
     val scope = rememberCoroutineScope()
     val data by lib.data.collectAsState()
     val now by player.now.collectAsState()
+    val bookNow by desk.player.now.collectAsState()
+    val bookData by desk.books.data.collectAsState()
     val syncStatus by sync.status.collectAsState()
     val newState by news.state.collectAsState()
     var tab by remember { mutableStateOf(Tab.UP_NEXT) }
@@ -262,7 +267,7 @@ fun PlayerApp(
     CompositionLocalProvider(LocalEpisodeActions provides actions) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(Modifier.weight(1f).fillMaxWidth()) {
-            Nav(tab, data, newState, processingLabel, syncStatus) {
+            Nav(tab, data, bookData.books.size, newState, processingLabel, syncStatus) {
                 tab = it
                 if (it == Tab.PODCASTS || it == Tab.DISCOVER) podcast = null
                 if (it == Tab.STATS) { recapYear = null; selected = null }
@@ -281,6 +286,7 @@ fun PlayerApp(
                         if (p == null) PodcastsPage(data.podcasts) { podcast = it }
                         else key(p.feedUrl) { PodcastPage(p, lib, now, onBack = { podcast = null }, onSelect = { select(it) }, onPlay = { player.play(it) }, sync = sync) }
                     }
+                    Tab.AUDIOBOOKS -> BooksPage(desk, dropboxConnected)
                     Tab.STATS -> {
                         val y = recapYear
                         if (y != null) RecapScreen(statsState.stats, y, onBack = { recapYear = null }, onOpenEpisode = ::openFromStats)
@@ -313,7 +319,7 @@ fun PlayerApp(
                     )
                 }
             }
-            if (tab != Tab.PROCESSING && tab != Tab.SETTINGS && paneKey != null && ((tab != Tab.STATS && tab != Tab.HISTORY && tab != Tab.DISCOVER) || selected != null)) {
+            if (tab != Tab.PROCESSING && tab != Tab.SETTINGS && tab != Tab.AUDIOBOOKS && paneKey != null && ((tab != Tab.STATS && tab != Tab.HISTORY && tab != Tab.DISCOVER) || selected != null)) {
                 val ep = data.episodes[paneKey] ?: now.episode?.takeIf { it.key == paneKey } ?: opened?.takeIf { it.key == paneKey } ?: picked?.takeIf { it.key == paneKey }
                 val prefs by Prefs.flow.collectAsState()
                 if (ep != null && prefs.paneHidden) {
@@ -328,7 +334,8 @@ fun PlayerApp(
                 }
             }
         }
-        PlayerBar(now, player)
+        // Read again whenever either player changes.
+        if (bookNow.book != null && desk.inFront) BookBar(desk, bookNow) else PlayerBar(now, player)
     }
     }
 }
@@ -336,7 +343,7 @@ fun PlayerApp(
 // ---------- Navigation ----------
 
 @Composable
-private fun Nav(tab: Tab, data: LibraryData, news: NewState, processingLabel: String?, sync: SyncStatus, onTab: (Tab) -> Unit) {
+private fun Nav(tab: Tab, data: LibraryData, books: Int, news: NewState, processingLabel: String?, sync: SyncStatus, onTab: (Tab) -> Unit) {
     Column(Modifier.width(220.dp).fillMaxHeight().background(Color(0xFFF7F6FD)).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(28.dp).background(Indigo, RoundedCornerShape(7.dp)))
@@ -350,6 +357,7 @@ private fun Nav(tab: Tab, data: LibraryData, news: NewState, processingLabel: St
                 Tab.UP_NEXT -> data.upNext.size.takeIf { it > 0 }?.toString()
                 Tab.NEW -> news.episodes.count { e -> !(data.episodes[e.key]?.played ?: e.played) && e.key !in data.upNext }.takeIf { it > 0 }?.toString()
                 Tab.PODCASTS -> data.podcasts.size.takeIf { it > 0 }?.toString()
+                Tab.AUDIOBOOKS -> books.takeIf { it > 0 }?.toString()
                 Tab.STATS, Tab.VIDEOS, Tab.DISCOVER, Tab.HISTORY, Tab.SETTINGS -> null
                 Tab.PROCESSING -> processingLabel
             }

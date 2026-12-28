@@ -28,6 +28,8 @@ object AppFiles {
     val offline: File get() = File(dir, "offline").apply { mkdirs() }
     /** Publisher transcripts fetched from feeds, for the player's transcript pane. */
     val feedTranscripts: File get() = File(dir, "feed-transcripts").apply { mkdirs() }
+    /** Audiobook covers: <id>.jpg, and <id>-s.jpg for lists and the phone. */
+    val bookCovers: File get() = File(dir, "book-covers").apply { mkdirs() }
     val configFile: File get() = File(dir, "config.json")
     val doneFile: File get() = File(dir, "done.json")
     val logFile: File get() = File(dir, "helper.log")

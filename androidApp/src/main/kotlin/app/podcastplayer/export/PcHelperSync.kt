@@ -12,6 +12,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.podcastplayer.PodcastApp
+import app.podcastplayer.books.syncBooks
 import app.podcastplayer.core.export.AudioBackupMode
 import app.podcastplayer.core.export.HtmlText
 import app.podcastplayer.core.insights.AutoChapters
@@ -269,8 +270,9 @@ class PcHelperWorker(context: Context, params: WorkerParameters) : CoroutineWork
             val s = (applicationContext as PodcastApp).repository.settings.current().export
             if (PhoneSync.enabled(s)) PhoneSync.sync(applicationContext, DropboxTarget(s.dropboxAppKey, s.dropboxRefreshToken))
         }
+        val booked = worked { (applicationContext as PodcastApp).syncBooks() }
         when {
-            helped && synced -> Result.success()
+            helped && synced && booked -> Result.success()
             runAttemptCount < 2 -> Result.retry()
             else -> Result.failure()
         }

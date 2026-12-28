@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.Sort
@@ -96,6 +97,7 @@ fun RecentScreen(
     onAddPodcast: () -> Unit,
     /** Podcasts you usually play; null while unknown (everything counts as usual). */
     usualShows: Set<Long>? = null,
+    onOpenSettings: () -> Unit = {},
 ) {
     val episodes = loaded ?: emptyList()
     var selected by remember { mutableStateOf(setOf<Long>()) }
@@ -150,6 +152,7 @@ fun RecentScreen(
                         }
                     }
                     IconButton(onClick = onRefresh) { Icon(Icons.Filled.Refresh, "Refresh feeds") }
+                    IconButton(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, "Settings") }
                     Box {
                         IconButton(onClick = { moreMenu = true }) { Icon(Icons.Filled.MoreVert, "More") }
                         DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {

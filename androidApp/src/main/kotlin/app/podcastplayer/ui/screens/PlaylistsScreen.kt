@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
@@ -65,10 +66,11 @@ fun PlaylistsScreen(
     onOpenRules: () -> Unit,
     onNewPlaylist: (String) -> Unit,
     onNewSmartPlaylist: () -> Unit,
+    onOpenSettings: () -> Unit = {},
 ) {
     var naming by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        TopAppBar(title = { Text("Playlists") })
+        TopAppBar(title = { Text("Playlists") }, actions = { IconButton(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, "Settings") } })
         LazyColumn(Modifier.fillMaxSize()) {
             item {
                 val active = rules.count { it.enabled }

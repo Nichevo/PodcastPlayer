@@ -30,7 +30,7 @@ import app.podcastplayer.playback.PlayerUiState
 /** Always-visible player bar with a large play/pause target. */
 @Composable
 fun MiniPlayer(state: PlayerUiState, skipBackSeconds: Int, onOpen: () -> Unit, onPlayPause: () -> Unit, onSkipBack: () -> Unit) {
-    if (state.episodeId == null) return
+    if (state.episodeId == null && state.bookId == null) return
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 3.dp) {
         Column {
             LinearProgressIndicator(
