@@ -26,6 +26,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,6 +34,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,6 +89,7 @@ import app.podcastplayer.pc.player.Typing
 import app.podcastplayer.pc.player.typing
 import app.podcastplayer.pc.player.VideoServer
 import app.podcastplayer.pc.player.Videos
+import app.podcastplayer.pc.player.ago
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -102,6 +105,8 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
+import kotlin.concurrent.thread
+import kotlin.system.exitProcess
 
 private val Indigo = Color(0xFF2E2A6B)
 private val Lavender = Color(0xFF8F86FF)
@@ -184,6 +189,7 @@ private fun runApp() = application {
         Offline.start(library, scope) { player.now.value.episode?.key }
         Sound.start(library, scope, player.now.map { it.episode?.key })
     }
+    val updater = remember { Updater().also { if (it.possible) it.watch() } }
     val dock = remember {
         WindowDock {
             DockState(
@@ -210,9 +216,20 @@ private fun runApp() = application {
             delay(1_000)
         }
     }
+    var updating by remember { mutableStateOf(false) }
+    fun update() = updater.update(
+        save = {
+            // Where you are in the episode or book is kept when it's paused.
+            if (player.now.value.playing) player.toggle()
+            if (desk.player.now.value.playing) desk.player.toggle()
+        },
+        close = { updating = true; quitting = true },
+    )
     LaunchedEffect(quitting) {
         if (!quitting) return@LaunchedEffect
         visible = false
+        // The new version can't take this one's place until it has really ended.
+        if (updating) thread(isDaemon = true) { Thread.sleep(45_000); Runtime.getRuntime().halt(0) }
         withContext(Dispatchers.IO) {
             dock.stop()
             player.close()
@@ -221,7 +238,9 @@ private fun runApp() = application {
             launch { engine.stopAll() }
             // Where you got to, for the phone.
             sync.last(5_000)
+            Thread.sleep(updater.slowClose)
         }
+        if (updating) exitProcess(0)
         exitApplication()
     }
 
@@ -249,6 +268,11 @@ private fun runApp() = application {
         onKeyEvent = { ev -> ev.type == KeyEventType.KeyDown && shortcut(ev, player, desk) },
     ) {
         // Open from the tray, and a second start, also bring it out from behind other windows.
+        LaunchedEffect(Unit) { updater.started() }
+        if (updater.pressesItself) LaunchedEffect(Unit) {
+            while (updater.ui.value.next == null) delay(500)
+            update()
+        }
         LaunchedEffect(raised) { if (raised > 0) { window.toFront(); window.requestFocus() } }
         MaterialTheme(colorScheme = colors) {
             val label = when {
@@ -257,9 +281,9 @@ private fun runApp() = application {
                 else -> null
             }
             PlayerApp(
-                library, player, sync, news, statsData, videos, videoServer, discover, youtube, desk, ui.config.dropboxConnected, label,
+                library, player, sync, news, statsData, videos, videoServer, discover, youtube, desk, updater, ui.config.dropboxConnected, label,
                 processing = { HelperScreen(engine, ui) },
-                settings = { SettingsScreen(engine, ui, youtube) },
+                settings = { SettingsScreen(engine, ui, youtube, updater, ::update) },
             )
         }
     }
@@ -316,13 +340,14 @@ private fun HelperScreen(engine: Engine, ui: HelperUi) {
 }
 
 @Composable
-private fun SettingsScreen(engine: Engine, ui: HelperUi, youtube: YouTube) {
+private fun SettingsScreen(engine: Engine, ui: HelperUi, youtube: YouTube, updater: Updater, onUpdate: () -> Unit) {
     val prefs by Prefs.flow.collectAsState()
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text("Settings", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        VersionBox(updater, onUpdate)
         Section("Playback") {
             Choice("Skip back", prefs.skipBackSec, listOf(5, 10, 15, 30, 60), { "$it s" }) { v -> Prefs.change { it.copy(skipBackSec = v) } }
             Choice("Skip forward", prefs.skipForwardSec, listOf(10, 15, 30, 45, 60, 90), { "$it s" }) { v -> Prefs.change { it.copy(skipForwardSec = v) } }
@@ -368,10 +393,63 @@ private fun SettingsScreen(engine: Engine, ui: HelperUi, youtube: YouTube) {
         Section("Files") {
             Text("Settings, logs, saved audio and videos, and Forge's pause file live in ${AppFiles.dir}", color = Quiet, fontSize = 13.sp)
             OutlinedButton(onClick = { runCatching { Desktop.getDesktop().open(AppFiles.dir) } }) { Text("Open folder") }
-            Text("Version ${AppFiles.appVersion}", color = Quiet, fontSize = 12.sp)
         }
     }
 }
+
+/** Which version this is, what's new in a later one, and the button that puts it in. */
+@Composable
+private fun VersionBox(updater: Updater, onUpdate: () -> Unit) {
+    val u by updater.ui.collectAsState()
+    val scope = rememberCoroutineScope()
+    Section("This version") {
+        Text(
+            "Version ${u.version}" + (if (u.since > 0) ", here since ${day(u.since)}" else "") + (u.previous?.let { ". Before it: $it" } ?: ""),
+            fontSize = 14.sp,
+        )
+        val next = u.next
+        val step = u.step
+        when {
+            !updater.possible -> Text("This copy can't update itself.", color = Quiet, fontSize = 13.sp)
+            step != null -> {
+                Text(step, fontSize = 14.sp)
+                val percent = Regex("""(\d+)%""").find(step)?.groupValues?.get(1)?.toFloatOrNull()
+                if (percent != null) LinearProgressIndicator(progress = { percent / 100 }, modifier = Modifier.fillMaxWidth()) else LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+            next != null -> {
+                Text("Version ${next.version} is out", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                WhatsNew(u.newer)
+                Button(onClick = onUpdate) { Text("Update and restart") }
+            }
+            u.checkedAt > 0 -> {
+                Text("This is the newest, checked ${ago(u.checkedAt)}.", color = Quiet, fontSize = 13.sp)
+                if (u.previous != null && u.brought.isNotEmpty()) {
+                    Text("What the last update brought", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                    WhatsNew(u.brought)
+                }
+            }
+        }
+        u.problem?.let { problem ->
+            Text(problem, color = Color(0xFFB3261E), fontSize = 13.sp)
+            TextButton(onClick = { runCatching { Desktop.getDesktop().browse(URI(ReleaseSource.PAGE)) } }) { Text("Open the page with all versions") }
+        }
+        if (updater.possible) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(enabled = !u.looking && step == null, onClick = { scope.launch(Dispatchers.IO) { updater.look() } }) { Text(if (u.looking) "Looking" else "Look now") }
+            Checkbox(u.auto, onCheckedChange = updater::setAuto)
+            Text("Look for new versions a few times a day", fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun WhatsNew(releases: List<Release>) = releases.take(12).forEach { r ->
+    Row {
+        Text(r.version, color = Quiet, fontSize = 13.sp, modifier = Modifier.width(70.dp))
+        Text(r.what, fontSize = 13.sp)
+    }
+}
+
+private fun day(ms: Long): String = SimpleDateFormat("d MMM yyyy, HH:mm").format(Date(ms))
 
 @Composable
 private fun <T> Choice(label: String, value: T, options: List<T>, show: (T) -> String, onPick: (T) -> Unit) {

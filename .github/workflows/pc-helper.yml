@@ -96,21 +96,94 @@ jobs:
       - name: Build the helper app
         run: ./gradlew :desktopApp:createReleaseDistributable --stacktrace
 
+      # Two files: the whole app, and one without Whisper and ffmpeg for updates. Those two are nearly
+      # all of its size and seldom change, so the app only fetches the whole one when they have.
       - name: Put it together
         shell: pwsh
         run: |
           $app = Get-ChildItem desktopApp/build/compose/binaries/main-release/app -Directory | Select-Object -First 1
-          $tools = Join-Path $app.FullName "tools"
-          New-Item -ItemType Directory -Force $tools | Out-Null
-          Copy-Item whisper-out/* $tools
-          Copy-Item ffmpeg-out/* $tools
           Copy-Item docs/PC-HELPER.md $app.FullName
-          Get-ChildItem $app.FullName
-          Compress-Archive -Path $app.FullName -DestinationPath PodcastPlayer-PC-helper.zip -CompressionLevel Optimal
+          $what = "$env:WHISPER_COMMIT $env:CUDA_VERSION $env:CUDA_ARCHS $env:FFMPEG_SHA256"
+          $hash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($what))
+          $tools = [Convert]::ToHexString($hash).Substring(0, 16).ToLower()
+          New-Item -ItemType Directory -Force out | Out-Null
+          7z a -tzip -mx=7 "out/PodcastPlayer-1.0.$env:BUILD_NUMBER-tools-$tools.zip" $app.FullName | Select-Object -Last 3
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $dir = Join-Path $app.FullName "tools"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item whisper-out/* $dir
+          Copy-Item ffmpeg-out/* $dir
+          Set-Content (Join-Path $dir "version.txt") $tools
+          7z a -tzip -mx=5 "out/PodcastPlayer-1.0.$env:BUILD_NUMBER-windows.zip" $app.FullName | Select-Object -Last 3
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-ChildItem $app.FullName, out
 
       - uses: actions/upload-artifact@v4
         with:
           name: podcastplayer-pc-helper-windows
-          path: PodcastPlayer-PC-helper.zip
+          path: out/*-windows.zip
           if-no-files-found: error
+          compression-level: 0
           retention-days: 30
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: podcastplayer-pc-update
+          path: out/*-tools-*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      # The real app, updated for real, with this machine standing in for GitHub.
+      - name: Try an update
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          python desktopApp/update-trial/trial.py (Get-ChildItem out/*-tools-*.zip).FullName "$env:RUNNER_TEMP/trial"
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-trial-pictures
+          path: ${{ runner.temp }}/trial/pictures
+          if-no-files-found: ignore
+          retention-days: 7
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew :shared:jvmTest :desktopApp:jvmTest --stacktrace
+
+  # Every merge into main that passes becomes a version the app can update itself to.
+  release:
+    needs: [windows, test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: podcastplayer-pc-*
+          path: files
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: 1.0.${{ github.run_number }}
+        run: |
+          ls -l files
+          if gh release view "v$VERSION" >/dev/null 2>&1; then exit 0; fi
+          # A merge commit has the title of the pull request in its body: what's new, in one line.
+          what=$(git log -1 --format=%b | grep -v '^$' | head -1 || true)
+          [ -n "$what" ] || what=$(git log -1 --format=%s)
+          gh release create "v$VERSION" files/PodcastPlayer-*.zip --target "$GITHUB_SHA" --title "PodcastPlayer for Windows $VERSION" --notes "$what"

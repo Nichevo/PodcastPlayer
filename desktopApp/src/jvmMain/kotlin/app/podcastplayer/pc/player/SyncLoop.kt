@@ -16,7 +16,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import kotlin.concurrent.thread
 
-data class SyncStatus(val lastAt: Long = 0, val phoneWrittenAt: Long = 0, val error: String? = null)
+data class SyncStatus(val lastAt: Long = 0, val phoneWrittenAt: Long = 0, val error: String? = null, /** Talking to Dropbox now. */ val busy: Boolean = false)
 
 /** Syncs with the phone every minute, and a few seconds after a pause or an Up Next change. */
 class SyncLoop(
@@ -66,15 +66,17 @@ class SyncLoop(
         while (isActive) {
             val c = config()
             if (c.dropboxConnected) {
+                _status.value = _status.value.copy(busy = true)
                 try {
                     val dropbox = exchange(c)
-                    _status.value = SyncStatus(System.currentTimeMillis(), lib.data.value.phone?.writtenAt ?: 0)
+                    _status.value = SyncStatus(System.currentTimeMillis(), lib.data.value.phone?.writtenAt ?: 0, busy = true)
                     stats.sync(dropbox)
                     runCatching { phoneTranscripts(dropbox) }
                     runCatching { VoiceNames.sync(dropbox) }
                     books(dropbox)
+                    _status.value = _status.value.copy(busy = false)
                 } catch (e: Exception) {
-                    _status.value = _status.value.copy(error = e.message ?: e.javaClass.simpleName)
+                    _status.value = _status.value.copy(error = e.message ?: e.javaClass.simpleName, busy = false)
                 }
             }
             withTimeoutOrNull(60_000) { wake.receive() }
