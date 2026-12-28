@@ -10,8 +10,9 @@ is off or paused, the phone transcribes by itself as before.
 1. On the phone, set up the export to Dropbox (Settings › Export › Dropbox). For exact ad times,
    also set Episode audio to "+ Up Next", so the PC can use the phone's own audio files.
 2. On the phone, turn on **Let the PC helper transcribe** under Settings › Export.
-3. On the PC, download `podcastplayer-pc-helper-windows` from the latest run of the
-   "PC helper (Windows)" workflow, unzip it anywhere and run `PodcastPlayer.exe`.
+3. On the PC, download the file that ends in `-windows.zip` from the latest
+   [release](https://github.com/Nichevo/PodcastPlayer/releases), unzip it anywhere you can write
+   to and run `PodcastPlayer.exe`. After that it updates itself (see [Updates](#updates)).
    It needs an NVIDIA graphics card (RTX 30 series or newer) and its driver; nothing else.
 4. In the helper, paste the same Dropbox app key as on the phone, sign in, and download a
    Whisper model (Large v3 Turbo is the default, 1.6 GB).
@@ -36,6 +37,28 @@ that's finished but couldn't be sent is kept, and only the sending is tried agai
 Closing the window keeps the helper working in the system tray. Use the tray icon to open it again,
 pause it or quit. Only one copy of the app runs: starting it again shows the window of the one that's
 already running.
+
+## Updates
+
+Every merge into `main` that passes all checks is published as a release. The app looks at the list
+shortly after it starts and every six hours (**Settings › This version**, where that can be switched
+off), and shows **New version** in the side menu. Nothing is installed without a click on
+**Update and restart**. No account or key is needed, and nothing is sent but the two requests.
+
+- A release has two files: the whole app (`-windows.zip`), and one without Whisper and ffmpeg
+  (`-tools-<their id>.zip`). The small one is used while the tools on the PC are the ones it goes
+  with (`tools\version.txt`).
+- The download is compared with the SHA-256 that GitHub gives, and unpacked beside the app as
+  `PodcastPlayer-new`. A cut-off download carries on where it stopped.
+- The app then keeps your place, copies its settings and lists to `update-backups` (the last three
+  are kept) and closes. `install-update.ps1` waits for that, swaps the folders, brings the tools and
+  any files of your own along, and opens the new version.
+- If the new version can't be put in place, or doesn't open a window within two minutes, the one from
+  before is put back and opened, and Settings says why. What happened is in `update.log`.
+- The version it replaced stays beside it as `PodcastPlayer-previous` until the next update.
+
+The build runs the real app on Windows through a good update, a slow one and a broken one
+(`desktopApp/update-trial`), with a stand-in for GitHub on the same machine.
 
 ## How the phone and the PC talk
 
@@ -212,6 +235,8 @@ which keeps voices natural at any speed.
   Settings), Shift+← / Shift+→ change speed.
 - Closing the window minimises it (or hides it to the tray, if chosen in Settings);
   *Quit* in the tray menu ends the app.
+- The foot of the side menu says when the PC last synced, and when the phone last shared something.
+  A click on it syncs now.
 
 To share one listening life with the phone, turn on **Sync with the PC player** on the phone
 (Settings › Export, needs the Dropbox export). Then:

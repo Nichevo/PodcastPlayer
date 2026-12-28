@@ -1,5 +1,15 @@
 package app.podcastplayer.pc.player
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import app.podcastplayer.pc.UpdateUi
+import app.podcastplayer.pc.Updater
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.background
@@ -194,6 +204,7 @@ fun PlayerApp(
     discover: Discover,
     youtube: YouTube,
     desk: BookDesk,
+    updater: Updater,
     dropboxConnected: Boolean,
     processingLabel: String?,
     processing: @Composable () -> Unit,
@@ -205,6 +216,7 @@ fun PlayerApp(
     val bookNow by desk.player.now.collectAsState()
     val bookData by desk.books.data.collectAsState()
     val syncStatus by sync.status.collectAsState()
+    val updateUi by updater.ui.collectAsState()
     val newState by news.state.collectAsState()
     var tab by remember { mutableStateOf(Tab.UP_NEXT) }
     var podcast by remember { mutableStateOf<SyncPodcast?>(null) }
@@ -267,7 +279,7 @@ fun PlayerApp(
     CompositionLocalProvider(LocalEpisodeActions provides actions) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(Modifier.weight(1f).fillMaxWidth()) {
-            Nav(tab, data, bookData.books.size, newState, processingLabel, syncStatus) {
+            Nav(tab, data, bookData.books.size, newState, processingLabel, syncStatus, dropboxConnected, updateUi, onSync = { sync.soon() }) {
                 tab = it
                 if (it == Tab.PODCASTS || it == Tab.DISCOVER) podcast = null
                 if (it == Tab.STATS) { recapYear = null; selected = null }
@@ -334,6 +346,13 @@ fun PlayerApp(
                 }
             }
         }
+        if (updateUi.justUpdated) {
+            LaunchedEffect(Unit) { delay(20_000); updater.seen() }
+            Text(
+                "This is now version ${updateUi.version}.", color = Color.White, fontSize = 13.sp,
+                modifier = Modifier.fillMaxWidth().background(Indigo).clickable { updater.seen(); tab = Tab.SETTINGS }.padding(horizontal = 20.dp, vertical = 8.dp),
+            )
+        }
         // Read again whenever either player changes.
         if (bookNow.book != null && desk.inFront) BookBar(desk, bookNow) else PlayerBar(now, player)
     }
@@ -343,7 +362,7 @@ fun PlayerApp(
 // ---------- Navigation ----------
 
 @Composable
-private fun Nav(tab: Tab, data: LibraryData, books: Int, news: NewState, processingLabel: String?, sync: SyncStatus, onTab: (Tab) -> Unit) {
+private fun Nav(tab: Tab, data: LibraryData, books: Int, news: NewState, processingLabel: String?, sync: SyncStatus, connected: Boolean, update: UpdateUi, onSync: () -> Unit, onTab: (Tab) -> Unit) {
     Column(Modifier.width(220.dp).fillMaxHeight().background(Color(0xFFF7F6FD)).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(28.dp).background(Indigo, RoundedCornerShape(7.dp)))
@@ -351,37 +370,106 @@ private fun Nav(tab: Tab, data: LibraryData, books: Int, news: NewState, process
             Text("PodcastPlayer", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Indigo)
         }
         Spacer(Modifier.height(20.dp))
-        Tab.entries.forEach { t ->
-            if (t == Tab.SETTINGS) Spacer(Modifier.height(12.dp))
-            val count = when (t) {
-                Tab.UP_NEXT -> data.upNext.size.takeIf { it > 0 }?.toString()
-                Tab.NEW -> news.episodes.count { e -> !(data.episodes[e.key]?.played ?: e.played) && e.key !in data.upNext }.takeIf { it > 0 }?.toString()
-                Tab.PODCASTS -> data.podcasts.size.takeIf { it > 0 }?.toString()
-                Tab.AUDIOBOOKS -> books.takeIf { it > 0 }?.toString()
-                Tab.STATS, Tab.VIDEOS, Tab.DISCOVER, Tab.HISTORY, Tab.SETTINGS -> null
-                Tab.PROCESSING -> processingLabel
-            }
-            Row(
-                Modifier.fillMaxWidth().background(if (t == tab) Soft else Color.Transparent, RoundedCornerShape(8.dp))
-                    .clickable { onTab(t) }.padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                Text(t.label, fontWeight = if (t == tab) FontWeight.SemiBold else FontWeight.Normal, color = if (t == tab) Indigo else Color(0xFF2B2840))
-                Spacer(Modifier.weight(1f))
-                count?.let { Text(it, color = Quiet, fontSize = 12.sp) }
+        // In a low window the pages scroll, and the foot stays in sight.
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            Tab.entries.filter { it != Tab.SETTINGS }.forEach { t ->
+                val count = when (t) {
+                    Tab.UP_NEXT -> data.upNext.size.takeIf { it > 0 }?.toString()
+                    Tab.NEW -> news.episodes.count { e -> !(data.episodes[e.key]?.played ?: e.played) && e.key !in data.upNext }.takeIf { it > 0 }?.toString()
+                    Tab.PODCASTS -> data.podcasts.size.takeIf { it > 0 }?.toString()
+                    Tab.AUDIOBOOKS -> books.takeIf { it > 0 }?.toString()
+                    Tab.STATS, Tab.VIDEOS, Tab.DISCOVER, Tab.HISTORY, Tab.SETTINGS -> null
+                    Tab.PROCESSING -> processingLabel
+                }
+                Row(
+                    Modifier.fillMaxWidth().background(if (t == tab) Soft else Color.Transparent, RoundedCornerShape(8.dp))
+                        .clickable { onTab(t) }.padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Text(t.label, fontWeight = if (t == tab) FontWeight.SemiBold else FontWeight.Normal, color = if (t == tab) Indigo else NavText)
+                    Spacer(Modifier.weight(1f))
+                    count?.let { Text(it, color = Quiet, fontSize = 12.sp) }
+                }
             }
         }
-        Spacer(Modifier.weight(1f))
-        Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(10.dp)).padding(12.dp)) {
-            Text("Phone", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-            val phoneAt = data.phone?.writtenAt ?: 0
+        Spacer(Modifier.height(8.dp))
+        update.next?.let { next ->
             Text(
-                when {
-                    sync.error != null -> "Sync problem: ${sync.error}"
-                    data.phone == null -> "Waiting for the phone. Turn on Settings › Export › Sync with the PC player."
-                    else -> "Phone shared ${ago(phoneAt)}\nPC synced ${ago(sync.lastAt)}"
-                },
-                fontSize = 12.sp, color = if (sync.error != null) Color(0xFFB3261E) else Quiet,
+                if (update.step != null) "Updating" else "New version ${next.version}", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+                modifier = Modifier.fillMaxWidth().background(Accent, RoundedCornerShape(8.dp)).clickable { onTab(Tab.SETTINGS) }.padding(horizontal = 12.dp, vertical = 9.dp),
             )
+            Spacer(Modifier.height(8.dp))
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE3E0F2)))
+        Spacer(Modifier.height(8.dp))
+        NavFoot("Settings", null, tab == Tab.SETTINGS, NavText, { GearIcon(it) }) { onTab(Tab.SETTINGS) }
+        // How the sync with the phone is doing. A click syncs now, or opens the place to set it up.
+        val bad = sync.error != null
+        NavFoot(
+            when {
+                !connected -> "Not synced"
+                sync.busy -> "Syncing"
+                bad -> "Sync problem"
+                sync.lastAt > 0 -> "Synced ${clockTime(sync.lastAt)}"
+                else -> "Not synced yet"
+            },
+            when {
+                !connected -> "Connect Dropbox in Settings"
+                bad -> sync.error
+                data.phone == null -> "Waiting for the phone. Turn on Settings › Export › Sync with the PC player."
+                else -> "Phone: ${ago(data.phone.writtenAt)}"
+            },
+            false, if (bad && connected) Color(0xFFB3261E) else NavText, { SyncIcon(it) },
+        ) { if (connected) onSync() else onTab(Tab.SETTINGS) }
+    }
+}
+
+private val NavText = Color(0xFF2B2840)
+
+/** A line at the foot of the menu: a small icon, its name, and what there is to say about it. */
+@Composable
+private fun NavFoot(label: String, detail: String?, on: Boolean, color: Color, icon: @Composable (Color) -> Unit, onClick: () -> Unit) {
+    val tint = if (on) Indigo else color
+    Row(
+        Modifier.fillMaxWidth().background(if (on) Soft else Color.Transparent, RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 9.dp),
+    ) {
+        Box(Modifier.padding(top = 2.dp)) { icon(tint) }
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text(label, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, color = tint, maxLines = 1)
+            detail?.let { Text(it, color = Quiet, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, lineHeight = 14.sp) }
+        }
+    }
+}
+
+@Composable
+private fun GearIcon(color: Color) = Canvas(Modifier.size(17.dp)) {
+    val c = center
+    val r = size.minDimension / 2
+    val line = r * 0.2f
+    drawCircle(color, r * 0.62f, c, style = Stroke(line))
+    drawCircle(color, r * 0.25f, c, style = Stroke(line))
+    for (i in 0 until 8) {
+        val a = i * PI / 4
+        fun at(d: Float) = Offset(c.x + (cos(a) * d).toFloat(), c.y + (sin(a) * d).toFloat())
+        drawLine(color, at(r * 0.68f), at(r * 0.98f), line * 1.7f)
+    }
+}
+
+/** Two arrows chasing each other. */
+@Composable
+private fun SyncIcon(color: Color) = Canvas(Modifier.size(17.dp)) {
+    val r = size.minDimension / 2 * 0.8f
+    val line = size.minDimension * 0.1f
+    val box = Size(r * 2, r * 2)
+    for (from in listOf(200f, 20f)) {
+        val sweep = 125f
+        drawArc(color, from, sweep, false, Offset(center.x - r, center.y - r), box, style = Stroke(line, cap = StrokeCap.Round))
+        val a = Math.toRadians((from + sweep).toDouble())
+        val tip = Offset(center.x + (cos(a) * r).toFloat(), center.y + (sin(a) * r).toFloat())
+        // Its two barbs point back along the arc, a little to each side.
+        for (side in listOf(-0.75, 0.75)) {
+            val b = a - PI / 2 + side
+            drawLine(color, tip, Offset(tip.x + (cos(b) * r * 0.55f).toFloat(), tip.y + (sin(b) * r * 0.55f).toFloat()), line, StrokeCap.Round)
         }
     }
 }
