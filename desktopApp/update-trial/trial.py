@@ -5,7 +5,7 @@ trial.py <update zip> <folder to work in>
 Three times: a normal update, one where the app takes 6 seconds to close, and one with a program
 that can't start, after which the version from before has to be back.
 """
-import ctypes, hashlib, http.server, json, os, shutil, subprocess, sys, threading, time, zipfile
+import base64, ctypes, hashlib, http.server, json, os, shutil, subprocess, sys, threading, time, zipfile
 
 ZIP, WORK = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 APPS = os.path.join(WORK, "My apps")  # With a space, as in Program Files.
@@ -101,7 +101,8 @@ def picture(name, click=None):
         if click:
             u.SetCursorPos(*click); u.mouse_event(2, 0, 0, 0, 0); u.mouse_event(4, 0, 0, 0, 0); time.sleep(2)
     out = os.path.join(WORK, "pictures"); os.makedirs(out, exist_ok=True)
-    subprocess.run(["powershell", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Drawing,System.Windows.Forms; $b=[Windows.Forms.SystemInformation]::VirtualScreen; $i=New-Object Drawing.Bitmap $b.Width,$b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size); $i.Save('" + os.path.join(out, name + ".png") + "')"])
+    subprocess.run(["powershell", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Drawing,System.Windows.Forms; $b=[Windows.Forms.SystemInformation]::VirtualScreen; $i=New-Object Drawing.Bitmap $b.Width,$b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size); $i.Save('" + os.path.join(out, name + ".jpg") + "', [Drawing.Imaging.ImageFormat]::Jpeg)"])
+    print(f"SHOT {name} " + base64.b64encode(open(os.path.join(out, name + ".jpg"), "rb").read()).decode(), flush=True)
 
 
 def has(name): return os.path.exists(os.path.join(APP, name))

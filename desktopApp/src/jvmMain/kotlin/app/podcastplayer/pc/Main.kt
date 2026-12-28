@@ -270,7 +270,8 @@ private fun runApp() = application {
         // Open from the tray, and a second start, also bring it out from behind other windows.
         LaunchedEffect(Unit) { updater.started() }
         if (updater.pressesItself) LaunchedEffect(Unit) {
-            while (updater.ui.value.next == null) delay(500)
+            // What was found before doesn't count: after an update that would press it again.
+            while (!withContext(Dispatchers.IO) { updater.look() } || updater.ui.value.next == null) delay(2_000)
             update()
         }
         LaunchedEffect(raised) { if (raised > 0) { window.toFront(); window.requestFocus() } }

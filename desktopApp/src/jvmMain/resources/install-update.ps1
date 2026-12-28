@@ -89,6 +89,7 @@ try {
   } catch { $why = "$why Putting the version from before back failed too: $($_.Exception.Message) It is in $old." }
   Tell $why
   if (Test-Path -LiteralPath (Join-Path $Install $Exe)) { Open-App }
+  Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
   exit 1
 }
 Remove-Item -LiteralPath $started, $PSCommandPath -Force -ErrorAction SilentlyContinue

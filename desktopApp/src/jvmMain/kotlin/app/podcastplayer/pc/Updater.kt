@@ -158,6 +158,12 @@ class Updater(
         if (!busy.compareAndSet(false, true)) return
         thread(isDaemon = true, name = "update") {
             try {
+                // It reads what's in the folder that is emptied below.
+                if (File(folder, SCRIPT).exists()) {
+                    _ui.update { it.copy(problem = "The last update is still finishing. Try again in a minute.") }
+                    busy.set(false)
+                    return@thread
+                }
                 _ui.update { it.copy(step = "Asking for the newest version", problem = null) }
                 val list = fetch(source)
                 keep(saved.copy(releases = list, checkedAt = System.currentTimeMillis()))
