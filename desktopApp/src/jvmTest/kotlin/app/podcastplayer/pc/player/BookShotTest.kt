@@ -50,7 +50,7 @@ class BookShotTest {
                     BookBar(desk, now)
                 }
             }
-        }.use { scene ->
+        }.let { scene ->
             var image = scene.render(0)
             repeat(20) { Thread.sleep(100); image = scene.render((it + 1) * 100_000_000L) }
             val bytes = image.encodeToData(org.jetbrains.skia.EncodedImageFormat.JPEG, 80)!!.bytes
