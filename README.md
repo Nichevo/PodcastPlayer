@@ -48,6 +48,20 @@ platforms can reuse the core later.
   download them.
 - Adding a podcast moved from its own tab to the + button on the Podcasts tab.
 
+## Audiobooks
+
+- **A tab of their own** (Settings moved to the gear at the top): every audiobook the PC app has
+  found, with All / Playing / Not started / Finished / On phone, search, and sorting by title,
+  author, series, length or date added. Books never mix with podcasts, Up Next or the stats.
+- **You choose what's on the phone**: send a book from the PC, or tap **Get it from the PC**. It
+  comes straight over your home Wi-Fi and carries on where it was cut off. Finished books are
+  removed from the phone if you like; the PC keeps its copy.
+- **Book player**: a slider for the chapter, the whole book under it, chapter list, previous and
+  next chapter, a speed for each book, bookmarks, and a sleep timer that can stop at the end of the
+  chapter. Your place is the same on the phone and the PC.
+- Works in Android Auto, on the lock screen, watch and widgets, where the Clip button saves a
+  bookmark. See [docs/PC-HELPER.md](docs/PC-HELPER.md#audiobooks) for the PC's side.
+
 ## Guests and episode details
 
 - **Find a guest**: search a person's name to find episodes with them in every podcast, not only
@@ -140,7 +154,7 @@ platforms can reuse the core later.
 
 ## What works (Phase 4: statistics and export)
 
-- **Listening stats** (Podcasts › chart icon, or Settings › Your data): last 7 days, 30 days, this year
+- **Listening stats** (Podcasts › ⋮ menu, or Settings › Your data): last 7 days, 30 days, this year
   or all time. Time listened and audio covered, time saved by speed, average speed, a bar per day
   (or week), streaks, top podcasts, when you listen (hour and weekday), how you listen (speaker,
   Bluetooth, car… and at what speed), listening by device (each car, pair of earbuds or speaker

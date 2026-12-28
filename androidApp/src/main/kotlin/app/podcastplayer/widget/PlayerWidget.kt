@@ -247,11 +247,16 @@ class WidgetActions : ActionCallback {
         val what = parameters[KEY_ACTION] ?: return
         val episode = parameters[KEY_EPISODE] ?: 0L
         val head = if (what == TOGGLE) app.repository.db.queue().ids().firstOrNull() else null
+        app.books.ready()
         withContext(Dispatchers.Main) {
             val player = app.player
             if (!player.awaitConnected()) return@withContext
             when (what) {
-                TOGGLE -> if (player.hasMedia) player.togglePlayPause() else head?.let { player.play(it) }
+                TOGGLE -> {
+                    // Just started, nothing is loaded yet: what played last was a book, or else it's Up Next.
+                    val book = app.books.last
+                    if (player.hasMedia) player.togglePlayPause() else if (book != null) player.playBook(book) else head?.let { player.play(it) }
+                }
                 BACK -> player.skipBack()
                 FORWARD -> player.skipForward()
                 CLIP -> player.clipLast(30)

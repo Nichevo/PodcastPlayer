@@ -151,6 +151,28 @@ data class BooksPhone(
     }
 }
 
+/** What the phone keeps about its books, besides the list itself. */
+@Serializable
+data class PhoneBookState(
+    val states: List<BookState> = emptyList(),
+    val wishes: Map<String, BookWish> = emptyMap(),
+    /** Books leave the phone once they're finished. */
+    val removeFinished: Boolean = true,
+    val pcAt: Long = 0,
+    /** Which list and pictures of the PC's the phone has. */
+    val catalogue: String = "",
+    val covers: String = "",
+    val server: BookServerInfo? = null,
+    /** The book the player had last, if it was a book. */
+    val last: String? = null,
+) {
+    fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)
+
+    companion object {
+        fun parse(text: String?): PhoneBookState? = text?.let { runCatching { SyncFiles.json.decodeFromString(serializer(), it) }.getOrNull() }
+    }
+}
+
 /** `sync/books.json`: every book the PC has. */
 @Serializable
 data class BookCatalogue(val v: Int = 1, val books: List<Book> = emptyList()) {

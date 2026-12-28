@@ -14,7 +14,7 @@ import app.podcastplayer.core.books.BookSync
 import app.podcastplayer.core.books.BookWish
 import app.podcastplayer.core.books.BooksPc
 import app.podcastplayer.core.books.BooksPhone
-import app.podcastplayer.core.sync.SyncFiles
+import app.podcastplayer.core.books.PhoneBookState
 import app.podcastplayer.export.DropboxTarget
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -27,7 +27,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
 import java.io.File
 import java.util.zip.ZipInputStream
 
@@ -61,27 +60,13 @@ data class PhoneBooks(
  * PC through Dropbox; the files come straight from the PC (see [BookReceiver]).
  */
 class BookStore(private val context: Context, private val scope: CoroutineScope) {
-    @Serializable
-    private data class Saved(
-        val states: List<BookState> = emptyList(),
-        val wishes: Map<String, BookWish> = emptyMap(),
-        val removeFinished: Boolean = true,
-        val pcAt: Long = 0,
-        /** Which list and pictures of the PC's the phone has. */
-        val catalogue: String = "",
-        val covers: String = "",
-        val server: BookServerInfo? = null,
-        /** The book the player had last, if it was a book. */
-        val last: String? = null,
-    )
-
     private val dir get() = File(context.filesDir, "books").apply { mkdirs() }
     private val coverDir get() = File(dir, "covers").apply { mkdirs() }
     private val audioDir get() = File(context.getExternalFilesDir(null) ?: context.filesDir, "books").apply { mkdirs() }
     private val savedFile get() = File(dir, "state.json")
     private val catalogueFile get() = File(dir, "catalogue.json")
 
-    @Volatile private var saved = Saved()
+    @Volatile private var saved = PhoneBookState()
     private val _data = MutableStateFlow(PhoneBooks())
     val data: StateFlow<PhoneBooks> = _data
     private val ready = CompletableDeferred<Unit>()
@@ -92,7 +77,7 @@ class BookStore(private val context: Context, private val scope: CoroutineScope)
     init {
         scope.launch(Dispatchers.IO) {
             try {
-                runCatching { SyncFiles.json.decodeFromString(Saved.serializer(), savedFile.readText()) }.getOrNull()?.let { saved = it }
+                PhoneBookState.parse(runCatching { savedFile.readText() }.getOrNull())?.let { saved = it }
                 val books = BookCatalogue.parse(runCatching { catalogueFile.readText() }.getOrNull())?.books.orEmpty()
                 _data.value = PhoneBooks(
                     loaded = true, books = books, states = saved.states.associateBy { it.id }, wishes = saved.wishes,
@@ -174,13 +159,13 @@ class BookStore(private val context: Context, private val scope: CoroutineScope)
 
     private val saveTurn = Any()
 
-    private fun update(block: (Saved) -> Saved) {
+    private fun update(block: (PhoneBookState) -> PhoneBookState) {
         synchronized(saveTurn) { saved = block(saved) }
         scope.launch(Dispatchers.IO) {
             synchronized(saveTurn) {
                 val d = _data.value
                 saved = saved.copy(states = d.states.values.toList(), wishes = d.wishes, removeFinished = d.removeFinished, pcAt = d.pcAt)
-                write(savedFile, SyncFiles.json.encodeToString(Saved.serializer(), saved))
+                write(savedFile, saved.toJson())
             }
         }
     }
