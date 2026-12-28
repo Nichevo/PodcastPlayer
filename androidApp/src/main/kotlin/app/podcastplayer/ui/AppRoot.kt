@@ -588,6 +588,7 @@ fun AppRoot(
                         cover = { id -> remember(id, books.covers) { vm.books.coverUrl(id) } },
                         onOpen = { nav.navigate("book/$it") },
                         onPlay = { vm.playBook(it) },
+                        onPaper = vm::setBookPaper,
                         onOpenSettings = openSettings,
                     )
                 }
@@ -604,6 +605,8 @@ fun AppRoot(
                         onWant = { vm.wantBook(id, it) },
                         onTryNow = vm::fetchBooksNow,
                         onStatus = { vm.setBookStatus(id, it) },
+                        onOpen = { nav.navigate("book/$it") },
+                        onPaper = vm::setBookPaper,
                         onDeleteMark = { vm.deleteBookmark(id, it) },
                         onRemoveFinished = { vm.books.setRemoveFinished(it) },
                     )

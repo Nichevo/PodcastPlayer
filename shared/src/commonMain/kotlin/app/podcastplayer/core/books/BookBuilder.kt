@@ -110,6 +110,7 @@ object BookBuilder {
             chapters = chapters,
             parts = files.map { BookPart(it.ext, it.bytes, it.durationMs) },
             addedAt = files.maxOf { it.modifiedAt },
+            asin = asin,
         )
     }
 }

@@ -7,7 +7,10 @@ import androidx.media3.common.MediaMetadata
 import app.podcastplayer.core.books.Book
 import app.podcastplayer.core.books.BookCatalogue
 import app.podcastplayer.core.books.BookFiles
+import app.podcastplayer.core.books.BookSeries
 import app.podcastplayer.core.books.BookServerInfo
+import app.podcastplayer.core.books.PaperMark
+import app.podcastplayer.core.books.ReadNote
 import app.podcastplayer.core.books.BookState
 import app.podcastplayer.core.books.BookStatus
 import app.podcastplayer.core.books.BookSync
@@ -47,6 +50,9 @@ data class PhoneBooks(
     val removeFinished: Boolean = true,
     /** When the PC last said something about books; 0 if it never did. */
     val pcAt: Long = 0,
+    val series: List<BookSeries> = emptyList(),
+    val paper: Map<String, PaperMark> = emptyMap(),
+    val notes: Map<String, ReadNote> = emptyMap(),
     /** Goes up when pictures arrive, so they're loaded again. */
     val covers: Int = 0,
 ) {
@@ -78,9 +84,10 @@ class BookStore(private val context: Context, private val scope: CoroutineScope)
         scope.launch(Dispatchers.IO) {
             try {
                 PhoneBookState.parse(runCatching { savedFile.readText() }.getOrNull())?.let { saved = it }
-                val books = BookCatalogue.parse(runCatching { catalogueFile.readText() }.getOrNull())?.books.orEmpty()
+                val list = BookCatalogue.parse(runCatching { catalogueFile.readText() }.getOrNull()) ?: BookCatalogue()
+                val books = list.books
                 _data.value = PhoneBooks(
-                    loaded = true, books = books, states = saved.states.associateBy { it.id }, wishes = saved.wishes,
+                    loaded = true, books = books, series = list.series, notes = list.notes, paper = saved.paper, states = saved.states.associateBy { it.id }, wishes = saved.wishes,
                     have = books.filter(::complete).map { it.id }.toSet(), removeFinished = saved.removeFinished, pcAt = saved.pcAt,
                 )
             } finally {
@@ -152,6 +159,11 @@ class BookStore(private val context: Context, private val scope: CoroutineScope)
         if (!on) scope.launch(Dispatchers.IO) { tidy() }
     }
 
+    fun setPaper(key: String, on: Boolean) {
+        _data.update { it.copy(paper = it.paper + (key to PaperMark(on, System.currentTimeMillis()))) }
+        update { it }
+    }
+
     fun setRemoveFinished(on: Boolean) {
         _data.update { it.copy(removeFinished = on) }
         update { it }
@@ -164,7 +176,7 @@ class BookStore(private val context: Context, private val scope: CoroutineScope)
         scope.launch(Dispatchers.IO) {
             synchronized(saveTurn) {
                 val d = _data.value
-                saved = saved.copy(states = d.states.values.toList(), wishes = d.wishes, removeFinished = d.removeFinished, pcAt = d.pcAt)
+                saved = saved.copy(states = d.states.values.toList(), wishes = d.wishes, paper = d.paper, removeFinished = d.removeFinished, pcAt = d.pcAt)
                 write(savedFile, saved.toJson())
             }
         }
@@ -225,14 +237,14 @@ class BookStore(private val context: Context, private val scope: CoroutineScope)
                         // A book that's here stays playable, also when the PC no longer has it or its file has changed there.
                         val books = list.books.map { b -> old[b.id]?.let { b.copy(parts = it.parts, chapters = it.chapters, durationMs = it.durationMs) } ?: b } +
                             old.values.filter { o -> list.books.none { it.id == o.id } }
-                        write(catalogueFile, BookCatalogue(books = books).toJson())
-                        _data.update { it.copy(books = books, have = books.filter(::complete).map { b -> b.id }.toSet()) }
+                        write(catalogueFile, BookCatalogue(books = books, series = list.series, notes = list.notes).toJson())
+                        _data.update { it.copy(books = books, series = list.series, notes = list.notes, have = books.filter(::complete).map { b -> b.id }.toSet()) }
                         update { it.copy(catalogue = pc.catalogue) }
                     }
                 }
                 val before = _data.value
                 _data.update {
-                    it.copy(states = BookSync.merge(it.states, pc.states), wishes = BookSync.mergeWishes(it.wishes, pc.wishes), pcAt = pc.writtenAt)
+                    it.copy(states = BookSync.merge(it.states, pc.states), wishes = BookSync.mergeWishes(it.wishes, pc.wishes), paper = BookSync.mergePaper(it.paper, pc.paper), pcAt = pc.writtenAt)
                 }
                 val after = _data.value
                 if (after != before || pc.server != saved.server) update { it.copy(server = pc.server) }
@@ -243,7 +255,7 @@ class BookStore(private val context: Context, private val scope: CoroutineScope)
             // Nothing to say to a PC that has no books.
             if (pc != null || d.books.isNotEmpty()) {
                 val out = BooksPhone(
-                    states = d.states.values.sortedBy { it.id }, wishes = d.wishes, have = d.have,
+                    states = d.states.values.sortedBy { it.id }, wishes = d.wishes, paper = d.paper, have = d.have,
                     usedBytes = d.books.filter { it.id in d.have }.sumOf { it.bytes },
                 )
                 if (out != lastSent) {

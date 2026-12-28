@@ -27,6 +27,8 @@ data class Book(
     val parts: List<BookPart> = emptyList(),
     /** When its files were last changed: newest first is "recently added". */
     val addedAt: Long = 0,
+    /** Audible's number for it, if the file says. */
+    val asin: String? = null,
 ) {
     val bytes: Long get() = parts.sumOf { it.bytes }
 
@@ -124,6 +126,7 @@ data class BooksPc(
     val covers: String = "",
     val states: List<BookState> = emptyList(),
     val wishes: Map<String, BookWish> = emptyMap(),
+    val paper: Map<String, PaperMark> = emptyMap(),
     val server: BookServerInfo? = null,
 ) {
     fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)
@@ -140,6 +143,7 @@ data class BooksPhone(
     val writtenAt: Long = 0,
     val states: List<BookState> = emptyList(),
     val wishes: Map<String, BookWish> = emptyMap(),
+    val paper: Map<String, PaperMark> = emptyMap(),
     /** The books whose files are on the phone. */
     val have: Set<String> = emptySet(),
     val usedBytes: Long = 0,
@@ -156,6 +160,7 @@ data class BooksPhone(
 data class PhoneBookState(
     val states: List<BookState> = emptyList(),
     val wishes: Map<String, BookWish> = emptyMap(),
+    val paper: Map<String, PaperMark> = emptyMap(),
     /** Books leave the phone once they're finished. */
     val removeFinished: Boolean = true,
     val pcAt: Long = 0,
@@ -175,7 +180,14 @@ data class PhoneBookState(
 
 /** `sync/books.json`: every book the PC has. */
 @Serializable
-data class BookCatalogue(val v: Int = 1, val books: List<Book> = emptyList()) {
+data class BookCatalogue(
+    val v: Int = 1,
+    val books: List<Book> = emptyList(),
+    /** The series these books belong to, with the ones you don't have. */
+    val series: List<BookSeries> = emptyList(),
+    /** What Goodreads says about a book, by [Book.id] or [SeriesBook.asin]. */
+    val notes: Map<String, ReadNote> = emptyMap(),
+) {
     fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)
 
     companion object {
@@ -210,6 +222,12 @@ object BookSync {
     fun mergeWishes(mine: Map<String, BookWish>, theirs: Map<String, BookWish>): Map<String, BookWish> {
         val out = mine.toMutableMap()
         for ((id, w) in theirs) if ((out[id]?.at ?: 0) < w.at) out[id] = w
+        return out
+    }
+
+    fun mergePaper(mine: Map<String, PaperMark>, theirs: Map<String, PaperMark>): Map<String, PaperMark> {
+        val out = mine.toMutableMap()
+        for ((id, m) in theirs) if ((out[id]?.at ?: 0) < m.at) out[id] = m
         return out
     }
 

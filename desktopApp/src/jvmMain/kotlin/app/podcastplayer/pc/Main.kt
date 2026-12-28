@@ -137,6 +137,7 @@ private fun runApp() = application {
         val server = BookServer(books)
         books.server = server::info
         books.rescan { syncRef[0]?.soon() }
+        books.watchSeries()
         BookDesk(books, BookPlayer(books, scope, turn, { library.data.value.phone?.defaultSpeed ?: 1f }) { syncRef[0]?.soon() }, server, turn) { syncRef[0]?.soon() }
     }
     val statsData = remember { StatsData() }

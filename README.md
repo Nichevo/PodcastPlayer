@@ -59,6 +59,9 @@ platforms can reuse the core later.
 - **Book player**: a slider for the chapter, the whole book under it, chapter list, previous and
   next chapter, a speed for each book, bookmarks, and a sleep timer that can stop at the end of the
   chapter. Your place is the same on the phone and the PC.
+- **Series**: which books of each series you have and have finished, which you don't, and which are
+  new or coming, from Audible's public catalogue (looked up by the PC app). A Goodreads export marks
+  what you've read, and **Paper** ticks the books you have in print.
 - Works in Android Auto, on the lock screen, watch and widgets, where the Clip button saves a
   bookmark. See [docs/PC-HELPER.md](docs/PC-HELPER.md#audiobooks) for the PC's side.
 

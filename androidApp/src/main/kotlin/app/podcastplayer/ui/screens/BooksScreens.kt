@@ -71,6 +71,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalUriHandler
+import java.time.LocalDate
 import app.podcastplayer.books.PhoneBooks
 import app.podcastplayer.core.books.Book
 import app.podcastplayer.core.books.BookFilter
@@ -79,6 +81,8 @@ import app.podcastplayer.core.books.BookShelf
 import app.podcastplayer.core.books.BookSort
 import app.podcastplayer.core.books.BookState
 import app.podcastplayer.core.books.BookStatus
+import app.podcastplayer.core.books.Series
+import app.podcastplayer.core.books.SeriesRow
 import app.podcastplayer.core.export.HtmlText
 import app.podcastplayer.core.playback.Speed
 import app.podcastplayer.core.util.Durations
@@ -106,12 +110,17 @@ fun BooksScreen(
     cover: @Composable (String) -> String?,
     onOpen: (String) -> Unit,
     onPlay: (String) -> Unit,
+    onPaper: (String, Boolean) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     var filterName by rememberSaveable { mutableStateOf(BookFilter.ALL.name) }
     var sortName by rememberSaveable { mutableStateOf(BookSort.TITLE.name) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
+    var bySeries by rememberSaveable { mutableStateOf(false) }
+    var allOf by rememberSaveable { mutableStateOf<String?>(null) }
+    val today = remember(d.series) { LocalDate.now().toString() }
+    val views = remember(d.series, d.books, d.notes) { Series.views(d.series, d.books, d.notes, today) }
     var sortOpen by remember { mutableStateOf(false) }
     val filter = BookFilter.valueOf(filterName)
     val sort = BookSort.valueOf(sortName)
@@ -147,9 +156,40 @@ fun BooksScreen(
             )
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            BookFilter.entries.forEach { f -> FilterChip(selected = f == filter, onClick = { filterName = f.name }, label = { Text(f.label) }) }
+            BookFilter.entries.forEach { f -> FilterChip(selected = f == filter && !bySeries, onClick = { filterName = f.name; bySeries = false }, label = { Text(f.label) }) }
+            if (views.isNotEmpty()) FilterChip(selected = bySeries, onClick = { bySeries = true }, label = { Text("Series") })
+        }
+        if (bySeries) {
+            val shown = views.filter { query.isBlank() || Series.matches(it, query) }
+            LazyColumn(Modifier.fillMaxSize()) {
+                if (shown.isEmpty()) item { Text("No series here.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp)) }
+                shown.forEach { v ->
+                    item(key = "series:${v.id}") {
+                        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp)) {
+                            Text(v.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                            Text(Series.summary(v, d.states), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    val few = if (v.rows.size <= 8 || allOf == v.id) v.rows else v.rows.filter { it.book != null || Series.isNews(it, d.notes, today) }
+                    items(few) { r -> SeriesLine(r, d, today, false, Modifier.padding(horizontal = 16.dp), onOpen, onPaper) }
+                    if (few.size < v.rows.size) item { TextButton(onClick = { allOf = v.id }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Show all ${v.rows.size}") } }
+                }
+            }
+            return@Column
         }
         LazyColumn(Modifier.fillMaxSize()) {
+            val news = views.flatMap { v -> v.rows.filter { Series.isNews(it, d.notes, today) } }
+            if (news.isNotEmpty() && filter == BookFilter.ALL && query.isBlank()) item(key = "news") {
+                Card(onClick = { bySeries = true }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("New in your series", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            news.take(3).joinToString(", ") { it.title } + if (news.size > 3) " and ${news.size - 3} more" else "",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
             if (sections.isEmpty()) item { Text("No books here.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp)) }
             sections.forEachIndexed { n, section ->
                 section.title?.let { t ->
@@ -188,6 +228,29 @@ private fun BookRow(b: Book, d: PhoneBooks, cover: String?, playing: Boolean, on
     }
 }
 
+/** A line of a series: opens your book, or the shop's page of one you don't have. */
+@Composable
+private fun SeriesLine(r: SeriesRow, d: PhoneBooks, today: String, current: Boolean, modifier: Modifier, onOpen: (String) -> Unit, onPaper: (String, Boolean) -> Unit) {
+    val links = LocalUriHandler.current
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val paper = Series.onPaper(r.key, d.paper, d.notes)
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = !current) { r.book?.let { onOpen(it.id) } ?: r.shop?.let { runCatching { links.openUri("https://www.audible.com/pd/${it.asin}") } } }.then(modifier),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(r.part.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = quiet, modifier = Modifier.width(36.dp), maxLines = 1)
+        Column(Modifier.weight(1f)) {
+            Text(r.title, style = MaterialTheme.typography.bodyMedium, fontWeight = if (r.book != null) FontWeight.Medium else null, color = if (r.book != null) MaterialTheme.colorScheme.onSurface else quiet, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                Series.label(r, d.states, d.paper, d.notes, today), style = MaterialTheme.typography.bodySmall,
+                color = if (Series.news(r, today) != null) MaterialTheme.colorScheme.primary else quiet, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        FilterChip(selected = paper, onClick = { onPaper(r.key, !paper) }, label = { Text(if (paper) "✓ Paper" else "Paper") })
+    }
+}
+
 /** One book: getting it here, where you are in it, and what it's about. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -201,6 +264,8 @@ fun BookScreen(
     onWant: (Boolean) -> Unit,
     onTryNow: () -> Unit,
     onStatus: (BookStatus) -> Unit,
+    onOpen: (String) -> Unit,
+    onPaper: (String, Boolean) -> Unit,
     onDeleteMark: (BookMark) -> Unit,
     onRemoveFinished: (Boolean) -> Unit,
 ) {
@@ -266,6 +331,13 @@ fun BookScreen(
                     }
                 }
             }
+            val today = remember(d.series) { LocalDate.now().toString() }
+            val series = remember(d.series, d.books, b.id) { d.series.map { Series.view(it, d.books) }.firstOrNull { v -> v.have.any { it.book?.id == b.id } } }
+            if (series != null) Column {
+                Text(series.title, style = MaterialTheme.typography.titleSmall)
+                Text(Series.summary(series, d.states), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                series.rows.forEach { r -> SeriesLine(r, d, today, r.book?.id == b.id, Modifier, onOpen, onPaper) }
+            } else ToggleRow("I have it on paper", Series.onPaper(b.id, d.paper, d.notes)) { onPaper(b.id, it) }
             val about = remember(b.id, b.about) { b.about?.let { HtmlText.toMarkdown(it) }.orEmpty() }
             if (about.isNotBlank()) {
                 Text("About", style = MaterialTheme.typography.titleSmall)

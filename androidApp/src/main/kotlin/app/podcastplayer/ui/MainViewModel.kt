@@ -175,6 +175,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         shareBooks()
     }
 
+    fun setBookPaper(key: String, on: Boolean) {
+        books.setPaper(key, on)
+        shareBooks()
+    }
+
     fun deleteBookmark(id: String, m: BookMark) {
         books.change(id) { it.withoutMark(m.at, System.currentTimeMillis()) }
         shareBooks()

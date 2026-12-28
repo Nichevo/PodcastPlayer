@@ -221,7 +221,7 @@ To share one listening life with the phone, turn on **Sync with the PC player** 
 | `sync/phone.json` | phone | Subscriptions, Up Next, and the state of Up Next and recently played episodes |
 | `sync/pc.json` | PC | The PC's Up Next, episode states, and its listening events |
 | `sync/listening-log.json.gz` | phone | The whole listening history, for the PC's stats pages |
-| `sync/books.json`, `sync/book-covers.zip` | PC | The audiobooks it found (no file names or folders), and small covers |
+| `sync/books.json`, `sync/book-covers.zip` | PC | The audiobooks it found (no file names or folders), their series, what the Goodreads file says about them, and small covers |
 | `sync/books-pc.json` | PC | Place, status and bookmarks of each book, which ones should be on the phone, and how the phone reaches the PC at home |
 | `sync/books-phone.json` | phone | The same from the phone's side, and which books it has |
 
@@ -241,6 +241,11 @@ its usual place is found by itself. The files are only read, never changed.
   but can't be played.
 - Title, author, narrator, series, chapters and cover come from the files. A folder on a drive that's
   switched off keeps its books on the page.
+- **Series** shows each series with the books you have, the ones you don't, and what's new or
+  coming. The lists come from Audible's public catalogue: it gets the books' Audible numbers (or
+  title and author), without an account, once a day for new books and once a week for the series.
+  It can be switched off under **Book folders**.
+- **Paper** ticks a book you have in print, also one that isn't in the library.
 - **From Goodreads** marks books finished from the file that Goodreads gives under My Books › Import
   and export › Export Library. The matches are shown first, and only the ticked ones are marked.
 - **Send to phone** is per book; nothing goes by itself. The phone fetches the file straight from the

@@ -14,7 +14,12 @@ import app.podcastplayer.core.books.BooksPhone
 import app.podcastplayer.core.books.BookAuth
 import app.podcastplayer.core.books.BookChapter
 import app.podcastplayer.core.books.GoodreadsMatch
+import app.podcastplayer.core.books.BookSeries
+import app.podcastplayer.core.books.Goodreads
+import app.podcastplayer.core.books.GoodreadsBook
+import app.podcastplayer.core.books.PaperMark
 import app.podcastplayer.core.books.ProbedFile
+import app.podcastplayer.core.books.ReadNote
 import app.podcastplayer.core.export.ExportManifest
 import app.podcastplayer.core.sync.SyncFiles
 import app.podcastplayer.pc.AppFiles
@@ -23,6 +28,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.LocalDate
@@ -48,6 +54,12 @@ data class BooksData(
     /** Audible files that are still locked, and folders that aren't there now (a drive that's off). */
     val locked: Int = 0,
     val missing: List<String> = emptyList(),
+    val series: List<BookSeries> = emptyList(),
+    /** Books you have on paper, by hand; and what Goodreads says about them. */
+    val paper: Map<String, PaperMark> = emptyMap(),
+    val notes: Map<String, ReadNote> = emptyMap(),
+    /** "Looking up series, 3 of 40". */
+    val looking: String? = null,
     /** Goes up when a cover is made, so pictures load again. */
     val coversMade: Int = 0,
 ) {
@@ -61,7 +73,7 @@ data class BooksData(
  * The audiobooks on this PC: finds them in the chosen folders, keeps your place and status in
  * each, and shares those with the phone. The files themselves are only read.
  */
-class Books {
+class Books(private val finder: SeriesFinder = SeriesFinder()) {
     @Serializable
     private data class Cached(
         val folder: String, val path: String, val bytes: Long, val modifiedAt: Long,
@@ -78,6 +90,7 @@ class Books {
         val wishes: Map<String, BookWish> = emptyMap(),
         val onPhone: Set<String> = emptySet(),
         val phoneAt: Long = 0,
+        val paper: Map<String, PaperMark> = emptyMap(),
         val secret: String = "",
         /** What was last sent to Dropbox. */
         val catalogue: String = "",
@@ -86,6 +99,10 @@ class Books {
 
     private val cacheFile get() = File(AppFiles.dir, "books-files.json")
     private val savedFile get() = File(AppFiles.dir, "books.json")
+    private val goodreadsFile get() = File(AppFiles.dir, "goodreads.json")
+    private var goodreads: List<GoodreadsBook> = emptyList()
+    /** The books as their files describe them, before the shop's word on their series. */
+    @Volatile private var plain: List<Book> = emptyList()
     private var cache: Map<String, Cached> = emptyMap()
     private var saved: Saved
     /** Each book's files, in order. */
@@ -102,7 +119,8 @@ class Books {
         if (saved.secret.isEmpty()) saved = saved.copy(secret = BookAuth.secret())
         cache = runCatching { SyncFiles.json.decodeFromString(CacheFile.serializer(), cacheFile.readText()) }.getOrDefault(CacheFile())
             .files.associateBy { File(it.folder, it.path).path }
-        _data.value = BooksData(states = saved.states.associateBy { it.id }, wishes = saved.wishes, onPhone = saved.onPhone, phoneAt = saved.phoneAt)
+        goodreads = runCatching { SyncFiles.json.decodeFromString(ListSerializer(GoodreadsBook.serializer()), goodreadsFile.readText()) }.getOrDefault(emptyList())
+        _data.value = BooksData(paper = saved.paper, states = saved.states.associateBy { it.id }, wishes = saved.wishes, onPhone = saved.onPhone, phoneAt = saved.phoneAt)
         show(cache.values.filter { it.folder in folders() })
     }
 
@@ -141,6 +159,15 @@ class Books {
             synchronized(scanTurn) { if (mine == scanAsked) runCatching { scan(mine) } }
             _data.update { it.copy(scanning = if (mine == scanAsked) null else it.scanning) }
             done()
+            if (mine == scanAsked) lookUpSeries()
+        }
+    }
+
+    /** Looks for new books in the series once a day while the app is open. */
+    fun watchSeries() = thread(isDaemon = true, name = "book-series") {
+        while (true) {
+            Thread.sleep(3_600_000)
+            lookUpSeries()
         }
     }
 
@@ -204,7 +231,45 @@ class Books {
             }
         }
         files = where
-        _data.update { it.copy(books = books.values.toList()) }
+        plain = books.values.toList()
+        placeSeries()
+    }
+
+    // ---------- Series ----------
+
+    @Synchronized
+    private fun placeSeries() {
+        val (named, series) = finder.apply(plain)
+        val notes = if (goodreads.isEmpty()) emptyMap() else Goodreads.notes(named, series, goodreads)
+        _data.update { it.copy(books = named, series = series, notes = notes) }
+    }
+
+    private val lookTurn = Any()
+
+    /** Asks what's in the books' series, if it's time to. Takes a minute or two the first time. */
+    fun lookUpSeries() = synchronized(lookTurn) {
+        val list = plain
+        if (!Prefs.value.bookSeries || list.isEmpty() || !finder.due(list, System.currentTimeMillis())) return@synchronized
+        try {
+            // Offline, or the shop says no: what was found is kept, and it's tried again tomorrow.
+            runCatching { finder.refresh(list) { step -> _data.update { it.copy(looking = step) } } }
+            placeSeries()
+        } finally {
+            _data.update { it.copy(looking = null) }
+        }
+    }
+
+    /** Keeps the Goodreads list, for what it says about books you don't have here. */
+    fun keepGoodreads(list: List<GoodreadsBook>) {
+        goodreads = list
+        AppFiles.writeAtomic(goodreadsFile, SyncFiles.json.encodeToString(ListSerializer(GoodreadsBook.serializer()), list))
+        placeSeries()
+    }
+
+    @Synchronized
+    fun setPaper(key: String, on: Boolean) {
+        _data.update { it.copy(paper = it.paper + (key to PaperMark(on, System.currentTimeMillis()))) }
+        save()
     }
 
     private fun covers(mine: Int) {
@@ -257,7 +322,7 @@ class Books {
     @Synchronized
     private fun save() {
         val d = _data.value
-        saved = saved.copy(states = d.states.values.toList(), wishes = d.wishes, onPhone = d.onPhone, phoneAt = d.phoneAt)
+        saved = saved.copy(states = d.states.values.toList(), wishes = d.wishes, onPhone = d.onPhone, phoneAt = d.phoneAt, paper = d.paper)
         AppFiles.writeAtomic(savedFile, SyncFiles.json.encodeToString(Saved.serializer(), saved))
     }
 
@@ -274,6 +339,7 @@ class Books {
                 d.copy(
                     states = BookSync.merge(d.states, phone.states),
                     wishes = BookSync.mergeWishes(d.wishes, phone.wishes),
+                    paper = BookSync.mergePaper(d.paper, phone.paper),
                     onPhone = phone.have, phoneAt = phone.writtenAt,
                 )
             }
@@ -283,7 +349,7 @@ class Books {
         if (d.books.isEmpty() && phone == null && saved.catalogue.isEmpty()) return
         // Half a library mustn't replace a whole one on the phone while the folders are being read.
         if (d.scanning == null) {
-            val text = BookCatalogue(books = d.books.sortedBy { it.id }).toJson()
+            val text = BookCatalogue(books = d.books.sortedBy { it.id }, series = d.series, notes = d.notes).toJson()
             val hash = ExportManifest.hash(text)
             if (hash != saved.catalogue) {
                 dropbox.write(BookFiles.CATALOGUE, text)
@@ -296,7 +362,7 @@ class Books {
                 synchronized(this) { saved = saved.copy(covers = covers); save() }
             }
         }
-        val out = BooksPc(catalogue = saved.catalogue, covers = saved.covers, states = d.states.values.sortedBy { it.id }, wishes = d.wishes, server = server())
+        val out = BooksPc(catalogue = saved.catalogue, covers = saved.covers, states = d.states.values.sortedBy { it.id }, wishes = d.wishes, paper = d.paper, server = server())
         if (out == lastSent) return
         dropbox.write(BookFiles.PC, out.copy(writtenAt = System.currentTimeMillis()).toJson())
         lastSent = out

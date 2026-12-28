@@ -52,6 +52,8 @@ data class PlayerPrefs(
     /** Folders with audiobooks; null until chosen, when Libation's own folder is used if it's there. */
     val bookFolders: List<String>? = null,
     val bookSort: BookSort = BookSort.TITLE,
+    /** Ask Audible's public catalogue which series the books belong to, and what's new in them. */
+    val bookSeries: Boolean = true,
 ) {
     /** How many Up Next episodes get an offline copy (and so their sound and voices measured). */
     val upNextKept: Int get() = keepUpNext ?: if (offlineKeep < 5) offlineKeep else ALL
