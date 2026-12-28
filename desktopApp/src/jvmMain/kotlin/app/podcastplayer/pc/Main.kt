@@ -271,7 +271,7 @@ private fun runApp() = application {
         LaunchedEffect(Unit) { updater.started() }
         if (updater.pressesItself) LaunchedEffect(Unit) {
             // What was found before doesn't count: after an update that would press it again.
-            while (!withContext(Dispatchers.IO) { updater.look() } || updater.ui.value.next == null) delay(2_000)
+            while (!withContext(Dispatchers.IO) { updater.look(asked = false) } || updater.ui.value.next == null) delay(2_000)
             update()
         }
         LaunchedEffect(raised) { if (raised > 0) { window.toFront(); window.requestFocus() } }

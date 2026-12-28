@@ -370,25 +370,28 @@ private fun Nav(tab: Tab, data: LibraryData, books: Int, news: NewState, process
             Text("PodcastPlayer", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Indigo)
         }
         Spacer(Modifier.height(20.dp))
-        Tab.entries.filter { it != Tab.SETTINGS }.forEach { t ->
-            val count = when (t) {
-                Tab.UP_NEXT -> data.upNext.size.takeIf { it > 0 }?.toString()
-                Tab.NEW -> news.episodes.count { e -> !(data.episodes[e.key]?.played ?: e.played) && e.key !in data.upNext }.takeIf { it > 0 }?.toString()
-                Tab.PODCASTS -> data.podcasts.size.takeIf { it > 0 }?.toString()
-                Tab.AUDIOBOOKS -> books.takeIf { it > 0 }?.toString()
-                Tab.STATS, Tab.VIDEOS, Tab.DISCOVER, Tab.HISTORY, Tab.SETTINGS -> null
-                Tab.PROCESSING -> processingLabel
-            }
-            Row(
-                Modifier.fillMaxWidth().background(if (t == tab) Soft else Color.Transparent, RoundedCornerShape(8.dp))
-                    .clickable { onTab(t) }.padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                Text(t.label, fontWeight = if (t == tab) FontWeight.SemiBold else FontWeight.Normal, color = if (t == tab) Indigo else NavText)
-                Spacer(Modifier.weight(1f))
-                count?.let { Text(it, color = Quiet, fontSize = 12.sp) }
+        // In a low window the pages scroll, and the foot stays in sight.
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            Tab.entries.filter { it != Tab.SETTINGS }.forEach { t ->
+                val count = when (t) {
+                    Tab.UP_NEXT -> data.upNext.size.takeIf { it > 0 }?.toString()
+                    Tab.NEW -> news.episodes.count { e -> !(data.episodes[e.key]?.played ?: e.played) && e.key !in data.upNext }.takeIf { it > 0 }?.toString()
+                    Tab.PODCASTS -> data.podcasts.size.takeIf { it > 0 }?.toString()
+                    Tab.AUDIOBOOKS -> books.takeIf { it > 0 }?.toString()
+                    Tab.STATS, Tab.VIDEOS, Tab.DISCOVER, Tab.HISTORY, Tab.SETTINGS -> null
+                    Tab.PROCESSING -> processingLabel
+                }
+                Row(
+                    Modifier.fillMaxWidth().background(if (t == tab) Soft else Color.Transparent, RoundedCornerShape(8.dp))
+                        .clickable { onTab(t) }.padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Text(t.label, fontWeight = if (t == tab) FontWeight.SemiBold else FontWeight.Normal, color = if (t == tab) Indigo else NavText)
+                    Spacer(Modifier.weight(1f))
+                    count?.let { Text(it, color = Quiet, fontSize = 12.sp) }
+                }
             }
         }
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(8.dp))
         update.next?.let { next ->
             Text(
                 if (update.step != null) "Updating" else "New version ${next.version}", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1,

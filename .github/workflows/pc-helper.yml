@@ -184,6 +184,9 @@ jobs:
           ls -l files
           if gh release view "v$VERSION" >/dev/null 2>&1; then exit 0; fi
           # A merge commit has the title of the pull request in its body: what's new, in one line.
-          what=$(git log -1 --format=%b | grep -v '^$' | head -1 || true)
-          [ -n "$what" ] || what=$(git log -1 --format=%s)
+          what=$(git log -1 --format=%s)
+          case "$what" in "Merge pull request"*)
+            title=$(git log -1 --format=%b | grep -v '^$' | head -1 || true)
+            what=${title:-$what} ;;
+          esac
           gh release create "v$VERSION" files/PodcastPlayer-*.zip --target "$GITHUB_SHA" --title "PodcastPlayer for Windows $VERSION" --notes "$what"

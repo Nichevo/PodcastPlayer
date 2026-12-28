@@ -102,6 +102,7 @@ def picture(name, click=None):
             u.SetCursorPos(*click); u.mouse_event(2, 0, 0, 0, 0); u.mouse_event(4, 0, 0, 0, 0); time.sleep(2)
     out = os.path.join(WORK, "pictures"); os.makedirs(out, exist_ok=True)
     subprocess.run(["powershell", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Drawing,System.Windows.Forms; $b=[Windows.Forms.SystemInformation]::VirtualScreen; $i=New-Object Drawing.Bitmap $b.Width,$b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size); $i.Save('" + os.path.join(out, name + ".jpg") + "', [Drawing.Imaging.ImageFormat]::Jpeg)"])
+    # In the log too, for whoever can read that and not the artifact.
     print(f"SHOT {name} " + base64.b64encode(open(os.path.join(out, name + ".jpg"), "rb").read()).decode(), flush=True)
 
 
