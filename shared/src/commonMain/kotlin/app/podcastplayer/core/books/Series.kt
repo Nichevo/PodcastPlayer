@@ -163,6 +163,12 @@ object Series {
         return "${v.have.size} of ${v.rows.size} ${if (v.rows.size == 1) "book" else "books"}" + if (done > 0) ", $done finished" else ""
     }
 
+    /** The lines of a long series worth showing at first: your books and what's new. */
+    fun short(v: SeriesView, notes: Map<String, ReadNote>, today: String, whole: Boolean): List<SeriesRow> {
+        val few = v.rows.filter { it.book != null || isNews(it, notes, today) }
+        return if (whole || v.rows.size <= 8 || v.rows.size - few.size <= 3) v.rows else few
+    }
+
     /** On paper: what you ticked, else what Goodreads says you own. An edition you only logged as read isn't proof. */
     fun onPaper(key: String, paper: Map<String, PaperMark>, notes: Map<String, ReadNote>): Boolean =
         paper[key]?.on ?: notes[key]?.let { it.owned && it.onPaper } ?: false

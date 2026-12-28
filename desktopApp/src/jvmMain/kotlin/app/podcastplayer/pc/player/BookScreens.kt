@@ -141,7 +141,7 @@ private fun Pill(text: String, on: Boolean, onClick: () -> Unit) {
 
 /** The Audiobooks page: every book in the chosen folders, with the picked one on the right. */
 @Composable
-fun BooksPage(desk: BookDesk, dropbox: Boolean, seriesFirst: Boolean = false) {
+fun BooksPage(desk: BookDesk, dropbox: Boolean) {
     val books = desk.books
     val d by books.data.collectAsState()
     val now by desk.player.now.collectAsState()
@@ -149,7 +149,7 @@ fun BooksPage(desk: BookDesk, dropbox: Boolean, seriesFirst: Boolean = false) {
     val prefs by Prefs.flow.collectAsState()
     var filter by remember { mutableStateOf(BookFilter.ALL) }
     var query by remember { mutableStateOf("") }
-    var bySeries by remember { mutableStateOf(seriesFirst) }
+    var bySeries by remember { mutableStateOf(false) }
     val today = remember(d.series) { LocalDate.now().toString() }
     val views = remember(d.series, d.books, d.notes) { Series.views(d.series, d.books, d.notes, today) }
     var picked by remember { mutableStateOf<String?>(null) }
@@ -345,7 +345,7 @@ private fun SeriesList(views: List<SeriesView>, d: BooksData, query: String, tod
             Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(12.dp)).border(1.dp, Border, RoundedCornerShape(12.dp)).padding(14.dp)) {
                 Text(v.title, fontWeight = FontWeight.SemiBold, color = Indigo)
                 Text(Series.summary(v, d.states), color = Quiet, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp))
-                val few = if (v.rows.size <= 8 || v.id in open) v.rows else v.rows.filter { it.book != null || Series.isNews(it, d.notes, today) }
+                val few = Series.short(v, d.notes, today, whole = v.id in open)
                 few.forEach { r -> SeriesLine(r, d, today, false, onOpen, onPaper) }
                 if (few.size < v.rows.size) TextButton(onClick = { open = open + v.id }) { Text("Show all ${v.rows.size}") }
             }
@@ -395,7 +395,7 @@ private fun BookPane(desk: BookDesk, b: Book, d: BooksData, now: BookNow, sendin
         if (!loaded) desk.player.play(b.id) else if (!now.playing) desk.player.toggle()
         desk.player.seekTo(ms)
     }
-    Column(Modifier.width(360.dp).fillMaxHeight().background(Color.White).padding(16.dp)) {
+    Column(Modifier.width(380.dp).fillMaxHeight().background(Color.White).padding(16.dp)) {
         Row {
             Cover(books, b, d.coversMade, Modifier.size(120.dp), small = false)
             Spacer(Modifier.width(12.dp))

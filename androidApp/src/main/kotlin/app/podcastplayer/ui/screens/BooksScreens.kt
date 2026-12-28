@@ -170,7 +170,7 @@ fun BooksScreen(
                             Text(Series.summary(v, d.states), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    val few = if (v.rows.size <= 8 || allOf == v.id) v.rows else v.rows.filter { it.book != null || Series.isNews(it, d.notes, today) }
+                    val few = Series.short(v, d.notes, today, whole = allOf == v.id)
                     items(few) { r -> SeriesLine(r, d, today, false, Modifier.padding(horizontal = 16.dp), onOpen, onPaper) }
                     if (few.size < v.rows.size) item { TextButton(onClick = { allOf = v.id }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Show all ${v.rows.size}") } }
                 }
