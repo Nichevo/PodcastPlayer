@@ -14,9 +14,9 @@ import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -45,12 +46,18 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.isSecondaryPressed
@@ -78,13 +85,13 @@ import app.podcastplayer.core.reader.Place
 import app.podcastplayer.core.reader.ReaderLook
 import app.podcastplayer.core.reader.ReadingPace
 import app.podcastplayer.core.reader.Span
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
-import kotlin.math.roundToInt
 
 /** Lines on the screen: of which part, and where their page's corner is. */
 private class Shown(val part: Int, val slices: List<Slice>, val corner: Offset)
@@ -114,7 +121,7 @@ fun ReaderScreen(reader: Reader, look: ReaderLook, onLook: (ReaderLook) -> Unit,
                     val em = look.size.sp.toPx()
                     val room = (if (two) (full.width / 2 - side.toPx() * 1.75f) else full.width - side.toPx() * 2)
                     // Lines longer than about 85 letters are tiring to read.
-                    PageShape(minOf(room, em * (if (two) 36 else 38)).toInt().coerceAtLeast(100), (full.height - top.toPx() - bottom.toPx()).toInt().coerceAtLeast(100), em, host.font(look.font), look.size.sp, look.lines, look.justify, look.hyphens, look.bold, tint.link, reader.book.language)
+                    PageShape(minOf(room, em * (if (two) 36 else 38)).toInt().coerceAtLeast(100), (full.height - top.toPx() - bottom.toPx()).toInt().coerceAtLeast(100), em, host.font(look.font), look.size.sp, look.lines, look.justify, look.hyphens, tint.link, reader.book.language)
                 }
                 reader.two = two
                 val sizes = remember(reader) { HashMap<String, Pair<Int, Int>?>() }
@@ -138,18 +145,23 @@ fun ReaderScreen(reader: Reader, look: ReaderLook, onLook: (ReaderLook) -> Unit,
 
                 val laid = reader.laid()
                 if (laid == null) Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = tint.quiet) }
-                else Pages(reader, laid, look, host, tint, view, full, with(density) { top.toPx() }, two)
+                else Pages(reader, laid, look, onLook, host, tint, view, full, with(density) { top.toPx() }, two)
 
                 // The line above and below the text.
                 if (laid != null) {
                     val quiet = MaterialTheme.typography.labelMedium.copy(color = tint.quiet)
-                    Text(reader.chapter()?.title ?: reader.title, Modifier.align(Alignment.TopCenter).padding(top = insets.calculateTopPadding() + 9.dp).padding(horizontal = 56.dp), style = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(reader.chapter()?.title ?: reader.title, Modifier.align(Alignment.TopCenter).padding(top = insets.calculateTopPadding() + 9.dp).padding(horizontal = 78.dp), style = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (look.clock ?: host.touch) {
+                        val time by produceState(host.clock(), host) { while (true) { value = host.clock(); delay(10_000) } }
+                        Text(time, Modifier.align(Alignment.TopStart).padding(top = insets.calculateTopPadding() + 9.dp, start = maxOf(side, 14.dp)), style = quiet, maxLines = 1)
+                    }
                     if (reader.bookmark(laid) != null) Box(Modifier.align(Alignment.TopEnd).padding(end = 18.dp)) { Pic(Icons.bookmark, "Bookmark", 26.dp, if (tint.dark) Color(0xFFB9553F) else Color(0xFFC9563C)) }
                     Row(Modifier.align(Alignment.BottomCenter).padding(bottom = insets.calculateBottomPadding() + 9.dp).padding(horizontal = side).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(when (look.footer) {
                             ReaderLook.Footer.PAGES -> if (look.scroll) ReadingPace.words(reader.minutesLeft(laid)) + " left in chapter" else reader.pagesLeft(laid).let { if (it == 0) "Last page of chapter" else if (it == 1) "1 page left in chapter" else "$it pages left in chapter" }
                             ReaderLook.Footer.TIME -> ReadingPace.words(reader.minutesLeft(laid)) + " left in chapter"
                             ReaderLook.Footer.BOOK -> ReadingPace.words(reader.bookMinutesLeft(laid)) + " left in book"
+                            ReaderLook.Footer.PLACE -> reader.bookPage(laid).let { (p, n) -> "Page $p of $n" }
                             ReaderLook.Footer.NONE -> ""
                         }, Modifier.weight(1f), style = quiet, maxLines = 1)
                         if (look.footer != ReaderLook.Footer.NONE) Text("${(reader.far(reader.place) * 100).toInt()}%", style = quiet)
@@ -162,7 +174,7 @@ fun ReaderScreen(reader: Reader, look: ReaderLook, onLook: (ReaderLook) -> Unit,
 }
 
 @Composable
-private fun Pages(reader: Reader, laid: Laid, look: ReaderLook, host: ReaderHost, tint: Tint, view: ReaderView, full: Size, top: Float, two: Boolean) {
+private fun Pages(reader: Reader, laid: Laid, look: ReaderLook, onLook: (ReaderLook) -> Unit, host: ReaderHost, tint: Tint, view: ReaderView, full: Size, top: Float, two: Boolean) {
     val shape = reader.set!!.shape
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
@@ -247,19 +259,25 @@ private fun Pages(reader: Reader, laid: Laid, look: ReaderLook, host: ReaderHost
             reader.marks.firstOrNull { it.kind != Mark.Kind.BOOKMARK && it.part == hit.first && hit.second in it.from..<it.to }?.let { reader.selected = Selected(it.part, it.from, it.to); return }
         }
         val x = at.x / full.width
+        // The corner sets a bookmark, as on a Kindle; the line below shows something else each time.
+        if (at.x > full.width - 52 * density.density && at.y < top + 8 * density.density) { reader.toggleBookmark(laid); return }
+        if (look.footer != ReaderLook.Footer.NONE && x < .5f && at.y > top + shape.height + 2 * density.density) { val all = ReaderLook.Footer.entries - ReaderLook.Footer.NONE; onLook(look.copy(footer = all[(all.indexOf(look.footer) + 1) % all.size])); return }
         if (block != null && x in .2f..(.8f)) { view.picture = block.piece.block.image; return }
-        when { view.bars -> view.bars = false; look.scroll || x in .28f..(.72f) -> view.bars = true; else -> turn(if (x < .5f) -1 else 1) }
+        when { view.bars -> view.bars = false; look.scroll || x in Zones.LEFT..Zones.RIGHT -> view.bars = true; else -> turn(look.taps.way(x < .5f)) }
     }
 
     val state = rememberScrollableState { d -> reader.scroll(-d, shape.height.toFloat(), gap); d }
-    val tap by rememberUpdatedState(::tapped)
+    // Not ::tapped: references to a local function count as equal, and the first one would stay.
+    val tap by rememberUpdatedState<(Offset, Boolean) -> Unit> { at, mouse -> tapped(at, mouse) }
     val turnNow by rememberUpdatedState<(Int, Float) -> Unit> { d, f -> turn(d, f) }
     val scrolling by rememberUpdatedState(look.scroll)
+    val lookNow by rememberUpdatedState(look)
+    val setLook by rememberUpdatedState(onLook)
     val pick by rememberUpdatedState<(Offset) -> Unit> { at -> find(at, false)?.let { (p, l) -> word(p, l) }?.let { reader.selected = it; view.bars = false } }
     Canvas(
         Modifier.fillMaxSize().clipToBounds().semantics { contentDescription = shown.joinToString("\n") { s -> s.slices.joinToString("\n") { it.piece.block.text.substring((it.start - it.piece.block.at).coerceIn(0, it.piece.block.text.length), (it.end - it.piece.block.at).coerceIn(0, it.piece.block.text.length)) } } }
             .then(if (look.scroll) Modifier.scrollable(state, Orientation.Vertical) else Modifier)
-            .pointerInput(reader) {
+            .pointerInput(reader, shape, full, top, look.scroll) {
                 awaitPointerEventScope {
                     var last = 0L
                     while (true) {
@@ -275,7 +293,7 @@ private fun Pages(reader: Reader, laid: Laid, look: ReaderLook, host: ReaderHost
                     }
                 }
             }
-            .pointerInput(reader) {
+            .pointerInput(reader, shape, full, top, look.scroll) {
                 val slop = viewConfiguration.touchSlop
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -286,6 +304,37 @@ private fun Pages(reader: Reader, laid: Laid, look: ReaderLook, host: ReaderHost
                         val t = reader.selected?.let { reader.laid(it.part)?.part?.text } ?: return
                         val y = reader.selected!!.let { x -> var f = x.from; var e = x.to; while (f < e - 1 && t[f].isWhitespace()) f++; while (e > f + 1 && t[e - 1].isWhitespace()) e--; Selected(x.part, f, e) }
                         reader.selected = y.let { x -> Selected(x.part, word(x.part, x.from)?.from?.takeIf { it < x.from } ?: x.from, word(x.part, x.to - 1)?.to?.takeIf { it > x.to } ?: x.to) }
+                    }
+                    // Two fingers: the size of the text.
+                    suspend fun AwaitPointerEventScope.pinch(first: PointerEvent) {
+                        fun wide(e: PointerEvent) = e.changes.filter { it.pressed }.let { if (it.size < 2) null else (it[0].position - it[1].position).getDistance() }
+                        val from = wide(first)?.coerceAtLeast(1f) ?: return
+                        val was = lookNow.size
+                        var size = was
+                        reader.selected = null
+                        scope.launch { moved.animateTo(0f, tween(120)) }
+                        while (true) {
+                            val e = awaitPointerEvent()
+                            e.changes.forEach { it.consume() }
+                            if (e.changes.none { it.pressed }) break
+                            val now = wide(e) ?: continue
+                            size = ReaderLook.SIZES.minBy { abs(it - was * (1 + (now / from - 1) * .7f)) }
+                            view.setting = "Text size $size"
+                        }
+                        view.setting = null
+                        if (size != was) setLook(lookNow.copy(size = size))
+                    }
+                    fun two(e: PointerEvent) = !mouse && e.changes.count { it.pressed } > 1
+                    /** The next move of the finger. Held in the last corner, it turns the page and goes on picking there. */
+                    suspend fun AwaitPointerEventScope.picking(at: Offset): PointerInputChange? {
+                        val corner = !scrolling && at.x > full.width * .84f && at.y > top + shape.height - shape.em * 2
+                        var e: PointerEvent? = null
+                        if (corner) {
+                            e = withTimeoutOrNull(700) { awaitPointerEvent() }
+                            if (e == null && reader.pickOn()) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                        if (e == null) e = awaitPointerEvent()
+                        return e.changes.firstOrNull { it.id == down.id }?.takeIf { it.pressed }?.also { it.consume() }
                     }
                     // An end of the selection is picked up.
                     val s = reader.selected
@@ -298,8 +347,10 @@ private fun Pages(reader: Reader, laid: Laid, look: ReaderLook, host: ReaderHost
                             down.consume()
                             view.dragging = true
                             val fixed = if (dA < dB) s.to else s.from
-                            while (true) { val c = awaitPointerEvent().changes.first(); if (!c.pressed) break; c.consume(); extend(fixed, s.part, c.position - Offset(0f, if (mouse) 0f else 18.dp.toPx())) }
+                            var at = down.position
+                            while (true) { val c = picking(at) ?: break; at = c.position; val spot = at - Offset(0f, if (mouse) 0f else 18.dp.toPx()); if (!mouse) view.finger = spot; extend(fixed, s.part, spot) }
                             whole()
+                            view.finger = null
                             view.dragging = false
                             return@awaitEachGesture
                         }
@@ -308,12 +359,15 @@ private fun Pages(reader: Reader, laid: Laid, look: ReaderLook, host: ReaderHost
                     var at = down.position
                     var drag = false
                     var up = false
+                    var pinched: PointerEvent? = null
                     fun ended(c: androidx.compose.ui.input.pointer.PointerInputChange) = c.changedToUp() || !c.pressed
                     // Waits for a finger that stays, moves or lifts.
                     val held = try {
                         withTimeout(if (mouse) Long.MAX_VALUE / 4 else viewConfiguration.longPressTimeoutMillis) {
                             while (true) {
-                                val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@withTimeout
+                                val e = awaitPointerEvent()
+                                if (two(e)) { pinched = e; return@withTimeout }
+                                val c = e.changes.firstOrNull { it.id == down.id } ?: return@withTimeout
                                 if (ended(c)) { up = !c.isConsumed; return@withTimeout }
                                 speed.addPosition(c.uptimeMillis, c.position)
                                 at = c.position
@@ -323,6 +377,7 @@ private fun Pages(reader: Reader, laid: Laid, look: ReaderLook, host: ReaderHost
                         }
                         false
                     } catch (_: PointerEventTimeoutCancellationException) { true }
+                    pinched?.let { pinch(it); return@awaitEachGesture }
                     if (up) { tap(down.position, mouse); return@awaitEachGesture }
                     if (held || drag && mouse) {
                         val first = find(down.position, false) ?: return@awaitEachGesture
@@ -331,13 +386,14 @@ private fun Pages(reader: Reader, laid: Laid, look: ReaderLook, host: ReaderHost
                         view.dragging = true
                         val start = reader.selected
                         while (true) {
-                            val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                            if (!c.pressed) break
-                            c.consume()
+                            val c = picking(at) ?: break
+                            at = c.position
+                            if (!mouse) view.finger = at
                             if (start == null) extend(first.second, first.first, c.position)
                             else find(c.position, true)?.let { (p, l) -> if (p == start.part) { val w = word(p, l); reader.selected = if (l < start.from) Selected(p, w?.from ?: l, start.to) else if (l > start.to) Selected(p, start.from, w?.to ?: l) else start } }
                         }
                         whole()
+                        view.finger = null
                         view.dragging = false
                         return@awaitEachGesture
                     }
@@ -345,13 +401,28 @@ private fun Pages(reader: Reader, laid: Laid, look: ReaderLook, host: ReaderHost
                     // A page follows the finger.
                     val across = abs(at.x - down.position.x) > abs(at.y - down.position.y)
                     if (!across) {
+                        if (!mouse && lookNow.edgeLight && down.position.x < full.width * .1f) {
+                            val from = Light.shown(lookNow.brightness ?: host.brightness())
+                            while (true) {
+                                val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                if (!c.pressed) break
+                                c.consume()
+                                val now = (from + (at.y - c.position.y) / (full.height * .6f)).coerceIn(0f, 1f)
+                                setLook(lookNow.copy(brightness = Light.set(now)))
+                                view.setting = "Brightness ${(now * 100).roundToInt()}%"
+                            }
+                            view.setting = null
+                            return@awaitEachGesture
+                        }
                         // Down from the top or up from the bottom: the bars, as on other readers.
                         if (at.y != down.position.y) view.bars = !view.bars
                         return@awaitEachGesture
                     }
                     reader.selected = null
                     while (true) {
-                        val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        val e = awaitPointerEvent()
+                        if (two(e)) { pinch(e); return@awaitEachGesture }
+                        val c = e.changes.firstOrNull { it.id == down.id } ?: break
                         speed.addPosition(c.uptimeMillis, c.position)
                         at = c.position
                         if (!c.pressed) break
@@ -369,14 +440,22 @@ private fun Pages(reader: Reader, laid: Laid, look: ReaderLook, host: ReaderHost
         val x = moved.value
         val all = shown + if (x < 0) near(1) else if (x > 0) near(-1) else emptyList()
         val clip = if (look.scroll) top - 2f to top + shape.height else 0f to size.height
-        clipRect(0f, clip.first, size.width, clip.second) { translate(x) { all.forEach { draw(it, reader, shape, tint, pictures) } } }
+        clipRect(0f, clip.first, size.width, clip.second) { translate(x) { all.forEach { draw(it, reader, shape, tint, pictures, look.bold) } } }
         // A shadow of the fold between two pages.
         if (two) drawLine(tint.text.copy(alpha = .08f), Offset(size.width / 2, top), Offset(size.width / 2, top + shape.height), 1.dp.toPx())
         if (reader.selected != null) ends().let { (a, b) -> listOf(a, b).forEach { r -> if (r != null) { drawLine(tint.link, Offset(r.left, r.top), Offset(r.left, r.bottom), 2.dp.toPx()); drawCircle(tint.link, 6.dp.toPx(), Offset(r.left, r.bottom + 5.dp.toPx())) } } }
+        // The words under the finger, larger and above it.
+        view.finger?.let { f ->
+            val r = 46.dp.toPx()
+            val at = Offset(f.x.coerceIn(r, size.width - r), if (f.y > r * 3) f.y - r * 1.9f else f.y + r * 2.2f)
+            val circle = Path().apply { addOval(Rect(at, r)) }
+            drawCircle(tint.quiet, r + 1.5f.dp.toPx(), at)
+            clipPath(circle) { drawRect(tint.back); translate(at.x - f.x * 1.35f, at.y - f.y * 1.35f) { scale(1.35f, Offset.Zero) { all.forEach { draw(it, reader, shape, tint, pictures, look.bold) } } } }
+        }
     }
 }
 
-private fun DrawScope.draw(s: Shown, reader: Reader, shape: PageShape, tint: Tint, pictures: Map<String, ImageBitmap>) {
+private fun DrawScope.draw(s: Shown, reader: Reader, shape: PageShape, tint: Tint, pictures: Map<String, ImageBitmap>, bold: Boolean) {
     val marks = reader.marks.filter { it.part == s.part && it.kind != Mark.Kind.BOOKMARK }
     for (l in s.slices) {
         val p = l.piece
@@ -396,6 +475,8 @@ private fun DrawScope.draw(s: Shown, reader: Reader, shape: PageShape, tint: Tin
                         reader.found?.let { f -> if (f.place.part == s.part) back(f.place.at, f.place.at + f.length, tint.mark(Mark.Kind.YELLOW)) }
                         reader.selected?.let { if (it.part == s.part) back(it.from, it.to, tint.chosen) }
                         drawText(t, color = tint.text)
+                        // The fonts have no weight in between: drawn again a hair to the side.
+                        if (bold) drawText(t, color = tint.text, topLeft = Offset(shape.em * .018f, 0f))
                         marks.forEach { m -> if (m.note.isNotBlank() && m.to - p.block.at in 1..p.block.text.length) t.cursor(m.to - p.block.at, true).let { r -> drawCircle(tint.link, 3.dp.toPx(), Offset(r.left + 3.dp.toPx(), r.top + 4.dp.toPx())) } }
                     }
                     if (l.first == 0) p.marker?.let { m -> drawText(m, color = tint.text, topLeft = Offset(-m.size.width - shape.em * .5f, 0f)) }

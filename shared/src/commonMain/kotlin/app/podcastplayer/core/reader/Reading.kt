@@ -68,13 +68,22 @@ data class ReaderLook(
     val justify: Boolean = true, val hyphens: Boolean = true, val bold: Boolean = false, val paper: Paper = Paper.WHITE, /** The pages when the system is dark. */ val night: Paper = Paper.DARK,
     /** 0 to 1, or null for that of the system. */ val brightness: Float? = null, val scroll: Boolean = false, /** Two pages side by side when there's room. */ val twoPages: Boolean = true,
     /** Turn pages with the volume keys. */ val volumeKeys: Boolean = true, val lockRotation: Boolean = false, val animate: Boolean = true, val footer: Footer = Footer.PAGES,
+    /** What a tap at the sides does. */ val taps: Taps = Taps.SIDES, /** A finger sliding along the left edge sets the brightness. */ val edgeLight: Boolean = true, /** The time above the page; null for where the system's own is hidden. */ val clock: Boolean? = null,
+    /** The guide to the controls was seen. */ val guided: Boolean = false,
 ) {
     enum class Font(val label: String) { LITERATA("Literata"), ATKINSON("Atkinson"), SERIF("Serif"), SANS("Sans") }
     enum class Paper(val label: String) { WHITE("White"), CREAM("Cream"), SEPIA("Sepia"), GREY("Grey"), DARK("Dark"), BLACK("Black") }
-    enum class Footer(val label: String) { PAGES("Pages left in chapter"), TIME("Time left in chapter"), BOOK("Time left in book"), NONE("Nothing") }
+    enum class Footer(val label: String) { PAGES("Pages left in chapter"), TIME("Time left in chapter"), BOOK("Time left in book"), PLACE("Page in book"), NONE("Nothing") }
+    enum class Taps(val label: String) {
+        SIDES("Left back, right on"), ONWARD("Both sides on"), SWAPPED("Left on, right back");
+        /** Which way a tap at one side turns: -1 or 1. */
+        fun way(left: Boolean): Int = when (this) { SIDES -> if (left) -1 else 1; ONWARD -> 1; SWAPPED -> if (left) 1 else -1 }
+    }
 
     companion object {
         val SIZES = listOf(12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 24, 26, 28, 31, 34, 38, 42, 48)
+        /** Letters on a page of a paper book, for page numbers that stay the same whatever the size of the text. */
+        const val PAGE = 1_600
         val LINES = listOf(1.2f, 1.3f, 1.45f, 1.6f, 1.8f)
     }
 }

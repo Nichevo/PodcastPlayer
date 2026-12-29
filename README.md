@@ -90,6 +90,9 @@ One reader, the same on the PC and the phone (`readerUi`, with the parts that ne
 - Contents, search in the whole book, bookmarks, highlights in four colours, notes, footnotes in
   place, words looked up in Wiktionary, pictures full size, and a way back after every jump.
 - Pages and time left in the chapter and the book, from how fast you read.
+- On the phone: pinch for the size of the text, slide along the left edge for brightness, tap the top corner
+  for a bookmark, volume keys, a choice of what a tap at each side does, a magnifier while you pick words, and
+  picking on into the next page. A swipe from the very edge turns the page and doesn't close the book.
 - **Your place, bookmarks, highlights and notes are the same on both.** If you read on elsewhere, it
   asks before it goes there. A book you start is set to Reading, and at the end you give it stars.
 - **Books get to the phone** from the PC over your home Wi-Fi: *Send to the phone* on the PC, or *Get it from the PC* on the phone.

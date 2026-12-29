@@ -109,12 +109,22 @@ class ReaderView {
     /** A tap beside the note or the back key keeps what was typed; only Cancel drops it. */
     internal fun keepNote(reader: Reader) { writing?.let { m -> if (draft.trim() != m.note) reader.edit(m) { it.copy(note = draft.trim()) } }; writing = null }
     internal var word by mutableStateOf<String?>(null)
+    /** The finger that picks words, for the magnifier. */
+    internal var finger by mutableStateOf<Offset?>(null)
+    /** What a pinch or a slide is setting, in words. */
+    internal var setting by mutableStateOf<String?>(null)
+    internal var lookTab by mutableStateOf(0)
+    /** The guide to the controls, asked for again. */
+    internal var guide by mutableStateOf(false)
+    /** Nothing but the page is on the screen. */
+    val quiet: Boolean get() = !bars && panel == null && picture == null && word == null && note == null && writing == null && !guide
     /** Turns a page, one way or the other. */
     var turn: (Int) -> Unit = {}
     internal fun link(target: String, isNote: Boolean) { tapped = target to isNote }
 
-    /** Closes what's open on top. False if nothing was. */
-    fun back(reader: Reader): Boolean = when {
+    /** Closes what's open on top. False if nothing was. [bars]: they count too. */
+    fun back(reader: Reader, bars: Boolean = true): Boolean = when {
+        guide -> { guide = false; true }
         picture != null -> { picture = null; true }
         word != null -> { word = null; true }
         note != null -> { note = null; true }
@@ -122,7 +132,7 @@ class ReaderView {
         panel != null -> { panel = null; true }
         reader.selected != null -> { reader.selected = null; true }
         reader.ended -> { reader.ended = false; true }
-        bars -> { bars = false; true }
+        bars && this.bars -> { this.bars = false; true }
         else -> false
     }
     /** Typing goes to a field now, not to the pages. */
@@ -175,11 +185,11 @@ internal fun BoxScope.Around(reader: Reader, laid: Laid?, look: ReaderLook, onLo
         // A tap beside the panel closes it.
         Box(Modifier.fillMaxSize().clickable(NO_RIPPLE, null) { view.panel = null })
         val shape = if (wide) RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp) else RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
-        val place = if (wide) Modifier.align(Alignment.CenterEnd).width(400.dp).fillMaxHeight() else Modifier.align(Alignment.BottomCenter).fillMaxWidth().then(if (p == Panel.LOOK) Modifier.heightIn(max = 560.dp) else Modifier.fillMaxHeight(.86f))
+        val place = if (wide) Modifier.align(Alignment.CenterEnd).width(400.dp).fillMaxHeight() else Modifier.align(Alignment.BottomCenter).fillMaxWidth().then(if (p == Panel.LOOK) Modifier.heightIn(max = 440.dp) else Modifier.fillMaxHeight(.86f))
         Surface(place.clickable(NO_RIPPLE, null) {}, shape, color = MaterialTheme.colorScheme.surface, shadowElevation = 12.dp) {
             Column(Modifier.padding(top = if (wide) top + 8.dp else 12.dp, bottom = bottom)) {
                 when (p) {
-                    Panel.LOOK -> LookPanel(look, onLook, host, night, wide)
+                    Panel.LOOK -> LookPanel(view, look, onLook, host, night, wide)
                     Panel.CONTENTS -> ContentsPanel(reader, host, tint) { view.panel = null; view.bars = false }
                     Panel.SEARCH -> SearchPanel(reader, tint) { view.panel = null; view.bars = false }
                 }
@@ -205,6 +215,8 @@ internal fun BoxScope.Around(reader: Reader, laid: Laid?, look: ReaderLook, onLo
     }
     view.picture?.let { Picture(reader, it, host) { view.picture = null } }
     if (reader.ended) End(reader, tint, onClose, onFinished)
+    view.setting?.let { Surface(Modifier.align(Alignment.Center), RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary, shadowElevation = 6.dp) { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 12.dp), style = MaterialTheme.typography.titleMedium) } }
+    if (host.touch && laid != null && (view.guide || !look.guided)) Guide(look, insets) { view.guide = false; if (!look.guided) onLook(look.copy(guided = true)) }
 }
 
 /** A card at the bottom, over everything else. */
@@ -227,7 +239,12 @@ private fun Slide(reader: Reader, laid: Laid, bottom: Float) {
                 Text(there ?: reader.chapter()?.title ?: reader.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${(far * 100).toInt()}%", style = MaterialTheme.typography.titleSmall)
             }
-            Slider(far, { pulled = it }, Modifier.semantics { contentDescription = "Place in the book" }, onValueChangeFinished = { pulled?.let { reader.jump(at(it)) }; pulled = null })
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val before = reader.chapterStart(-1); val after = reader.chapterStart(1)
+                IconButton({ before?.let(reader::jump) }, enabled = before != null) { Pic(Icons.before, "Chapter before") }
+                Slider(far, { pulled = it }, Modifier.weight(1f).semantics { contentDescription = "Place in the book" }, onValueChangeFinished = { pulled?.let { reader.jump(at(it)) }; pulled = null })
+                IconButton({ after?.let(reader::jump) }, enabled = after != null) { Pic(Icons.after, "Next chapter") }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("${ReadingPace.words(reader.minutesLeft(laid))} left in chapter, ${ReadingPace.words(reader.bookMinutesLeft(laid))} in book", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                 if (reader.back.isNotEmpty()) TextButton(reader::goBack) { Pic(Icons.undo, null, 18.dp); Text("  Back to ${(reader.far(reader.back.last()) * 100).toInt()}%") }
@@ -266,6 +283,7 @@ private fun SelectionMenu(reader: Reader, s: Selected, view: ReaderView, host: R
                 TextButton({ (old ?: reader.highlight(s, Mark.Kind.YELLOW))?.let { view.write(it) }; reader.selected = null }) { Text(if (old?.note?.isNotBlank() == true) "Change note" else "Note") }
                 TextButton({ view.word = text.trim().take(80); reader.selected = null }) { Text("Look up") }
                 TextButton({ host.copy(text); reader.selected = null }) { Text("Copy") }
+                TextButton({ reader.searched = text.trim().take(80); reader.selected = null; view.bars = true; view.panel = Panel.SEARCH }) { Text("Search") }
             }
         }
     }
@@ -318,56 +336,107 @@ private fun Tick(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().clickable { onChange(!on) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) { Text(label, Modifier.weight(1f)); Switch(on, onChange) }
 }
 
+/** Three short pages, so that the text stays in sight above them. */
 @Composable
-private fun LookPanel(look: ReaderLook, onLook: (ReaderLook) -> Unit, host: ReaderHost, night: Boolean, wide: Boolean) {
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
-        LookLine(if (night) "Page, while your device is in dark mode" else "Page") {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ReaderLook.Paper.entries.forEach { p ->
-                    val t = Tint.of(p); val on = p == (if (night) look.night else look.paper)
-                    Box(Modifier.size(46.dp).clip(CircleShape).background(t.back).border(if (on) 3.dp else 1.dp, if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape).clickable { onLook(if (night) look.copy(night = p) else look.copy(paper = p)) }.semantics { contentDescription = "${p.label} page" }, Alignment.Center) { Text("A", color = t.text, fontWeight = FontWeight.SemiBold) }
+private fun LookPanel(view: ReaderView, look: ReaderLook, onLook: (ReaderLook) -> Unit, host: ReaderHost, night: Boolean, wide: Boolean) {
+    Row(Modifier.padding(horizontal = 20.dp).padding(bottom = 6.dp)) { Choose(listOf(0 to "Text", 1 to "Page", 2 to "Controls"), view.lookTab) { view.lookTab = it } }
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 16.dp)) {
+        when (view.lookTab) {
+            0 -> {
+                LookLine("Size") {
+                    val i = ReaderLook.SIZES.indexOfFirst { it >= look.size }.coerceAtLeast(0)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton({ onLook(look.copy(size = ReaderLook.SIZES[maxOf(i - 1, 0)])) }, Modifier.semantics { contentDescription = "Smaller text" }) { Text("A", fontSize = 15.sp) }
+                        Slider(i.toFloat(), { onLook(look.copy(size = ReaderLook.SIZES[it.toInt()])) }, Modifier.weight(1f).semantics { contentDescription = "Text size" }, valueRange = 0f..ReaderLook.SIZES.lastIndex.toFloat())
+                        TextButton({ onLook(look.copy(size = ReaderLook.SIZES[minOf(i + 1, ReaderLook.SIZES.lastIndex)])) }, Modifier.semantics { contentDescription = "Larger text" }) { Text("A", fontSize = 24.sp) }
+                    }
                 }
-            }
-        }
-        if (host.touch) LookLine("Brightness") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Slider(look.brightness ?: .5f, { onLook(look.copy(brightness = it)) }, Modifier.weight(1f).semantics { contentDescription = "Brightness" })
-                Spacer(Modifier.width(10.dp))
-                Choose(listOf(true to "Phone's own"), look.brightness == null) { onLook(look.copy(brightness = null)) }
-            }
-        }
-        LookLine("Size") {
-            val i = ReaderLook.SIZES.indexOfFirst { it >= look.size }.coerceAtLeast(0)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton({ onLook(look.copy(size = ReaderLook.SIZES[maxOf(i - 1, 0)])) }, Modifier.semantics { contentDescription = "Smaller text" }) { Text("A", fontSize = 15.sp) }
-                Slider(i.toFloat(), { onLook(look.copy(size = ReaderLook.SIZES[it.toInt()])) }, Modifier.weight(1f).semantics { contentDescription = "Text size" }, valueRange = 0f..ReaderLook.SIZES.lastIndex.toFloat())
-                TextButton({ onLook(look.copy(size = ReaderLook.SIZES[minOf(i + 1, ReaderLook.SIZES.lastIndex)])) }, Modifier.semantics { contentDescription = "Larger text" }) { Text("A", fontSize = 24.sp) }
-            }
-        }
-        LookLine("Font") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ReaderLook.Font.entries.chunked(2).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        row.forEach { f ->
-                            val on = f == look.font
-                            Box(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant).clickable { onLook(look.copy(font = f)) }.padding(vertical = 10.dp), Alignment.Center) { Text(f.label, fontFamily = host.font(f), fontSize = 17.sp, color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface) }
+                LookLine("Font") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ReaderLook.Font.entries.chunked(2).forEach { row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                row.forEach { f ->
+                                    val on = f == look.font
+                                    Box(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant).clickable { onLook(look.copy(font = f)) }.padding(vertical = 10.dp), Alignment.Center) { Text(f.label, fontFamily = host.font(f), fontSize = 17.sp, color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface) }
+                                }
+                            }
                         }
                     }
                 }
+                LookLine("Line spacing") { Choose(ReaderLook.LINES.mapIndexed { i, l -> l to listOf("Tight", "Close", "Normal", "Wide", "Widest")[i] }, look.lines) { onLook(look.copy(lines = it)) } }
+                LookLine("Margins") { Choose(listOf("None", "Small", "Normal", "Wide", "Widest").mapIndexed { i, l -> i to l }, look.margin) { onLook(look.copy(margin = it)) } }
+                Tick("Bolder letters", look.bold) { onLook(look.copy(bold = it)) }
+                Tick("Straight right edge", look.justify) { onLook(look.copy(justify = it)) }
+                if (host.touch) Tick("Break long words", look.hyphens) { onLook(look.copy(hyphens = it)) }
+            }
+            1 -> {
+                LookLine(if (night) "Colour, while your device is in dark mode" else "Colour") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ReaderLook.Paper.entries.forEach { p ->
+                            val t = Tint.of(p); val on = p == (if (night) look.night else look.paper)
+                            Box(Modifier.size(46.dp).clip(CircleShape).background(t.back).border(if (on) 3.dp else 1.dp, if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape).clickable { onLook(if (night) look.copy(night = p) else look.copy(paper = p)) }.semantics { contentDescription = "${p.label} page" }, Alignment.Center) { Text("A", color = t.text, fontWeight = FontWeight.SemiBold) }
+                        }
+                    }
+                }
+                if (host.touch) LookLine("Brightness") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Slider(Light.shown(look.brightness ?: host.brightness()), { onLook(look.copy(brightness = Light.set(it))) }, Modifier.weight(1f).semantics { contentDescription = "Brightness" })
+                        Spacer(Modifier.width(10.dp))
+                        Choose(listOf(true to "Phone's own"), look.brightness == null) { onLook(look.copy(brightness = null)) }
+                    }
+                }
+                LookLine("Moving through the book") { Choose(listOf(false to "Pages", true to "Scrolling"), look.scroll) { onLook(look.copy(scroll = it)) } }
+                if (wide && !look.scroll) LookLine("On a wide screen") { Choose(listOf(true to "Two pages", false to "One bigger page"), look.twoPages) { onLook(look.copy(twoPages = it)) } }
+                LookLine("Below the page") { Choose(ReaderLook.Footer.entries.map { it to it.label }, look.footer) { onLook(look.copy(footer = it)) } }
+                Tick("The time above the page", look.clock ?: host.touch) { onLook(look.copy(clock = it)) }
+            }
+            else -> {
+                if (!look.scroll) LookLine(if (host.touch) "A tap at the side" else "A click at the side") { Choose(ReaderLook.Taps.entries.map { it to it.label }, look.taps) { onLook(look.copy(taps = it)) } }
+                if (!look.scroll) Tick("Pages slide when they turn", look.animate) { onLook(look.copy(animate = it)) }
+                if (host.touch) {
+                    Tick("Volume keys turn pages", look.volumeKeys) { onLook(look.copy(volumeKeys = it)) }
+                    Tick("Slide along the left edge for brightness", look.edgeLight) { onLook(look.copy(edgeLight = it)) }
+                    Tick("Keep the screen from turning", look.lockRotation) { onLook(look.copy(lockRotation = it)) }
+                    TextButton({ view.panel = null; view.bars = false; view.guide = true }) { Text("Show the guide to the controls") }
+                }
             }
         }
-        LookLine("Line spacing") { Choose(ReaderLook.LINES.mapIndexed { i, l -> l to listOf("Tight", "Close", "Normal", "Wide", "Widest")[i] }, look.lines) { onLook(look.copy(lines = it)) } }
-        LookLine("Margins") { Choose(listOf("None", "Small", "Normal", "Wide", "Widest").mapIndexed { i, l -> i to l }, look.margin) { onLook(look.copy(margin = it)) } }
-        LookLine("Turning pages") { Choose(listOf(false to "Pages", true to "Scrolling"), look.scroll) { onLook(look.copy(scroll = it)) } }
-        if (wide && !look.scroll) LookLine("On a wide screen") { Choose(listOf(true to "Two pages", false to "One bigger page"), look.twoPages) { onLook(look.copy(twoPages = it)) } }
-        LookLine("Below the page") { Choose(ReaderLook.Footer.entries.map { it to it.label }, look.footer) { onLook(look.copy(footer = it)) } }
-        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-        Tick("Straight right edge", look.justify) { onLook(look.copy(justify = it)) }
-        if (host.touch) Tick("Break long words", look.hyphens) { onLook(look.copy(hyphens = it)) }
-        if (!look.scroll) Tick("Pages slide when they turn", look.animate) { onLook(look.copy(animate = it)) }
-        if (host.touch) { Tick("Volume keys turn pages", look.volumeKeys) { onLook(look.copy(volumeKeys = it)) }; Tick("Keep the screen from turning", look.lockRotation) { onLook(look.copy(lockRotation = it)) } }
     }
 }
+
+/** Brightness as a slider shows it: the eye tells dark steps apart better than bright ones. */
+internal object Light {
+    fun shown(b: Float): Float = kotlin.math.sqrt(b.coerceIn(0f, 1f))
+    fun set(s: Float): Float = (s.coerceIn(0f, 1f).let { it * it }).coerceAtLeast(.004f)
+}
+
+/** What each part of the screen does, over the first page you read on a device. */
+@Composable
+internal fun BoxScope.Guide(look: ReaderLook, insets: PaddingValues, onClose: () -> Unit) {
+    val ink = Color.White
+    Box(Modifier.fillMaxSize().background(Color(0xF01B1A2E)).clickable(NO_RIPPLE, null, onClick = onClose)) {
+        @Composable fun say(title: String, more: String?, modifier: Modifier) = Column(modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(title, color = ink, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            if (more != null) Text(more, color = ink.copy(alpha = .8f), style = MaterialTheme.typography.bodyMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        }
+        fun way(left: Boolean) = if (look.taps.way(left) > 0) "Next page" else "Page back"
+        val top = insets.calculateTopPadding(); val bottom = insets.calculateBottomPadding()
+        if (!look.scroll) Row(Modifier.fillMaxSize().padding(top = top + 88.dp, bottom = bottom + 250.dp), Arrangement.spacedBy(6.dp)) {
+            listOf(Zones.LEFT to way(true), Zones.RIGHT - Zones.LEFT to "Menu", 1 - Zones.RIGHT to way(false)).forEach { (w, t) -> Box(Modifier.weight(w).fillMaxHeight().background(ink.copy(alpha = .1f), RoundedCornerShape(16.dp)), Alignment.Center) { say(t, if (t == "Menu") "Size, colours, contents, search" else "Tap", Modifier) } }
+        }
+        say("Bookmark", "Tap the corner", Modifier.align(Alignment.TopEnd).padding(top = top + 8.dp, end = 6.dp))
+        Column(Modifier.align(Alignment.BottomCenter).widthIn(max = 520.dp).fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = bottom + 20.dp), Arrangement.spacedBy(9.dp)) {
+            listOfNotNull(
+                "Hold a word to highlight it, add a note or look it up", "Pinch to change the size of the text", if (look.edgeLight) "Slide along the left edge for brightness" else null,
+                "Tap the words at the bottom left to see pages or time left",
+            ).forEach { Row { Text("•  ", color = ink); Text(it, color = ink, style = MaterialTheme.typography.bodyMedium) } }
+            Button(onClose, Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp), colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = ink, contentColor = Color(0xFF2E2A6B))) { Text("Start reading") }
+        }
+    }
+}
+
+/** Where a tap goes back, opens the menu or goes on, from left to right. Going on has the most room. */
+internal object Zones { const val LEFT = .26f; const val RIGHT = .66f }
 
 // Contents, bookmarks, highlights
 

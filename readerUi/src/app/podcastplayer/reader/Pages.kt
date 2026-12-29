@@ -31,7 +31,7 @@ import kotlin.math.roundToInt
 
 /** Everything that decides where lines and pages end. Sizes in pixels. */
 data class PageShape(
-    val width: Int, val height: Int, /** One letter m. */ val em: Float, val font: FontFamily, val size: TextUnit, val lines: Float, val justify: Boolean, val hyphens: Boolean, val bold: Boolean, val link: Color, val language: String?,
+    val width: Int, val height: Int, /** One letter m. */ val em: Float, val font: FontFamily, val size: TextUnit, val lines: Float, val justify: Boolean, val hyphens: Boolean, val link: Color, val language: String?,
 )
 
 /** A paragraph or picture, measured. */
@@ -103,12 +103,14 @@ object Pages {
     private fun style(b: Block, s: PageShape): TextStyle {
         val head = b.kind == Block.Kind.HEADING
         val size = if (head) s.size * when (b.level) { 1 -> 1.5f; 2 -> 1.35f; 3 -> 1.2f; else -> 1.08f } else s.size
+        // With few words on a line the gaps get too wide.
+        val justify = s.justify && s.width > s.em * 13
         val align = when (b.align) {
-            Align.CENTER -> TextAlign.Center; Align.END -> TextAlign.End; Align.START -> if (s.justify && !head && b.text.length > 200) TextAlign.Justify else TextAlign.Start
-            else -> if (s.justify && !head && !b.keepSpaces && b.text.length > 110) TextAlign.Justify else TextAlign.Start
+            Align.CENTER -> TextAlign.Center; Align.END -> TextAlign.End; Align.START -> if (justify && !head && b.text.length > 200) TextAlign.Justify else TextAlign.Start
+            else -> if (justify && !head && !b.keepSpaces && b.text.length > 110) TextAlign.Justify else TextAlign.Start
         }
         return TextStyle(
-            fontFamily = s.font, fontSize = size, lineHeight = size * (if (head) minOf(s.lines, 1.25f) else s.lines), textAlign = align, fontWeight = if (s.bold && !head) FontWeight.Medium else null,
+            fontFamily = s.font, fontSize = size, lineHeight = size * (if (head) minOf(s.lines, 1.25f) else s.lines), textAlign = align,
             textIndent = if (b.indent != 0f && !head && align != TextAlign.Center && align != TextAlign.End) TextIndent(firstLine = b.indent.coerceAtLeast(0f).em) else null,
             hyphens = if (s.hyphens && !head && align == TextAlign.Justify) Hyphens.Auto else Hyphens.None, lineBreak = if (head) LineBreak.Heading else LineBreak.Paragraph,
             localeList = s.language?.let { runCatching { LocaleList(it) }.getOrNull() },

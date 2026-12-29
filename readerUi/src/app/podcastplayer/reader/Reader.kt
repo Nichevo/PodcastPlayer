@@ -31,6 +31,10 @@ interface ReaderHost {
     /** Fetches a page of text from the web, or null. Not on the screen's thread. */
     fun fetch(url: String): String?
     fun today(): String
+    /** The time as the device writes it. */
+    fun clock(): String = java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT))
+    /** How bright the screen is now, 0 to 1. */
+    fun brightness(): Float = .5f
     fun now(): Long = System.currentTimeMillis()
 }
 
@@ -180,13 +184,27 @@ class Reader(val book: Epub, val id: String, val title: String, start: BookReadi
     fun minutesLeft(l: Laid): Int = pace.minutes((chapterEnd(l) - place.at).coerceAtLeast(0).toLong())
 
     private val seen = HashMap<Int, Int>()
-    /** For the whole book: the parts you were in tell how many letters go in a byte. */
-    fun bookMinutesLeft(l: Laid): Int {
+    /** How many letters the book has: the parts you were in tell how many go in a byte. */
+    private fun letters(l: Laid): Double {
         seen[place.part] = l.part.length
         val share = seen.keys.sumOf { book.share(it) }
-        val perShare = if (seen.values.sum() > 20_000 || share > .05) seen.values.sum() / share else book.letters.toDouble()
-        return pace.minutes(((1 - far(place)) * perShare).toLong().coerceIn(0, 20_000_000))
+        return if (seen.values.sum() > 20_000 || share > .05) seen.values.sum() / share else book.letters.toDouble()
     }
+    fun bookMinutesLeft(l: Laid): Int = pace.minutes(((1 - far(place)) * letters(l)).toLong().coerceIn(0, 20_000_000))
+
+    private var pages = 0
+    /** The page this would be in a paper book, and how many that has. Counted once, so that the numbers don't jump while you read. */
+    fun bookPage(l: Laid): Pair<Int, Int> { if (pages == 0) pages = (letters(l) / ReaderLook.PAGE).toInt().coerceAtLeast(1); return ((far(place) * pages).toInt() + 1).coerceAtMost(pages) to pages }
+
+    /** The start of the chapter after this one, or of this one, then of the one before. */
+    fun chapterStart(dir: Int): Place? {
+        val all = book.toc.map { Place(it.part, start(it)) }.distinct().sorted()
+        val l = laid()
+        return if (dir > 0) all.firstOrNull { it > (if (l != null && it.part == place.part) Place(place.part, shown(l).second - 1) else place) } else all.lastOrNull { it.part < place.part || it.part == place.part && it.at < shown(l ?: return null).first }
+    }
+
+    /** Turns the page while words are being picked, and keeps them. */
+    fun pickOn(): Boolean { val s = selected ?: return false; val to = next(1)?.takeIf { it.part == s.part } ?: return false; put(to); selected = s; return true }
 
     // Marks
 

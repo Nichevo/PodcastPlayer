@@ -17,6 +17,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -95,6 +96,8 @@ class PhoneHost(private val context: Context) : ReaderHost {
     override fun copy(text: String) { context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Book", text)) }
     override fun browse(url: String) { try { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) } catch (_: ActivityNotFoundException) {} }
     override fun fetch(url: String): String? = runCatching { Http.client.newCall(Request.Builder().url(url).build()).execute().use { r -> if (r.isSuccessful) r.body.string() else null } }.getOrNull()
+    override fun clock(): String = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date())
+    override fun brightness(): Float = android.provider.Settings.System.getInt(context.contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, 128) / 255f
     override fun today(): String = LocalDate.now().toString()
 }
 
@@ -162,11 +165,12 @@ class ReaderActivity : ComponentActivity() {
         LaunchedEffect(look.lockRotation) { requestedOrientation = if (look.lockRotation) ActivityInfo.SCREEN_ORIENTATION_LOCKED else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
         // The screen stays on while you read, but not all night.
         LaunchedEffect(r.place, bars) { window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); delay(12 * 60_000L); window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-        BackHandler { if (!view.back(r)) finish() }
-        ReaderScreen(
+        BackHandler { if (!view.back(r, bars = false)) finish() }
+        // While only the page shows, a swipe from the very edge turns it too, and doesn't close the book. With the menu open it goes back as anywhere.
+        Box(if (view.quiet && !r.ended) Modifier.fillMaxSize().systemGestureExclusion() else Modifier.fillMaxSize()) { ReaderScreen(
             r, look, store::look, host, night, view, WindowInsets.displayCutout.asPaddingValues(), WindowInsets.displayCutout.union(WindowInsets.systemBarsIgnoringVisibility).union(WindowInsets.ime).asPaddingValues(),
             onClose = ::finish, onFinished = ::finished,
-        )
+        ) }
     }
 
     private fun book(): LibraryBook? = app.store.shelf.value?.let { s -> s.books + s.next.mapNotNull { it.second } }?.firstOrNull { b -> b.ebooks.any { it.id == id } }

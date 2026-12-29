@@ -45,4 +45,10 @@ class ReadingTest {
         assertEquals(300 to 200, PictureSize.of(b(0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 1, 1, 0xFF, 0xC0, 0, 17, 8, 0, 200, 1, 44)))
         assertEquals(null, PictureSize.of(b(1, 2, 3))); assertEquals(null, PictureSize.of(ByteArray(0)))
     }
+
+    @Test fun sidesOfThePage() {
+        assertEquals(listOf(-1, 1), listOf(true, false).map(ReaderLook.Taps.SIDES::way))
+        assertEquals(listOf(1, 1), listOf(true, false).map(ReaderLook.Taps.ONWARD::way))
+        assertEquals(listOf(1, -1), listOf(true, false).map(ReaderLook.Taps.SWAPPED::way))
+    }
 }

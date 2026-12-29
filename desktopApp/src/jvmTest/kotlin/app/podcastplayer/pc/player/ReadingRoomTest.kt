@@ -20,13 +20,15 @@ import kotlin.test.assertNull
 
 class ReadingRoomTest {
     init { AppFiles.dir }
+    /** The app's folder outlives a run: a book of its own each time. */
+    private val name = "Lantern Weather ${System.nanoTime()}"
 
     @Test fun sendingAndReading() {
         val dir = kotlin.io.path.createTempDirectory("room").toFile()
         ZipOutputStream(File(dir, "a.epub").outputStream()).use { z ->
             fun put(n: String, t: String) { z.putNextEntry(ZipEntry(n)); z.write(t.toByteArray()); z.closeEntry() }
             put("META-INF/container.xml", """<container><rootfiles><rootfile full-path="b.opf"/></rootfiles></container>""")
-            put("b.opf", """<package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Lantern Weather</dc:title><dc:creator>Ida Croft</dc:creator></metadata></package>""")
+            put("b.opf", """<package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>$name</dc:title><dc:creator>Ida Croft</dc:creator></metadata></package>""")
         }
         File(dir, "Low Water.pdf").writeText("%PDF")
         Prefs.change { it.copy(bookFolders = listOf(dir.path)) }
@@ -40,8 +42,8 @@ class ReadingRoomTest {
         fun until(ok: () -> Boolean) { repeat(200) { if (ok()) return; Thread.sleep(25) }; throw AssertionError(shelves.data.value.books.map { it.title to it.status }.toString()) }
         try {
             shelves.start(scope); shelves.scan()
-            until { listOf("Lantern Weather", "Low Water").all { t -> shelves.data.value.books.any { it.title == t } } }
-            val b = book("Lantern Weather"); val id = b.ebooks.single().id
+            until { listOf(name, "Low Water").all { t -> shelves.data.value.books.any { it.title == t } } }
+            val b = book(name); val id = b.ebooks.single().id
             assertNull(room.phoneFile(book("Low Water")))
             // Nothing to send: the PC opens no door.
             sync(); assertNull(server.info())
@@ -60,10 +62,10 @@ class ReadingRoomTest {
             box[ReadingFile.PHONE] = ReadingFile().toJson()
             sync(); assertEquals(emptyMap(), mine().take)
 
-            room.started(id); until { book("Lantern Weather").status == ReadStatus.READING }
+            room.started(id); until { book(name).status == ReadStatus.READING }
             room.store.keep(id, BookReading("", "", Place(3), .5, 100, "phone"), ReadingPace())
             assertEquals(.5, room.far(b, room.store.saved.value.reading)!!.far)
-            room.finished(id, 5); until { book("Lantern Weather").let { it.status == ReadStatus.READ && it.stars == 5 } }
+            room.finished(id, 5); until { book(name).let { it.status == ReadStatus.READ && it.stars == 5 } }
         } finally { scope.cancel(); server.stop(); dir.deleteRecursively() }
     }
 }

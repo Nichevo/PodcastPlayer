@@ -358,7 +358,8 @@ object BookLibrary {
             pages = (notes.pages ?: pages ?: more?.pages)?.takeIf { it > 0 },
             genres = genres.ifEmpty { more?.genres.orEmpty() },
             shelves = reads.flatMap { it.shelves }.distinct(),
-            about = about ?: more?.about,
+            // The catalogue's readers write **bold** and __underlined__.
+            about = (about ?: more?.about)?.replace(Regex("""\*{2,3}|__"""), ""),
             isbn = pick { it.isbn }, asin = pick { it.asin },
             forms = forms, ebooks = ebooks, audio = audio, goodreads = goodreads, status = status, reads = sorted,
             timesRead = if (status == ReadStatus.UNREAD) 0 else maxOf(done, reads.maxOf0 { it.timesRead }, if (status == ReadStatus.READ) 1 else 0),
