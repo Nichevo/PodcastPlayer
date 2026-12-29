@@ -160,7 +160,7 @@ internal fun BoxScope.Around(reader: OpenBook, look: ReaderLook, onLook: (Reader
             }
         }
     }
-    AnimatedVisibility(view.bars && reader.ready, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) { if (reader.ready) Slide(reader, bottom.value) }
+    AnimatedVisibility(view.bars && reader.ready && (look.slider || reader.back.isNotEmpty()), Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) { if (reader.ready) Slide(reader, look.slider, bottom.value) }
 
     reader.elsewhere?.let { e ->
         Surface(Modifier.align(Alignment.BottomCenter).padding(bottom = bottom + 44.dp, start = 16.dp, end = 16.dp), RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer, shadowElevation = 4.dp) {
@@ -234,22 +234,24 @@ private fun BoxScope.Card(bottom: Float, onClose: () -> Unit, content: @Composab
     Surface(Modifier.align(Alignment.BottomCenter).padding(12.dp).padding(bottom = bottom.dp).widthIn(max = 640.dp).fillMaxWidth().heightIn(max = 440.dp).clickable(NO_RIPPLE, null) {}, RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, shadowElevation = 12.dp) { Column(Modifier.padding(20.dp), content = content) }
 }
 
-/** The bar below: where you are, a slider through the book, and the way back. */
+/** The bar below: where you are, a slider through the book, and the way back. Without the [slider], only the way back after a jump. */
 @Composable
-private fun Slide(reader: OpenBook, bottom: Float) {
+private fun Slide(reader: OpenBook, slider: Boolean, bottom: Float) {
     var pulled by remember { mutableStateOf<Float?>(null) }
     val far = pulled ?: reader.far(reader.place).toFloat()
     Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 3.dp) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 10.dp, bottom = (bottom + 8).dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(pulled?.let(reader::titleAt) ?: reader.chapterTitle ?: reader.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (reader is PdfReader) reader.label(pulled?.let(reader::placeAt) ?: reader.place) else "${(far * 100).toInt()}%", style = MaterialTheme.typography.titleSmall)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val before = reader.chapterStart(-1); val after = reader.chapterStart(1)
-                IconButton({ before?.let(reader::jump) }, enabled = before != null) { Pic(Icons.before, "Chapter before") }
-                Slider(far, { pulled = it }, Modifier.weight(1f).semantics { contentDescription = "Place in the book" }, onValueChangeFinished = { pulled?.let { reader.jump(reader.placeAt(it)) }; pulled = null })
-                IconButton({ after?.let(reader::jump) }, enabled = after != null) { Pic(Icons.after, "Next chapter") }
+            if (slider) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(pulled?.let(reader::titleAt) ?: reader.chapterTitle ?: reader.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (reader is PdfReader) reader.label(pulled?.let(reader::placeAt) ?: reader.place) else "${(far * 100).toInt()}%", style = MaterialTheme.typography.titleSmall)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val before = reader.chapterStart(-1); val after = reader.chapterStart(1)
+                    IconButton({ before?.let(reader::jump) }, enabled = before != null) { Pic(Icons.before, "Chapter before") }
+                    Slider(far, { pulled = it }, Modifier.weight(1f).semantics { contentDescription = "Place in the book" }, onValueChangeFinished = { pulled?.let { reader.jump(reader.placeAt(it)) }; pulled = null })
+                    IconButton({ after?.let(reader::jump) }, enabled = after != null) { Pic(Icons.after, "Next chapter") }
+                }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(reader.left, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
@@ -396,6 +398,7 @@ private fun LookPanel(view: ReaderView, look: ReaderLook, onLook: (ReaderLook) -
                 if (wide && !look.scroll) LookLine("On a wide screen") { Choose(listOf(true to "Two pages", false to "One bigger page"), look.twoPages) { onLook(look.copy(twoPages = it)) } }
                 if (pdf) Tick("Cut off the white edges", look.trim) { onLook(look.copy(trim = it)) }
                 LookLine("Below the page") { Choose(ReaderLook.Footer.entries.map { it to it.label }, look.footer) { onLook(look.copy(footer = it)) } }
+                Tick(if (host.touch) "Slider through the book, with the menu" else "Slider through the book", look.slider) { onLook(look.copy(slider = it)) }
                 Tick("The time above the page", look.clock ?: host.touch) { onLook(look.copy(clock = it)) }
             }
             else -> {

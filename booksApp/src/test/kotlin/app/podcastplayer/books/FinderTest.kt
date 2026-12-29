@@ -1,13 +1,13 @@
 package app.podcastplayer.books
 
-import app.podcastplayer.books.data.Finder
 import app.podcastplayer.books.ui.Typed
+import app.podcastplayer.core.books.BookPage
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class FinderTest {
-    private fun page(name: String, to: String = "https://shop.example/x/1") = Finder.page(name, to, "https://a.co/d/1")
+    private fun page(name: String, to: String = "https://shop.example/x/1") = BookPage.named(name, to, "https://a.co/d/1")
 
     @Test fun shopPagesNameTheBook() {
         page("Dune: Herbert, Frank: 9780441172719: Amazon.com: Books").let { assertEquals("9780441172719", it.isbn); assertEquals("https://a.co/d/1", it.link) }

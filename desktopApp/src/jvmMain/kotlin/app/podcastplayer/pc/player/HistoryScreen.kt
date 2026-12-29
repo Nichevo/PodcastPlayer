@@ -84,11 +84,7 @@ fun HistoryScreen(
     Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = 20.dp)) {
         // Title and search on one line, the filters below (they wrap): all on one line, they
         // didn't fit beside the episode pane and were squeezed into broken words.
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("History", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(16.dp))
-            OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Search episodes or shows") }, modifier = Modifier.width(280.dp).typing())
-        }
+        PageTop("History", query, { query = it }, "Search episodes or shows")
         Spacer(Modifier.height(8.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Toggle("Podcasts", showPodcasts) { showPodcasts = !showPodcasts }

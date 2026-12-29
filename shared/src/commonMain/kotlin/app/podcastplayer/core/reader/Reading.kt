@@ -80,6 +80,7 @@ data class ReaderLook(
     /** Turn pages with the volume keys. */ val volumeKeys: Boolean = true, val lockRotation: Boolean = false, val animate: Boolean = true, val footer: Footer = Footer.PAGES,
     /** What a tap at the sides does. */ val taps: Taps = Taps.SIDES, /** A finger sliding along the left edge sets the brightness. */ val edgeLight: Boolean = true, /** The time above the page; null for where the system's own is hidden. */ val clock: Boolean? = null,
     /** The pages of a PDF without their white edges. */ val trim: Boolean = true,
+    /** The slider through the book, below the page while the menu is open. */ val slider: Boolean = true,
     /** The guide to the controls was seen. */ val guided: Boolean = false,
 ) {
     enum class Font(val label: String) { LITERATA("Literata"), ATKINSON("Atkinson"), SERIF("Serif"), SANS("Sans") }

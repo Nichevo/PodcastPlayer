@@ -3,6 +3,7 @@ package app.podcastplayer.pc.player
 import app.podcastplayer.core.books.BookFilter
 import app.podcastplayer.core.books.BookSort
 import app.podcastplayer.core.books.LibraryView
+import app.podcastplayer.core.books.NextView
 import app.podcastplayer.core.sync.SyncFiles
 import app.podcastplayer.pc.AppFiles
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -67,7 +68,11 @@ data class PlayerPrefs(
     val libraryView: LibraryView = LibraryView(),
     val ebooksView: LibraryView = LibraryView(picked = emptyMap()),
     val libraryTable: Boolean = true,
+    /** Without the table: four or five big covers to a row, with more under each. */
+    val libraryBig: Boolean = false,
     val libraryFilters: Boolean = true,
+    val nextView: NextView = NextView(),
+    val podcastsView: PodcastsView = PodcastsView(),
 ) {
     /** How many Up Next episodes get an offline copy (and so their sound and voices measured). */
     val upNextKept: Int get() = keepUpNext ?: if (offlineKeep < 5) offlineKeep else ALL

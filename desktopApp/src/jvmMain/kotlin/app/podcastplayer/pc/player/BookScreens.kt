@@ -144,14 +144,20 @@ class BookDesk(val books: Books, val shelves: Shelves, val room: ReadingRoom, va
 }
 
 internal object BookCovers {
-    private val recent = object : LinkedHashMap<String, ImageBitmap>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>) = size > 300
+    private val recent = LinkedHashMap<String, ImageBitmap>(64, 0.75f, true)
+    private var dots = 0L
+
+    /** Keeps the last ones, by their size: a hundred big ones weigh as much as six hundred small ones. */
+    private fun keep(path: String, img: ImageBitmap) = synchronized(recent) {
+        dots += img.width.toLong() * img.height - (recent.put(path, img)?.let { it.width.toLong() * it.height } ?: 0)
+        val old = recent.entries.iterator()
+        while (dots > 30_000_000 && recent.size > 1 && old.hasNext()) { dots -= old.next().value.let { it.width.toLong() * it.height }; old.remove() }
     }
 
     suspend fun load(file: File): ImageBitmap? = withContext(Dispatchers.IO) {
         synchronized(recent) { recent[file.path] } ?: runCatching {
             org.jetbrains.skia.Image.makeFromEncoded(file.readBytes()).toComposeImageBitmap()
-        }.getOrNull()?.also { synchronized(recent) { recent[file.path] = it } }
+        }.getOrNull()?.also { keep(file.path, it) }
     }
 }
 
@@ -214,15 +220,7 @@ fun BooksPage(desk: BookDesk, dropbox: Boolean) {
 
     Row(Modifier.fillMaxSize()) {
         Column(Modifier.weight(1f).fillMaxHeight().padding(start = 24.dp, end = 16.dp, top = 20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Column(Modifier.weight(1f)) {
-                    Text("Audiobooks", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                    val from = books.folders().size
-                    Text(
-                        d.scanning ?: d.looking ?: "${d.books.size} ${if (d.books.size == 1) "book" else "books"} from $from ${if (from == 1) "folder" else "folders"}",
-                        color = Quiet, fontSize = 13.sp,
-                    )
-                }
+            PageTop("Audiobooks", query, { desk.query = it }, "Search titles, authors, narrators and series") {
                 fun fromGoodreads() {
                     problem = null; said = null
                     val file = pickCsv() ?: return
@@ -257,6 +255,11 @@ fun BooksPage(desk: BookDesk, dropbox: Boolean) {
                 }
                 OutlinedButton(onClick = { folders = !folders }) { Text("Book folders") }
             }
+            val from = books.folders().size
+            Text(
+                d.scanning ?: d.looking ?: "${d.books.size} ${if (d.books.size == 1) "book" else "books"} from $from ${if (from == 1) "folder" else "folders"}",
+                color = Quiet, fontSize = 13.sp,
+            )
             problem?.let { Text(it, color = Red, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
             said?.let { Text(it, color = Indigo, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
             MakingLines(desk.maker)
@@ -280,10 +283,7 @@ fun BooksPage(desk: BookDesk, dropbox: Boolean) {
                     if (!bySeries) Pill(if (desk.chosen == null) "Pick several" else "Stop picking", desk.chosen != null) { desk.chosen = if (desk.chosen == null) emptySet() else null }
                     if (!bySeries) Picker("Sort: ${prefs.bookSort.label}", BookSort.entries.map { it to it.label }) { s -> Prefs.change { it.copy(bookSort = s) } }
                 }
-                OutlinedTextField(
-                    query, { desk.query = it }, placeholder = { Text("Search titles, authors, narrators and series") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).typing(),
-                )
+                Spacer(Modifier.height(8.dp))
                 val sections = remember(d.books, d.states, d.onPhone, d.wishes, filter, prefs.bookSort, query) {
                     BookShelf.arrange(d.books, d.states, filter, prefs.bookSort, query, onPhone = d.onPhone + d.wishes.filter { it.value.onPhone }.keys)
                 }

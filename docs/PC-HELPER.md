@@ -184,6 +184,10 @@ which keeps voices natural at any speed.
   feeds every three hours (or with *Check now*). Filters: search, played, already in Up Next, "my
   usual shows" (heard lately, from the listening history), has a video, one show, age, length, and
   sort order.
+- **Podcasts**: every show with its last episodes under it (none, 1, 2, 3 or 5), when the last one came, how often they
+  come, how long they are and how much of it you heard lately. Filters: new to hear, started, usual shows, goes to
+  Up Next, not listened to lately, nothing new for 3 months, feed that didn't load. Sort by name, newest episode, most
+  listened or most new. A right click on a show plays or queues its newest episode.
 - **Discover**: search any podcast (Apple's free search), the genres you listen to most, shows your
   most-listened shows recommend in their feeds (`podcast:podroll`) and Apple's charts for those
   genres. A show opens with its episodes (play without subscribing); *Subscribe* adds it on the PC
@@ -353,11 +357,14 @@ EPUB, PDF and Kindle books. Audio files are played from Audiobooks.
   review, copies and files. A right click does the common things, **Pick several** for many books.
 - **Read next** keeps a book until you've read it or take it off, also after you buy it. A book you'd read
   before leaves after the next time. *Add a list* loads a `.csv` with a `Title` column, and `Author`, `When` (Next or
-  Later), `Note`, `ISBN` and `Link` if it has them; a line with only a link asks which book it is. A pasted link is read for its ISBN or title. Typed titles are looked up in
-  [Open Library](https://openlibrary.org), which is sent what you type.
+  Later), `Note`, `ISBN` and `Link` if it has them; a line with only a link asks which book it is. A pasted link is opened to read which book it is. Amazon often doesn't show its
+  pages to apps: then the words in the link are looked up in Audible's public catalogue, which knows series, and the page
+  says so. Typed titles are looked up in [Open Library](https://openlibrary.org), which is sent what you type.
+- What you type at the top of Read next also finds it on the list. **Filters** at the side work as in the Library, with
+  why a book is a good bet on top; *Order* changes how the list is shown, never your own order. A right click (or ⋯)
+  moves a book, adds a note, marks it as bought or read, looks for it in a shop, or takes it off; that can be undone.
 - Under each book on Read next stands **why it's a good bet**: your stars for its series and author, whether it's
-  the next one of a series, or which earlier one you haven't read. *Best bets first* sorts by that without
-  changing your own order. Below the list are unread books you may have forgotten that your stars speak for.
+  the next one of a series, or which earlier one you haven't read. *Best bets first*, under Order, sorts by that. Below the list are unread books you may have forgotten that your stars speak for.
 - All of this is kept on the PC, in `library-books.json`, `ebook-files.json` and `book-details.json`.
 
 ### The books app on the phone

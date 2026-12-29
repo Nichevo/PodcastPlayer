@@ -41,6 +41,8 @@ import app.podcastplayer.core.books.LibraryCheck
 import app.podcastplayer.core.books.PhoneShelf
 import app.podcastplayer.core.books.ReadStatus
 import app.podcastplayer.core.books.SharedBook
+import app.podcastplayer.core.books.ShopTitle
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
@@ -73,32 +75,37 @@ fun AddBook(store: LibraryStore, shelf: PhoneShelf, shared: SharedBook?, onClose
     var note by rememberSaveable { mutableStateOf(origin(shared?.link)) }
     var nth by remember(words) { mutableIntStateOf(0) }
 
-    // A shortened link has to be opened to know which book it is.
-    suspend fun open(url: String) {
+    // The page a link leads to says which book it is. The link's own words are often the series, or say nothing.
+    var said by remember { mutableStateOf<SharedBook?>(null) }
+    suspend fun open(url: String, without: SharedBook?) {
         opening = true
-        val s = Finder.open(url)
+        val s = withTimeoutOrNull(15_000) { Finder.open(url) }?.takeIf { it.title != null } ?: without
         opening = false
-        words = s?.isbn ?: s?.title.orEmpty()
+        said = s
+        words = if (s?.author.isNullOrBlank()) s?.isbn ?: s?.title.orEmpty() else "${ShopTitle.of(s.title.orEmpty()).title} by ${s.author}"
         if (words.isEmpty()) typing = true
     }
-    LaunchedEffect(Unit) { if (words.isEmpty()) link?.let { open(it) } ?: run { typing = true } }
+    LaunchedEffect(Unit) { if (words.isEmpty() || shared?.link != null && shared.title == BookLink.parse(shared.link!!).title) link?.let { open(it, shared) } ?: run { typing = true } }
 
     if (typing) SearchField(words, "Title, author, ISBN or a link") { t ->
+        said = null
         val url = t.trim().takeIf(BookLink::isLink)
-        if (url == null) words = t else { link = url; val s = SharedBook.parse(url); words = s.isbn ?: s.title.orEmpty() }
+        if (url == null) words = t else { link = url; words = "" }
     }
-    // A pasted link that says nothing.
-    LaunchedEffect(link) { if (typing && words.isEmpty()) link?.let { if (it != shared?.link) open(it) } }
+    LaunchedEffect(link) { if (typing && words.isEmpty()) link?.let { if (it != shared?.link) open(it, SharedBook.parse(it)) } }
 
     val found = lookup(words, words.isNotBlank(), if (typing) 700 else 0)
-    val other = found.books?.getOrNull(nth)
+    // The page's own title and author go first; the catalogue only adds to them.
+    val page = said?.takeIf { !it.author.isNullOrBlank() }
+    val hits = found.books?.filter { b -> said?.fits(b.title, b.author) != false }
+    val other = hits?.getOrNull(nth)
     val typed = remember(words) { Typed.of(words) }
-    val name = other?.title ?: typed.title
-    val by = other?.author ?: typed.author
+    val name = page?.title ?: other?.title ?: typed.title
+    val by = page?.author ?: other?.author ?: typed.author
     val mine = remember(name, by, shelf) { LibraryCheck.find(name, shelf.books, by).found.firstOrNull() }
     val title = mine?.title ?: name
     val author = mine?.author ?: by
-    val about = mine?.let(::About) ?: LibraryStore.about(title, author, shared?.isbn)
+    val about = mine?.let(::About) ?: LibraryStore.about(title, author, page?.isbn ?: shared?.isbn)
     val on = shelf.next.any { (n, b) -> b != null && b.id == mine?.id || BookLibrary.key(n.title, n.author) == about.id }
     // The number of a book nobody knows is no title.
     val named = other != null || words.any { it.isLetter() }
@@ -123,8 +130,8 @@ fun AddBook(store: LibraryStore, shelf: PhoneShelf, shared: SharedBook?, onClose
                 if (found.failed) Text("No connection, so its details are missing. The PC looks them up.", style = MaterialTheme.typography.bodySmall, color = muted)
             }
         }
-        val others = found.books.orEmpty().withIndex().filter { it.index != nth }
-        if (typing) for ((i, f) in others.take(4)) TextButton({ nth = i }) { Text("Or: ${f.title}, ${f.author}", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
+        val others = hits.orEmpty().withIndex().filter { it.index != nth }
+        if (typing && page == null) for ((i, f) in others.take(4)) TextButton({ nth = i }) { Text("Or: ${f.title}, ${f.author}", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
         Text("Put it in", Modifier.padding(top = 14.dp, bottom = 6.dp), style = MaterialTheme.typography.labelLarge)
         Choice(listOf(false to "Next", true to "Later"), later) { later = it }
         OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth().padding(top = 12.dp), label = { Text("Note") }, singleLine = true)
