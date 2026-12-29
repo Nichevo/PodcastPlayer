@@ -1,5 +1,6 @@
 package app.podcastplayer.pc.player
 
+import app.podcastplayer.core.books.LibraryShelf
 import app.podcastplayer.core.books.ReadStatus
 import app.podcastplayer.core.reader.BookReading
 import app.podcastplayer.core.reader.Place
@@ -45,12 +46,19 @@ class ReadingRoomTest {
             // Nothing to send: the PC opens no door.
             sync(); assertNull(server.info())
 
-            room.send(b); sync()
+            room.send(listOf(b)); sync()
             val at = mine().send.getValue(id)
             assertNotNull(mine().server); assertNotNull(server.ebooks(id)); assertNull(server.ebooks("nothing"))
             // The phone has it: off the list, and the PC stays reachable for the next one.
             box[ReadingFile.PHONE] = ReadingFile(have = setOf(id), done = mapOf(id to at)).toJson()
             sync(); assertEquals(emptyMap(), mine().send); assertNotNull(mine().server)
+            fun where() = room.onPhone(b, room.store.saved.value.reading, room.store.other.value, books.data.value)
+            assertEquals(LibraryShelf.THERE, where())
+            // Off the phone again, until the phone says it's gone.
+            room.unsend(listOf(b)); sync()
+            assertEquals(setOf(id), mine().take.keys); assertEquals(LibraryShelf.READY, where())
+            box[ReadingFile.PHONE] = ReadingFile().toJson()
+            sync(); assertEquals(emptyMap(), mine().take)
 
             room.started(id); until { book("Lantern Weather").status == ReadStatus.READING }
             room.store.keep(id, BookReading("", "", Place(3), .5, 100, "phone"), ReadingPace())

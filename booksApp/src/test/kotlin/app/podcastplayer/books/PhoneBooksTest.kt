@@ -63,6 +63,18 @@ class PhoneBooksTest {
         until { A in p.have.value }
     }
 
+    @Test fun takenOffOnThePc() {
+        val p = phone()
+        p.get(A); says(ReadingFile(server = server)); p.sync()
+        until { A in p.have.value }
+        // An old wish to take it off doesn't count for a file fetched since.
+        says(ReadingFile(server = server, take = mapOf(A to 1000))); p.sync()
+        assertEquals(setOf(A), p.have.value)
+        says(ReadingFile(server = server, take = mapOf(A to System.currentTimeMillis() + 2000))); p.sync()
+        assertEquals(emptySet(), mine().have)
+        assertTrue(!p.file(A).exists() && p.coming.value.isEmpty())
+    }
+
     @Test fun saysWhyItWaits() {
         val p = phone()
         says(ReadingFile(server = server.copy(port = 1), send = mapOf(A to 10, B to 10))); p.sync()

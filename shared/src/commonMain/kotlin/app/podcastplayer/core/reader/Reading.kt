@@ -46,6 +46,7 @@ data class BookReading(
 data class ReadingFile(
     val v: Int = 1, val books: Map<String, BookReading> = emptyMap(),
     /** The PC: how the phone reaches it at home, and the books it should fetch, with when each was sent. */ val server: BookServerInfo? = null, val send: Map<String, Long> = emptyMap(),
+    /** The PC: the books the phone should take off, with when that was asked. */ val take: Map<String, Long> = emptyMap(),
     /** The phone: the books it asks for, those it has, and what was sent that it's done with. */ val want: Set<String> = emptySet(), val have: Set<String> = emptySet(), val done: Map<String, Long> = emptyMap(),
 ) {
     fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)

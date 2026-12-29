@@ -46,7 +46,8 @@ class ReadingStore(private val file: File, private val mine: String, private val
     fun sync(read: (String) -> String?, write: (String, ByteArray) -> Unit, between: () -> Unit = {}) {
         ReadingFile.parse(read(theirs))?.let { o -> _other.value = o; state.update { it.copy(reading = it.reading.plus(o)) } }
         between()
-        val text = state.value.reading.takeIf { it != ReadingFile() }?.toJson()
+        // Nothing to say is news too, once something was said.
+        val text = state.value.let { s -> s.reading.takeIf { it != ReadingFile() || !s.sent.isNullOrEmpty() }?.toJson() }
         val hash = text?.let(ExportManifest::hash)
         if (hash != null && hash != state.value.sent) { write(mine, text.toByteArray()); state.update { it.copy(sent = hash) } }
         save()

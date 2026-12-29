@@ -4,6 +4,7 @@ import android.util.Log
 import app.podcastplayer.core.books.BookAuth
 import app.podcastplayer.core.books.BookServerInfo
 import app.podcastplayer.core.books.LibraryBook
+import app.podcastplayer.core.books.LibraryShelf
 import app.podcastplayer.core.books.BookForm
 import app.podcastplayer.core.books.Ebook
 import app.podcastplayer.core.reader.ReadingFile
@@ -70,6 +71,8 @@ class PhoneBooks(private val dir: File, private val scope: CoroutineScope, priva
     internal fun sync(read: (String) -> String?, write: (String, String) -> Unit) {
         store.sync(read, { path, bytes -> write(path, bytes.decodeToString()) }) {
             val sent = store.other.value.send
+            // Taken off on the PC, and not fetched again since.
+            store.other.value.take.filter { (id, at) -> id in _have.value && file(id).lastModified() < at }.keys.forEach { id -> file(id).delete(); _have.update { it - id } }
             store.edit { it.copy(have = _have.value, done = it.done.filterKeys { id -> id in sent } + sent.filterKeys { id -> id in _have.value }) }
         }
         if (wanted().isNotEmpty()) again()
@@ -137,6 +140,9 @@ class PhoneBooks(private val dir: File, private val scope: CoroutineScope, priva
         private const val WAITS = "Waiting for the PC. PodcastPlayer has to be running there."
         private val client: OkHttpClient by lazy { Http.client.newBuilder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build() }
         private val probe: OkHttpClient by lazy { client.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).build() }
+
+        /** If a book is on the phone, on its way, or could come: see [LibraryShelf]. */
+        fun where(b: LibraryBook, have: Set<String>, coming: Set<String>): String? = readable(b)?.id.let { id -> when { b.ebooks.any { it.id in have } -> LibraryShelf.THERE; id == null -> null; id in coming -> LibraryShelf.COMING; else -> LibraryShelf.READY } }
 
         /** The file of a book that this app can show. */
         fun readable(b: LibraryBook): Ebook? = b.ebooks.firstOrNull { it.form == BookForm.EPUB && !it.locked }

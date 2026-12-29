@@ -42,6 +42,7 @@ import androidx.compose.ui.window.rememberWindowState
 import app.podcastplayer.core.books.BookForm
 import app.podcastplayer.core.books.Ebook
 import app.podcastplayer.core.books.LibraryBook
+import app.podcastplayer.core.books.LibraryShelf
 import app.podcastplayer.core.books.ReadStatus
 import app.podcastplayer.core.reader.BookFile
 import app.podcastplayer.core.reader.BookReading
@@ -110,9 +111,27 @@ class ReadingRoom(private val shelves: Shelves, private val server: BookServer, 
     private fun file(id: String): File? = book(id)?.ebooks?.firstOrNull { it.id == id && it.form == BookForm.EPUB && !it.locked }?.let(shelves::file)?.takeIf { it.exists() }
     private fun wanted(): Boolean = store.other.value.let { it.want.isNotEmpty() || it.have.isNotEmpty() } || store.saved.value.reading.send.isNotEmpty()
 
-    fun send(b: LibraryBook) { phoneFile(b)?.let { e -> store.edit { it.copy(send = it.send + (e.id to System.currentTimeMillis())) }; syncSoon() } }
-    fun unsend(b: LibraryBook) { store.edit { f -> f.copy(send = f.send - b.ebooks.map { it.id }.toSet()) }; syncSoon() }
+    fun send(books: List<LibraryBook>) {
+        val ids = books.mapNotNull { phoneFile(it)?.id }.filter { it !in store.other.value.have || it in store.saved.value.reading.take }
+        store.edit { f -> f.copy(send = f.send + ids.associateWith { System.currentTimeMillis() }, take = f.take - ids.toSet()) }; syncSoon()
+    }
+    /** Doesn't send it after all, or takes it off the phone. Your place and marks stay. */
+    fun unsend(books: List<LibraryBook>) {
+        val ids = books.flatMap { b -> b.ebooks.map { it.id } }.toSet()
+        store.edit { f -> f.copy(send = f.send - ids, take = f.take + ids.filter { it in store.other.value.have }.associateWith { System.currentTimeMillis() }) }; syncSoon()
+    }
     fun phoneFile(b: LibraryBook): Ebook? = b.ebooks.firstOrNull { it.form == BookForm.EPUB && !it.locked }
+
+    /** If a book's ebook or audiobook is on the phone, on its way there, or could go. */
+    fun onPhone(b: LibraryBook, mine: ReadingFile, phone: ReadingFile, audio: BooksData): String? {
+        val e = phoneFile(b)?.id
+        return when {
+            e != null && e in phone.have && e !in mine.take || b.audio.any { it.id in audio.onPhone } -> LibraryShelf.THERE
+            e != null && (e in mine.send || e in phone.want) || b.audio.any { audio.wanted(it.id) } -> LibraryShelf.COMING
+            e != null || b.audio.isNotEmpty() -> LibraryShelf.READY
+            else -> null
+        }
+    }
 
     /** How far you are in a book, or null when it wasn't opened yet. */
     fun far(b: LibraryBook, reading: ReadingFile): BookReading? = b.ebooks.mapNotNull { reading.books[it.id] }.maxByOrNull { it.at }
@@ -121,7 +140,7 @@ class ReadingRoom(private val shelves: Shelves, private val server: BookServer, 
     internal fun sync(read: (String) -> String?, write: (String, ByteArray) -> Unit) = store.sync(read, write) {
         val phone = store.other.value
         val info = if (wanted()) server.info() else null
-        store.edit { f -> f.copy(send = f.send.filter { (id, at) -> (phone.done[id] ?: 0) < at }, server = info) }
+        store.edit { f -> f.copy(send = f.send.filter { (id, at) -> (phone.done[id] ?: 0) < at }, take = f.take.filterKeys { it in phone.have }, server = info) }
     }
 }
 
@@ -213,8 +232,10 @@ fun OnPhone(room: ReadingRoom, b: LibraryBook, id: String) {
     val mine by room.store.saved.collectAsState()
     val phone by room.store.other.collectAsState()
     when {
-        id in mine.reading.send -> TextButton(onClick = { room.unsend(b) }) { Text("Waiting for the Books app on the phone. Cancel", fontSize = 12.sp) }
-        id in phone.have -> Text("On the phone", color = Quiet, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
-        else -> TextButton(onClick = { room.send(b) }) { Text("Send to the phone", fontSize = 12.sp) }
+        id in mine.reading.send -> TextButton(onClick = { room.unsend(listOf(b)) }) { Text("Waiting for the Books app on the phone. Cancel", fontSize = 12.sp) }
+        id in mine.reading.take -> TextButton(onClick = { room.send(listOf(b)) }) { Text("Leaves the phone once it's online. Keep it there", fontSize = 12.sp) }
+        id in phone.have -> TextButton(onClick = { room.unsend(listOf(b)) }) { Text("On the phone. Take it off", fontSize = 12.sp) }
+        id in phone.want -> Text("The phone asked for it. It goes over your home Wi-Fi.", color = Quiet, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+        else -> TextButton(onClick = { room.send(listOf(b)) }) { Text("Send to the phone", fontSize = 12.sp) }
     }
 }

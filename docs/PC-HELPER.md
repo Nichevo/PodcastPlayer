@@ -378,7 +378,8 @@ right click a word, to highlight it, add a note, copy it or look it up. *Look up
   itself. The phone fetches the file straight from the PC on your home network, through the same door as the
   audiobooks (port 47812 or the next free one), with the same signed requests. It's open only once a book is to go
   over; Windows may then ask about its firewall: allow private networks. PodcastPlayer has to be running on
-  the PC. The book stays on the phone until you take it off there, and reads without a connection.
+  the PC. The book stays on the phone until you take it off, there or on the PC, and reads without a
+  connection; your place and marks stay either way. Books on the phone are marked in the lists, and the filter *Phone* shows only those.
 - Place and marks go through Dropbox. For each book the newest place wins, and marks are merged one by
   one, so both devices can add some while apart.
 

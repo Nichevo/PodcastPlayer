@@ -33,6 +33,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import app.podcastplayer.books.data.LibraryStore
+import app.podcastplayer.books.data.PhoneBooks
 import app.podcastplayer.core.books.Facet
 import app.podcastplayer.core.books.LibraryBook
 import app.podcastplayer.core.books.LibraryGroup
@@ -62,7 +64,7 @@ object KeptView {
 }
 
 /** What the phone can filter by. The folders are the PC's own business. */
-private val FACETS = listOf(Facet.COPY, Facet.STATUS, Facet.FORM, Facet.SERIES, Facet.GENRE, Facet.AUTHOR, Facet.STARS, Facet.LENGTH, Facet.YEAR_READ, Facet.SHELF)
+private val FACETS = listOf(Facet.COPY, Facet.STATUS, Facet.FORM, Facet.PHONE, Facet.SERIES, Facet.GENRE, Facet.AUTHOR, Facet.STARS, Facet.LENGTH, Facet.YEAR_READ, Facet.SHELF)
 
 @Composable
 fun LibraryScreen(store: LibraryStore, shelf: PhoneShelf, query: String, onQuery: (String) -> Unit, picked: String?, list: LazyListState, onOpen: (LibraryBook) -> Unit) {
@@ -72,7 +74,9 @@ fun LibraryScreen(store: LibraryStore, shelf: PhoneShelf, query: String, onQuery
     var page by remember { mutableStateOf<LibraryPageData?>(null) }
     var filtering by remember { mutableStateOf(false) }
     fun set(v: LibraryView) { view = v; KeptView.save(context, v) }
-    LaunchedEffect(shelf.books, view, query) { page = withContext(Dispatchers.Default) { LibraryShelf.page(shelf.books, view, query) } }
+    val have by store.books.have.collectAsState()
+    val coming by store.books.coming.collectAsState()
+    LaunchedEffect(shelf.books, view, query, have, coming.keys) { page = withContext(Dispatchers.Default) { LibraryShelf.page(shelf.books, view, query, phone = { PhoneBooks.where(it, have, coming.keys) }) } }
     Column(Modifier.fillMaxSize()) {
         SearchField(query, "Title, author, series or ISBN", Modifier.padding(horizontal = 16.dp), onQuery)
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -99,7 +103,7 @@ fun LibraryScreen(store: LibraryStore, shelf: PhoneShelf, query: String, onQuery
 @Composable
 private fun Filters(page: LibraryPageData, view: LibraryView, onView: (LibraryView) -> Unit, onClose: () -> Unit) {
     ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        var open by remember { mutableStateOf(setOf(Facet.COPY, Facet.STATUS, Facet.FORM)) }
+        var open by remember { mutableStateOf(setOf(Facet.COPY, Facet.STATUS, Facet.FORM, Facet.PHONE)) }
         var more by remember { mutableStateOf(emptySet<Facet>()) }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (page.shown == 1) "1 book" else "${"%,d".format(page.shown)} books", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)

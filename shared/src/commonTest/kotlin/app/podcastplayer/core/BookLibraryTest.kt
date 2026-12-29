@@ -139,6 +139,8 @@ class BookLibraryTest {
         assertEquals(listOf(3, 1), pdf.facets.getValue(Facet.FORM).map { it.count })
         assertEquals(listOf(1), pdf.facets.getValue(Facet.STATUS).map { it.count })
         assertEquals("Two", LibraryShelf.page(books, LibraryView().toggle(Facet.SERIES, LibraryShelf.NEXT)).sections.single().books.single().title)
+        val phone = LibraryShelf.page(books, LibraryView().toggle(Facet.PHONE, LibraryShelf.THERE), phone = { if (it.title == "Two") LibraryShelf.THERE else LibraryShelf.READY })
+        assertEquals("Two", phone.sections.single().books.single().title); assertEquals("On the phone", phone.facets.getValue(Facet.PHONE).first().label)
         val series = LibraryShelf.page(books, LibraryView(group = LibraryGroup.SERIES)).sections
         assertEquals(listOf("Saga", "Not in a series"), series.map { it.title })
         assertEquals(listOf("One", "Two", "Three"), series[0].books.map { it.title })
