@@ -29,7 +29,10 @@ class SeriesFinder(private val file: File = File(AppFiles.dir, "book-series.json
 
     @Serializable data class Listed(val id: String, val title: String, val books: List<ShopBook> = emptyList(), val at: Long = 0)
 
-    @Serializable data class Saved(val books: Map<String, Known> = emptyMap(), val series: Map<String, Listed> = emptyMap(), val triedAt: Long = 0)
+    @Serializable data class Saved(val books: Map<String, Known> = emptyMap(), val series: Map<String, Listed> = emptyMap(), val triedAt: Long = 0,
+        /** By the plain name. */
+        val authors: Map<String, Listed> = emptyMap(),
+    )
 
     @Volatile private var saved: Saved = runCatching { SyncFiles.json.decodeFromString(Saved.serializer(), file.readText()) }.getOrDefault(Saved())
 
@@ -108,12 +111,50 @@ class SeriesFinder(private val file: File = File(AppFiles.dir, "book-series.json
         return saved.copy(triedAt = 0) != before.copy(triedAt = 0)
     }
 
+    /** The language most of these books are in, as far as the shop said. */
+    fun language(books: List<Book>): String {
+        fun most(list: Collection<Known>) = list.map { it.language }.filter { it.isNotEmpty() }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+        return most(books.mapNotNull { saved.books[it.id] }) ?: most(saved.books.values).orEmpty()
+    }
+
+    fun knownAuthor(name: String): List<ShopBook> = saved.authors[BookText.plain(name)]?.books.orEmpty()
+
+    /** What the shop has by an author, in every edition and language; asked at most once a week. */
+    @Synchronized
+    fun author(name: String, now: Long = System.currentTimeMillis()): List<ShopBook> {
+        val key = BookText.plain(name)
+        saved.authors[key]?.takeIf { now - it.at < WEEK }?.let { return it.books }
+        val found = LinkedHashMap<String, ShopBook>()
+        for (page in 0 until 8) {
+            val list = ask("$API?author=${enc(name)}&num_results=50&page=$page&products_sort_by=-ReleaseDate&response_groups=product_attrs,product_desc,contributors,series")["products"]?.jsonArray.orEmpty().map { it.jsonObject }
+            for (p in list) {
+                // The shop also finds people with a name that's a little like it, and podcasts.
+                if (authors(p).none { BookText.plain(it) == key } || p.text("content_delivery_type").startsWith("Podcast")) continue
+                val series = (p["series"] as? JsonArray).orEmpty().map { it.jsonObject }
+                // A set of several books: "1-3".
+                if (series.any { s -> s.text("sequence").let { it.isNotBlank() && it.trim().toDoubleOrNull() == null } }) continue
+                val main = series.maxByOrNull { it.text("sequence").isNotBlank() }
+                found[p.text("asin")] = ShopBook(
+                    p.text("asin"), p.text("title"), null, author(p), p.text("release_date"), p.text("language"), p.text("format_type") == "abridged",
+                    main?.let { s -> s.text("title") + (s.text("sequence").ifBlank { null }?.let { ", book $it" } ?: "") },
+                )
+            }
+            if (list.size < 50) break
+        }
+        val old = saved.authors[key]
+        saved = saved.copy(authors = saved.authors + (key to Listed(key, name, found.values.toList().ifEmpty { old?.books.orEmpty() }, now)))
+        AppFiles.writeAtomic(file, SyncFiles.json.encodeToString(Saved.serializer(), saved))
+        return saved.authors.getValue(key).books
+    }
+
     private fun known(p: JsonObject) = Known(
         (p["series"] as? JsonArray).orEmpty().map { it.jsonObject }.map { Ref(it.text("asin"), it.text("title"), it.text("sequence").ifBlank { null }) }.filter { it.id.isNotEmpty() },
         p.text("language"),
     )
 
-    private fun author(p: JsonObject) = (p["authors"] as? JsonArray).orEmpty().firstOrNull()?.jsonObject?.text("name").orEmpty()
+    private fun authors(p: JsonObject) = (p["authors"] as? JsonArray).orEmpty().map { it.jsonObject.text("name") }
+
+    private fun author(p: JsonObject) = authors(p).firstOrNull().orEmpty()
 
     private fun products(asins: List<String>, groups: String): List<JsonObject> =
         ask("$API?asins=${asins.joinToString(",") { enc(it) }}&response_groups=$groups")["products"]?.jsonArray.orEmpty().map { it.jsonObject }

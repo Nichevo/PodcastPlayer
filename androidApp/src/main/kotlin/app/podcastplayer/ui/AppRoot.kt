@@ -98,6 +98,7 @@ import app.podcastplayer.ui.screens.ShowPreviewDialog
 import app.podcastplayer.ui.screens.TidyUpScreen
 import app.podcastplayer.core.discovery.Suggestion
 import app.podcastplayer.ui.screens.SettingsScreen
+import app.podcastplayer.core.books.BookHistory
 import app.podcastplayer.ui.screens.StatsScreen
 import app.podcastplayer.ui.screens.HistoryScreen
 import app.podcastplayer.ui.screens.RecapScreen
@@ -362,6 +363,8 @@ fun AppRoot(
                         onOpenEpisode = { nav.navigate("episode/$it") },
                         onOpenRecap = { nav.navigate("recap/$it") },
                         onExportCsv = vm::exportStatsZip,
+                        books = remember(books.books, books.states, books.days, books.pcDays) { BookHistory(books.books, books.states, books.days + books.pcDays) },
+                        onOpenBook = { nav.navigate("book/$it") },
                         onOpenHistory = { nav.navigate("history") },
                     )
                 }

@@ -30,6 +30,8 @@ data class ShopBook(
     val releasedOn: String = "",
     val language: String = "",
     val abridged: Boolean = false,
+    /** "Saga, book 2", in an author's list, where the books aren't all of one series. */
+    val inSeries: String? = null,
 )
 
 /** One line of a series: a book you have, or one you don't. */
@@ -41,6 +43,8 @@ data class SeriesRow(
     val shop: SeriesBook? = null,
     /** An old book that's sold anew: its date says nothing. */
     val reissue: Boolean = false,
+    /** "Saga, book 2", in an author's list. */
+    val inSeries: String? = null,
 ) {
     /** What a paper mark or a note is kept under. */
     val key: String get() = book?.id ?: shop?.asin.orEmpty()
@@ -105,6 +109,22 @@ object Series {
             SeriesRow(e.part, b?.title ?: e.title, b, e)
         } + mine.map { SeriesRow(it.seriesPart, it.title, it) }
         return SeriesView(s.id, s.title, rows.map { if (reissued(it, rows)) it.copy(reissue = true) else it }.sortedWith(compareBy({ number(it.part) ?: Double.MAX_VALUE }, { it.shop?.releasedOn ?: "" }, { key(it.title) })))
+    }
+
+    /**
+     * Everything by an author: the shop's list, one line per book, with yours put in it, newest
+     * first. [mine] are the books of yours by that author.
+     */
+    fun byAuthor(shop: List<ShopBook>, language: String, mine: List<Book>): List<SeriesRow> {
+        val named = shop.associate { it.asin to it.inSeries }
+        val left = mine.toMutableList()
+        // Without the numbers: one book can be 7 of a saga and 4 of a part of it.
+        val rows = tidy(shop.map { it.copy(part = null) }, language, mine.mapNotNull { it.asin }.toSet()).map { e ->
+            val b = left.firstOrNull { it.asin == e.asin } ?: left.firstOrNull { key(it.title) == key(e.title) }
+            if (b != null) left.removeAll { it.id == b.id || it.asin == e.asin || key(it.title) == key(e.title) }
+            SeriesRow(null, b?.title ?: e.title, b, e, inSeries = b?.seriesLabel ?: named[e.asin])
+        } + left.map { SeriesRow(null, it.title, it, inSeries = it.seriesLabel) }
+        return rows.sortedWith(compareByDescending<SeriesRow> { it.shop?.releasedOn ?: it.book?.year.orEmpty() }.thenBy { key(it.title) })
     }
 
     /** Old books sold anew: book 3 can't be new when book 7 has been out for longer. A new "2.5" can. */

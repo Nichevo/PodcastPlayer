@@ -1,5 +1,7 @@
 package app.podcastplayer.pc.player
 
+import androidx.compose.foundation.ContextMenuArea
+import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -7,6 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -18,8 +22,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -65,6 +71,7 @@ import app.podcastplayer.core.books.BookShelf
 import app.podcastplayer.core.books.BookSort
 import app.podcastplayer.core.books.BookState
 import app.podcastplayer.core.books.BookStatus
+import app.podcastplayer.core.books.BookText
 import app.podcastplayer.core.books.Goodreads
 import app.podcastplayer.core.books.GoodreadsMatch
 import app.podcastplayer.core.books.Series
@@ -89,6 +96,51 @@ private val Red = Color(0xFFB3261E)
 class BookDesk(val books: Books, val player: BookPlayer, val server: BookServer, val turn: Turn, val syncSoon: () -> Unit) {
     /** The keys, the tray and the player bar belong to a loaded book until a podcast is started. */
     val inFront: Boolean get() = player.now.value.book != null && turn.holder != Turn.Who.PODCAST
+
+    // The page as it was left, when you come back to it from another one.
+    var query by mutableStateOf("")
+    var picked by mutableStateOf<String?>(null)
+    val grid = LazyGridState()
+    val seriesList = LazyListState()
+    /** The tab to open in the pane of the book that's picked next. */
+    var openTab by mutableStateOf<BookTab?>(null)
+    /** Books picked to do something with together; null when that's not going on. */
+    var chosen by mutableStateOf<Set<String>?>(null)
+
+    fun choose(id: String) { chosen = chosen.orEmpty().let { if (id in it) it - id else it + id } }
+
+    fun setStatus(id: String, to: BookStatus) {
+        if (player.now.value.book?.id == id && to != BookStatus.PLAYING) player.close()
+        books.setStatus(id, to)
+        syncSoon()
+    }
+
+    fun setStatus(ids: Collection<String>, to: BookStatus) {
+        if (player.now.value.book?.id in ids && to != BookStatus.PLAYING) player.close()
+        books.setStatus(ids, to)
+        syncSoon()
+    }
+
+    /** What a right click on a book offers. */
+    fun menu(b: Book, d: BooksData, dropbox: Boolean): List<ContextMenuItem> = buildList {
+        val s = d.state(b.id)
+        val now = player.now.value
+        val playing = now.playing && now.book?.id == b.id
+        add(ContextMenuItem(if (playing) "Pause" else if (s.status == BookStatus.PLAYING) "Carry on" else "Play") { player.play(b.id) })
+        if (s.status != BookStatus.FINISHED) add(ContextMenuItem("Mark as listened to") { setStatus(b.id, BookStatus.FINISHED) })
+        if (s.status != BookStatus.NOT_STARTED) add(ContextMenuItem(if (s.status == BookStatus.FINISHED) "Mark as not listened to" else "Mark as not started") { setStatus(b.id, BookStatus.NOT_STARTED) })
+        val wanted = d.wanted(b.id)
+        if (dropbox || wanted) add(ContextMenuItem(if (!wanted) "Send to phone" else if (b.id in d.onPhone) "Remove from phone" else "Don't send to phone") { books.wantOnPhone(b.id, !wanted); syncSoon() })
+        val paper = Series.onPaper(b.id, d.paper, d.notes)
+        add(ContextMenuItem(if (paper) "I don't have it on paper" else "I have it on paper") { books.setPaper(b.id, !paper); syncSoon() })
+        BookText.authors(b.author).firstOrNull()?.let { a -> add(ContextMenuItem("More by $a") { picked = b.id; openTab = BookTab.AUTHOR }) }
+        add(ContextMenuItem("Pick several books") { choose(b.id) })
+        add(ContextMenuItem("Open its folder") { openFolder(b.id) })
+    }
+
+    fun openFolder(id: String) {
+        runCatching { books.files(id).firstOrNull()?.parentFile?.let { java.awt.Desktop.getDesktop().open(it) } }
+    }
 }
 
 private object BookCovers {
@@ -147,15 +199,17 @@ fun BooksPage(desk: BookDesk, dropbox: Boolean) {
     val now by desk.player.now.collectAsState()
     val sending by desk.server.sending.collectAsState()
     val prefs by Prefs.flow.collectAsState()
-    var filter by remember { mutableStateOf(BookFilter.ALL) }
-    var query by remember { mutableStateOf("") }
-    var bySeries by remember { mutableStateOf(false) }
+    val filter = prefs.bookFilter
+    val query = desk.query
     val today = remember(d.series) { LocalDate.now().toString() }
     val views = remember(d.series, d.books, d.notes) { Series.views(d.series, d.books, d.notes, today) }
-    var picked by remember { mutableStateOf<String?>(null) }
+    val bySeries = prefs.booksBySeries && views.isNotEmpty()
+    val picked = desk.picked
     var folders by remember { mutableStateOf(false) }
     var goodreads by remember { mutableStateOf<List<GoodreadsMatch>?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
+    var said by remember { mutableStateOf<String?>(null) }
+    var goodreadsMenu by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     Row(Modifier.fillMaxSize()) {
@@ -169,9 +223,9 @@ fun BooksPage(desk: BookDesk, dropbox: Boolean) {
                         color = Quiet, fontSize = 13.sp,
                     )
                 }
-                OutlinedButton(onClick = {
-                    problem = null
-                    val file = pickCsv() ?: return@OutlinedButton
+                fun fromGoodreads() {
+                    problem = null; said = null
+                    val file = pickCsv() ?: return
                     scope.launch {
                         val found = withContext(Dispatchers.IO) { runCatching { Goodreads.parse(file.readText()) }.getOrNull() }
                         if (found == null) problem = "That isn't a Goodreads export. On goodreads.com: My Books, Import and export, Export Library."
@@ -181,10 +235,30 @@ fun BooksPage(desk: BookDesk, dropbox: Boolean) {
                             goodreads = all.filter { d.state(it.book.id).status != BookStatus.FINISHED }
                         }
                     }
-                }) { Text("From Goodreads") }
+                }
+                fun toGoodreads() {
+                    problem = null; said = null
+                    val list = books.notOnGoodreads()
+                    if (list.isEmpty()) { said = "Every finished book here is on your Goodreads \"read\" shelf already."; return }
+                    val file = saveCsv() ?: return
+                    runCatching { file.writeText(books.goodreadsFile(list)) }
+                        .onSuccess {
+                            said = "${list.size} finished ${if (list.size == 1) "book" else "books"} written to ${file.name}. On goodreads.com: My Books, Import and export, choose the file." +
+                                if (books.goodreadsKnown) " Ones already on your \"read\" shelf were left out." else ""
+                        }
+                        .onFailure { problem = "Couldn't write the file: ${it.message}" }
+                }
+                Box {
+                    OutlinedButton(onClick = { goodreadsMenu = true }) { Text("Goodreads ▾") }
+                    DropdownMenu(goodreadsMenu, onDismissRequest = { goodreadsMenu = false }) {
+                        DropdownMenuItem(text = { Text("Mark what you've read, from your export") }, onClick = { goodreadsMenu = false; fromGoodreads() })
+                        DropdownMenuItem(text = { Text("Make a file of finished books for Goodreads") }, onClick = { goodreadsMenu = false; toGoodreads() })
+                    }
+                }
                 OutlinedButton(onClick = { folders = !folders }) { Text("Book folders") }
             }
             problem?.let { Text(it, color = Red, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
+            said?.let { Text(it, color = Indigo, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
             if (folders || (d.books.isEmpty() && d.scanning == null)) Folders(books, d) { folders = false }
             val matches = goodreads
             if (matches != null) {
@@ -196,34 +270,39 @@ fun BooksPage(desk: BookDesk, dropbox: Boolean) {
             } else {
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BookFilter.entries.forEach { f -> Pill(f.label, f == filter && !bySeries) { filter = f; bySeries = false } }
-                    if (views.isNotEmpty()) Pill("Series", bySeries) { bySeries = true }
+                    BookFilter.entries.forEach { f -> Pill(f.label, f == filter && !bySeries) {
+                        Prefs.change { it.copy(bookFilter = f, booksBySeries = false) }
+                        scope.launch { desk.grid.scrollToItem(0) }
+                    } }
+                    if (views.isNotEmpty()) Pill("Series", bySeries) { Prefs.change { it.copy(booksBySeries = true) } }
                     Spacer(Modifier.weight(1f))
+                    if (!bySeries) Pill(if (desk.chosen == null) "Pick several" else "Stop picking", desk.chosen != null) { desk.chosen = if (desk.chosen == null) emptySet() else null }
                     if (!bySeries) Picker("Sort: ${prefs.bookSort.label}", BookSort.entries.map { it to it.label }) { s -> Prefs.change { it.copy(bookSort = s) } }
                 }
                 OutlinedTextField(
-                    query, { query = it }, placeholder = { Text("Search titles, authors, narrators and series") }, singleLine = true,
+                    query, { desk.query = it }, placeholder = { Text("Search titles, authors, narrators and series") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).typing(),
                 )
                 val sections = remember(d.books, d.states, d.onPhone, d.wishes, filter, prefs.bookSort, query) {
                     BookShelf.arrange(d.books, d.states, filter, prefs.bookSort, query, onPhone = d.onPhone + d.wishes.filter { it.value.onPhone }.keys)
                 }
-                if (bySeries) SeriesList(views, d, query, today, onOpen = { picked = it }) { key, on -> books.setPaper(key, on); desk.syncSoon() }
+                desk.chosen?.takeIf { !bySeries }?.let { ChosenBar(desk, d, it, sections.flatMap { s -> s.books }, dropbox) }
+                if (bySeries) SeriesList(desk, views, d, query, today, dropbox)
                 else {
                 val news = views.flatMap { v -> v.rows.filter { Series.isNews(it, d.notes, today) } }
                 if (news.isNotEmpty() && filter == BookFilter.ALL && query.isBlank()) Text(
                     "New in your series: " + news.take(3).joinToString(", ") { it.title } + (if (news.size > 3) " and ${news.size - 3} more" else ""),
                     color = Indigo, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Soft).clickable { bySeries = true }.padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Soft).clickable { Prefs.change { it.copy(booksBySeries = true) } }.padding(horizontal = 12.dp, vertical = 8.dp),
                 )
                 if (sections.isEmpty() && d.books.isNotEmpty()) Text("No books here.", color = Quiet, modifier = Modifier.padding(top = 20.dp))
-                LazyVerticalGrid(GridCells.Adaptive(150.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                LazyVerticalGrid(GridCells.Adaptive(150.dp), state = desk.grid, horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     sections.forEachIndexed { n, section ->
                         section.title?.let { t ->
                             item(key = "title:$n", span = { GridItemSpan(maxLineSpan) }) { Text(t, fontWeight = FontWeight.SemiBold, color = Indigo, modifier = Modifier.padding(top = 6.dp)) }
                         }
                         items(section.books, key = { it.id }) { b ->
-                            BookTile(books, b, d, phoneLabel(b.id, d, sending), picked == b.id, now.playing && now.book?.id == b.id, onClick = { picked = b.id }, onPlay = { desk.player.play(b.id) })
+                            ContextMenuArea(items = { desk.menu(b, d, dropbox) }) { BookTile(books, b, d, phoneLabel(b.id, d, sending), picked == b.id, desk.chosen?.contains(b.id), now.playing && now.book?.id == b.id, onClick = { if (desk.chosen != null) desk.choose(b.id) else desk.picked = b.id }, onPlay = { desk.player.play(b.id) }) }
                         }
                     }
                     item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(12.dp)) }
@@ -232,15 +311,15 @@ fun BooksPage(desk: BookDesk, dropbox: Boolean) {
             }
         }
         val b = (picked ?: now.book?.id ?: d.states.values.filter { it.status == BookStatus.PLAYING }.maxByOrNull { it.lastPlayedAt }?.id)?.let { id -> d.books.firstOrNull { it.id == id } }
-        if (b != null) key(b.id) { BookPane(desk, b, d, now, sending, dropbox, views.firstOrNull { v -> v.have.any { it.book?.id == b.id } }, today) { picked = it } }
+        if (b != null) key(b.id) { BookPane(desk, b, d, now, sending, dropbox, views.firstOrNull { v -> v.have.any { it.book?.id == b.id } }, today) }
     }
 }
 
 @Composable
-private fun BookTile(books: Books, b: Book, d: BooksData, phone: String?, picked: Boolean, playing: Boolean, onClick: () -> Unit, onPlay: () -> Unit) {
+private fun BookTile(books: Books, b: Book, d: BooksData, phone: String?, picked: Boolean, chosen: Boolean?, playing: Boolean, onClick: () -> Unit, onPlay: () -> Unit) {
     val s = d.state(b.id)
     Column(
-        Modifier.clip(RoundedCornerShape(12.dp)).background(if (picked) Soft else Color.Transparent).clickable(onClick = onClick).padding(8.dp),
+        Modifier.clip(RoundedCornerShape(12.dp)).background(if (chosen ?: picked) Soft else Color.Transparent).clickable(onClick = onClick).padding(8.dp),
     ) {
         Box {
             Cover(books, b, d.coversMade, Modifier.fillMaxWidth().aspectRatio(1f))
@@ -248,6 +327,10 @@ private fun BookTile(books: Books, b: Book, d: BooksData, phone: String?, picked
                 Modifier.align(Alignment.BottomEnd).padding(6.dp).size(34.dp).background(Indigo, CircleShape).clickable(onClick = onPlay),
                 contentAlignment = Alignment.Center,
             ) { Text(if (playing) "❚❚" else "▶", color = Color.White, fontSize = 13.sp) }
+            if (chosen != null) Box(
+                Modifier.align(Alignment.TopStart).padding(6.dp).size(26.dp).background(if (chosen) Accent else Color.White, CircleShape).border(2.dp, Accent, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) { if (chosen) Text("✓", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
         }
         if (s.status == BookStatus.PLAYING && b.durationMs > 0) {
             LinearProgressIndicator({ (s.positionMs.toFloat() / b.durationMs).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().padding(top = 6.dp).height(4.dp))
@@ -256,6 +339,30 @@ private fun BookTile(books: Books, b: Book, d: BooksData, phone: String?, picked
         Text(b.author, color = Quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(leftLabel(b, s), color = Quiet, fontSize = 12.sp, maxLines = 1)
         Text(phone ?: "PC only", color = if (phone != null) Accent else Quiet, fontSize = 11.sp, maxLines = 1)
+    }
+}
+
+/** What can be done with the books picked together. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChosenBar(desk: BookDesk, d: BooksData, chosen: Set<String>, shown: List<Book>, dropbox: Boolean) {
+    val list = d.books.filter { it.id in chosen }
+    val toSend = list.filter { !d.wanted(it.id) }
+    val onPhone = list.filter { d.wanted(it.id) }
+    FlowRow(
+        Modifier.fillMaxWidth().padding(bottom = 8.dp).background(Soft, RoundedCornerShape(12.dp)).padding(horizontal = 14.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(if (list.isEmpty()) "Click the books you want" else "${list.size} picked", fontWeight = FontWeight.SemiBold, color = Indigo, modifier = Modifier.align(Alignment.CenterVertically))
+        if (list.isNotEmpty()) {
+            fun done() { desk.chosen = null }
+            Button(onClick = { desk.setStatus(chosen, BookStatus.FINISHED); done() }) { Text("Mark as listened to") }
+            OutlinedButton(onClick = { desk.setStatus(chosen, BookStatus.NOT_STARTED); done() }) { Text("Mark as not listened to") }
+            if (dropbox && toSend.isNotEmpty()) OutlinedButton(onClick = { desk.books.wantOnPhone(toSend.map { it.id }, true); desk.syncSoon(); done() }) { Text("Send ${toSend.size} to phone, ${size(toSend.sumOf { it.bytes })}") }
+            if (onPhone.isNotEmpty()) OutlinedButton(onClick = { desk.books.wantOnPhone(onPhone.map { it.id }, false); desk.syncSoon(); done() }) { Text("Remove ${onPhone.size} from phone") }
+        }
+        if (shown.any { it.id !in chosen }) TextButton(onClick = { desk.chosen = chosen + shown.map { it.id } }) { Text("Pick all ${shown.size} shown") }
+        if (list.isNotEmpty()) TextButton(onClick = { desk.chosen = emptySet() }) { Text("Pick none") }
     }
 }
 
@@ -280,7 +387,7 @@ private fun Folders(books: Books, d: BooksData, onClose: () -> Unit) {
         val prefs by Prefs.flow.collectAsState()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(prefs.bookSeries, onCheckedChange = { on -> Prefs.change { it.copy(bookSeries = on) }; if (on) books.rescan() })
-            Text("Look up series and their new books in Audible's public catalogue. It gets the books' Audible numbers, or title and author, nothing else.", color = Quiet, fontSize = 12.sp)
+            Text("Look up series, new books and an author's other books in Audible's public catalogue. It gets the books' Audible numbers, or title and author, nothing else.", color = Quiet, fontSize = 12.sp)
         }
         if (d.locked > 0) Text("${d.locked} Audible ${if (d.locked == 1) "file is" else "files are"} still locked (.aax, .aaxc) and can't be played here.", color = Quiet, fontSize = 12.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -299,6 +406,11 @@ private fun pickFolder(): File? {
 private fun pickCsv(): File? {
     val f = FileDialog(null as Frame?, "Goodreads export (.csv)", FileDialog.LOAD).apply { file = "*.csv"; isVisible = true }
     return f.file?.let { File(f.directory, it) }
+}
+
+private fun saveCsv(): File? {
+    val f = FileDialog(null as Frame?, "Save the file for Goodreads", FileDialog.SAVE).apply { file = "books-for-goodreads.csv"; isVisible = true }
+    return f.file?.let { File(f.directory, if (it.lowercase().endsWith(".csv")) it else "$it.csv") }
 }
 
 /** The books found on the Goodreads "read" shelf: nothing is marked until it's confirmed here. */
@@ -336,17 +448,17 @@ private fun GoodreadsList(matches: List<GoodreadsMatch>, d: BooksData, onCancel:
 
 /** Every series with your books in their places. Long ones start with what you have and what's new. */
 @Composable
-private fun SeriesList(views: List<SeriesView>, d: BooksData, query: String, today: String, onOpen: (String) -> Unit, onPaper: (String, Boolean) -> Unit) {
+private fun SeriesList(desk: BookDesk, views: List<SeriesView>, d: BooksData, query: String, today: String, dropbox: Boolean) {
     var open by remember { mutableStateOf(emptySet<String>()) }
     val shown = views.filter { v -> query.isBlank() || Series.matches(v, query) }
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(state = desk.seriesList, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (shown.isEmpty()) item { Text("No series here.", color = Quiet) }
         items(shown, key = { it.id }) { v ->
             Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(12.dp)).border(1.dp, Border, RoundedCornerShape(12.dp)).padding(14.dp)) {
                 Text(v.title, fontWeight = FontWeight.SemiBold, color = Indigo)
                 Text(Series.summary(v, d.states), color = Quiet, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp))
                 val few = Series.short(v, d.notes, today, whole = v.id in open)
-                few.forEach { r -> SeriesLine(r, d, today, false, onOpen, onPaper) }
+                few.forEach { r -> SeriesLine(desk, r, d, today, false, dropbox) }
                 if (few.size < v.rows.size) TextButton(onClick = { open = open + v.id }) { Text("Show all ${v.rows.size}") }
             }
         }
@@ -355,42 +467,84 @@ private fun SeriesList(views: List<SeriesView>, d: BooksData, query: String, tod
 }
 
 @Composable
-private fun SeriesLine(r: SeriesRow, d: BooksData, today: String, current: Boolean, onOpen: (String) -> Unit, onPaper: (String, Boolean) -> Unit) {
+private fun SeriesLine(desk: BookDesk, r: SeriesRow, d: BooksData, today: String, current: Boolean, dropbox: Boolean, lead: String = r.part.orEmpty()) {
     val news = Series.news(r, today)
     val paper = Series.onPaper(r.key, d.paper, d.notes)
-    Row(
+    fun shop() { r.shop?.let { runCatching { java.awt.Desktop.getDesktop().browse(URI("https://www.audible.com/pd/${it.asin}")) } } }
+    fun paper() { desk.books.setPaper(r.key, !paper); desk.syncSoon() }
+    val menu = {
+        r.book?.let { desk.menu(it, d, dropbox) }
+            ?: listOf(ContextMenuItem("Look at it on Audible") { shop() }, ContextMenuItem(if (paper) "I don't have it on paper" else "I have it on paper") { paper() })
+    }
+    ContextMenuArea(items = menu) { Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (current) Soft else Color.Transparent)
-            .clickable { r.book?.let { onOpen(it.id) } ?: r.shop?.let { runCatching { java.awt.Desktop.getDesktop().browse(URI("https://www.audible.com/pd/${it.asin}")) } } }
+            .clickable { r.book?.let { desk.picked = it.id } ?: shop() }
             .padding(horizontal = 6.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(r.part.orEmpty(), color = Quiet, fontSize = 13.sp, modifier = Modifier.width(34.dp), maxLines = 1)
+        Text(lead, color = Quiet, fontSize = 13.sp, modifier = Modifier.width(34.dp), maxLines = 1)
         Column(Modifier.weight(1f)) {
             Text(r.title, fontSize = 13.sp, fontWeight = if (r.book != null) FontWeight.Medium else FontWeight.Normal, color = if (r.book != null) Color.Unspecified else Quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(Series.label(r, d.states, d.paper, d.notes, today), color = if (news != null) Accent else Quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(listOfNotNull(Series.label(r, d.states, d.paper, d.notes, today), r.inSeries).joinToString(" · "), color = if (news != null) Accent else Quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text(
             if (paper) "✓ Paper" else "Paper", fontSize = 11.sp, color = if (paper) Color.White else Quiet, maxLines = 1,
-            modifier = Modifier.clip(CircleShape).background(if (paper) Accent else Soft).clickable { onPaper(r.key, !paper) }.padding(horizontal = 9.dp, vertical = 3.dp),
+            modifier = Modifier.clip(CircleShape).background(if (paper) Accent else Soft).clickable { paper() }.padding(horizontal = 9.dp, vertical = 3.dp),
         )
+    } }
+}
+
+/** Everything by the author: what you have, and what else there is, newest first. */
+@Composable
+private fun AuthorTab(desk: BookDesk, b: Book, d: BooksData, today: String, dropbox: Boolean) {
+    val names = remember(b.author) { BookText.authors(b.author) }
+    var name by remember(b.author) { mutableStateOf(names.firstOrNull().orEmpty()) }
+    var found by remember(name) { mutableStateOf<AuthorBooks?>(null) }
+    var asking by remember(name) { mutableStateOf(true) }
+    LaunchedEffect(name, d.books) {
+        if (name.isEmpty()) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            found = desk.books.byAuthor(name, ask = false)
+            found = desk.books.byAuthor(name)
+        }
+        asking = false
+    }
+    val f = found
+    LazyColumn {
+        if (names.size > 1) item {
+            Row(Modifier.padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) { Picker(name, names.map { it to it }) { name = it } }
+        }
+        item {
+            val have = f?.rows.orEmpty().count { it.book != null }
+            Text(
+                when {
+                    name.isEmpty() -> "The file doesn't say who wrote it."
+                    f == null || (asking && f.rows.size == have) -> "Looking up what else there is by $name"
+                    !f.asked && !asking && f.rows.size == have -> "$name: you have $have. " + if (Prefs.value.bookSeries) "The catalogue can't be reached now." else "Looking up books is switched off under Book folders."
+                    else -> "$name: you have $have of ${f.rows.size}"
+                },
+                color = Quiet, fontSize = 13.sp, modifier = Modifier.padding(bottom = 4.dp),
+            )
+        }
+        if (f != null) items(f.rows) { r ->
+            SeriesLine(desk, r, d.copy(notes = f.notes + d.notes), today, r.book?.id == b.id, dropbox, lead = (r.shop?.releasedOn?.take(4) ?: r.book?.year?.take(4)).orEmpty())
+        }
     }
 }
 
-private enum class BookTab(val label: String) { CHAPTERS("Chapters"), SERIES("Series"), ABOUT("About"), BOOKMARKS("Bookmarks") }
+enum class BookTab(val label: String) { CHAPTERS("Chapters"), SERIES("Series"), AUTHOR("Author"), ABOUT("About"), BOOKMARKS("Bookmarks") }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BookPane(desk: BookDesk, b: Book, d: BooksData, now: BookNow, sending: Map<String, Sending>, dropbox: Boolean, series: SeriesView?, today: String, onPick: (String) -> Unit) {
+private fun BookPane(desk: BookDesk, b: Book, d: BooksData, now: BookNow, sending: Map<String, Sending>, dropbox: Boolean, series: SeriesView?, today: String) {
     val books = desk.books
     val s = d.state(b.id)
     val loaded = now.book?.id == b.id
     val at = if (loaded) now.positionMs else s.positionMs
-    var tab by remember { mutableStateOf(BookTab.CHAPTERS) }
+    var tab by remember { mutableStateOf(desk.openTab ?: BookTab.CHAPTERS) }
+    LaunchedEffect(desk.openTab) { desk.openTab?.let { tab = it; desk.openTab = null } }
     var more by remember { mutableStateOf(false) }
-    fun status(to: BookStatus) {
-        if (loaded && to != BookStatus.PLAYING) desk.player.close()
-        books.setStatus(b.id, to)
-        desk.syncSoon()
-    }
+    fun status(to: BookStatus) = desk.setStatus(b.id, to)
     fun jump(ms: Long) {
         if (!loaded) desk.player.play(b.id) else if (!now.playing) desk.player.toggle()
         desk.player.seekTo(ms)
@@ -402,7 +556,7 @@ private fun BookPane(desk: BookDesk, b: Book, d: BooksData, now: BookNow, sendin
             Column {
                 Text(b.title, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 b.subtitle?.let { Text(it, fontSize = 12.sp, color = Quiet, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                Text(b.author, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(b.author, fontSize = 13.sp, color = Accent, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { tab = BookTab.AUTHOR })
                 if (b.narrator.isNotBlank()) Text("Read by ${b.narrator}", color = Quiet, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 b.seriesLabel?.let { Text(it, color = Quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
@@ -426,13 +580,13 @@ private fun BookPane(desk: BookDesk, b: Book, d: BooksData, now: BookNow, sendin
                     DropdownMenuItem(text = { Text(if (paper) "I don't have it on paper" else "I have it on paper") }, onClick = { more = false; books.setPaper(b.id, !paper); desk.syncSoon() })
                     DropdownMenuItem(text = { Text("Open its folder") }, onClick = {
                         more = false
-                        runCatching { books.files(b.id).firstOrNull()?.parentFile?.let { java.awt.Desktop.getDesktop().open(it) } }
+                        desk.openFolder(b.id)
                     })
                 }
             }
         }
         PhoneBox(desk, b, d, sending, dropbox)
-        Row(Modifier.padding(top = 12.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(Modifier.padding(top = 12.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             BookTab.entries.filter { it != BookTab.SERIES || series != null }.forEach { t -> Pill(t.label, t == tab) { tab = t } }
         }
         when (tab) {
@@ -455,8 +609,9 @@ private fun BookPane(desk: BookDesk, b: Book, d: BooksData, now: BookNow, sendin
             }
             BookTab.SERIES -> if (series != null) LazyColumn {
                 item { Text("${series.title}: ${Series.summary(series, d.states)}", color = Quiet, fontSize = 13.sp, modifier = Modifier.padding(bottom = 4.dp)) }
-                items(series.rows) { r -> SeriesLine(r, d, today, r.book?.id == b.id, onPick) { key, on -> books.setPaper(key, on); desk.syncSoon() } }
+                items(series.rows) { r -> SeriesLine(desk, r, d, today, r.book?.id == b.id, dropbox) }
             }
+            BookTab.AUTHOR -> AuthorTab(desk, b, d, today, dropbox)
             BookTab.ABOUT -> Column(Modifier.verticalScroll(rememberScrollState())) {
                 val about = remember(b.id) { b.about?.let { HtmlText.toMarkdown(it) }.orEmpty() }
                 Text(about.ifBlank { "The file has no description." }, fontSize = 13.sp, color = if (about.isBlank()) Quiet else Color.Unspecified)

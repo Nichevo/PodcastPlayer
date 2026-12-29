@@ -56,3 +56,5 @@ tasks.withType<Jar> {
     manifest { attributes["Implementation-Version"] = appVersion }
 }
 
+
+tasks.withType<Test> { testLogging.showStandardStreams = true }

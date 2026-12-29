@@ -50,6 +50,26 @@ object Goodreads {
         }
     }
 
+    /**
+     * The books of yours that are finished and, as far as [goodreads] tells, not on the "read" shelf
+     * there. Without an export to compare with, that's every finished one.
+     */
+    fun missing(library: List<Book>, states: Map<String, BookState>, goodreads: List<GoodreadsBook>): List<Book> {
+        val there = match(library, goodreads).map { it.book.id }.toSet()
+        return library.filter { states[it.id]?.status == BookStatus.FINISHED && it.id !in there }.distinctBy { BookText.sortKey(it.title) + "|" + BookText.surname(it.author) }
+    }
+
+    /** A file for Goodreads' "Import books", with [day] giving yyyy/MM/dd for a time. */
+    fun export(books: List<Book>, states: Map<String, BookState>, day: (Long) -> String): String {
+        fun cell(s: String) = "\"" + s.replace("\"", "\"\"").replace('\n', ' ') + "\""
+        val rows = books.map { b ->
+            val authors = BookText.authors(b.author)
+            listOf(b.title, authors.firstOrNull().orEmpty(), authors.drop(1).joinToString(", "), "", "", "Audiobook", b.year?.take(4).orEmpty(), states[b.id]?.finishedAt?.let(day).orEmpty(), "read", "read")
+        }
+        val head = listOf("Title", "Author", "Additional Authors", "ISBN", "ISBN13", "Binding", "Year Published", "Date Read", "Bookshelves", "Exclusive Shelf")
+        return (listOf(head) + rows).joinToString("\r\n", postfix = "\r\n") { row -> row.joinToString(",") { cell(it) } }
+    }
+
     /** Comma-separated values with quotes, which may hold commas, line breaks and doubled quotes. */
     internal fun rows(text: String): List<List<String>> {
         val out = ArrayList<List<String>>()

@@ -69,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.podcastplayer.core.books.BookHistory
 import app.podcastplayer.core.audio.NamedVoices
 import app.podcastplayer.core.audio.PeopleTranscript
 import app.podcastplayer.core.export.HtmlText
@@ -309,6 +310,8 @@ fun PlayerApp(
                             onRetry = { statsData.refreshSoon(); sync.soon() },
                             onOpenEpisode = ::openFromStats,
                             onOpenRecap = { recapYear = it },
+                            books = remember(bookData.books, bookData.states, bookData.days, bookData.phoneDays) { BookHistory(bookData.books, bookData.states, bookData.days + bookData.phoneDays) },
+                            onOpenBook = { desk.picked = it; tab = Tab.AUDIOBOOKS },
                         )
                     }
                     Tab.PROCESSING -> Column(Modifier.fillMaxSize()) { processing() }
