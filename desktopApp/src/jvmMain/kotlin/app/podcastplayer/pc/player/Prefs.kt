@@ -59,6 +59,8 @@ data class PlayerPrefs(
     val booksBySeries: Boolean = false,
     /** Ask Audible's public catalogue which series the books belong to, and what's new in them. */
     val bookSeries: Boolean = true,
+    /** Ask Open Library, a free catalogue, for the authors, page counts, covers and genres your books don't give. */
+    val bookDetails: Boolean = true,
     /** The Library and Ebooks pages as they were left. */
     val libraryView: LibraryView = LibraryView(),
     val ebooksView: LibraryView = LibraryView(picked = emptyMap()),

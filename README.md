@@ -73,7 +73,10 @@ platforms can reuse the core later.
 - **Filters** with counts (status, form, series, length, stars, genre, shelf, author, year read,
   folder), two sort orders, groups, covers or a table, and views you save by name.
 - **Read next**: one list in your order for books you have and books to buy. Add one by typing or by
-  pasting a link. It stays when you buy it and leaves when you've read it.
+  pasting a link, or load a whole list from a `.csv`. It stays when you buy it and leaves when you've read it.
+- **Missing details** (author, pages, year, genres, series, cover, what it's about) are looked up in Open
+  Library. It asks when it isn't sure which book it is, and you can change anything by hand.
+- **Kindle**: Amazon has no way in for other apps, so you save your Kindle library or wish list as a web page and the app reads that.
 - **Ebooks** has a page of its own, from the same folders as the audiobooks: EPUB, PDF and Kindle
   files. They open in the program Windows has for them. See
   [docs/PC-HELPER.md](docs/PC-HELPER.md#library-ebooks-and-read-next).

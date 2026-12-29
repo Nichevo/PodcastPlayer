@@ -401,6 +401,10 @@ internal fun BookFolders(books: Books, shelves: Shelves, d: BooksData, onClose: 
             Checkbox(prefs.bookSeries, onCheckedChange = { on -> Prefs.change { it.copy(bookSeries = on) }; if (on) books.rescan() })
             Text("Look up series, new books and an author's other books in Audible's public catalogue. It gets the books' Audible numbers, or title and author, nothing else.", color = Quiet, fontSize = 12.sp)
         }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(prefs.bookDetails, onCheckedChange = { on -> Prefs.change { it.copy(bookDetails = on) } })
+            Text("Look up what your books don't say (author, pages, year, genre, cover, description) in Open Library, a free catalogue. It gets the title and author, or the ISBN, nothing else.", color = Quiet, fontSize = 12.sp)
+        }
         if (d.locked > 0) Text("${d.locked} Audible ${if (d.locked == 1) "file is" else "files are"} still locked (.aax, .aaxc) and can't be played here.", color = Quiet, fontSize = 12.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { pickFolder()?.let { books.addFolder(it) } }) { Text("Add a folder") }
@@ -415,8 +419,8 @@ private fun pickFolder(): File? {
     return if (c.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) c.selectedFile else null
 }
 
-internal fun pickCsv(title: String = "Goodreads export (.csv)"): File? {
-    val f = FileDialog(null as Frame?, title, FileDialog.LOAD).apply { file = "*.csv"; isVisible = true }
+internal fun pickCsv(title: String = "Goodreads export (.csv)", files: String = "*.csv"): File? {
+    val f = FileDialog(null as Frame?, title, FileDialog.LOAD).apply { file = files; isVisible = true }
     return f.file?.let { File(f.directory, it) }
 }
 

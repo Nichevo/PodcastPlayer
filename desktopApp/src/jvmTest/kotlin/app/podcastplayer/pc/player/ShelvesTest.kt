@@ -123,7 +123,7 @@ class ShelvesTest {
         books.keepGoodreads(Goodreads.parse("Title,Author,Exclusive Shelf,My Rating,Date Read\nThe Salt Road,Mara Ellison,read,4,2024/05/06\nNine Winters,J. K. Arden,to-read,0,\n")!!)
         val asked = ArrayList<String>()
         val scope = CoroutineScope(Dispatchers.Default)
-        fun open() = Shelves(books, { asked += it; """{"docs":[{"title":"Cold Station","author_name":["Leo Strand"],"first_publish_year":2020},{"title":"Nine Winters","author_name":["J. K. Arden"]}]}""" }) { LocalDate.of(2026, 12, 29) }.also { it.start(scope) }
+        fun open() = Shelves(books, { asked += it; """{"docs":[{"title":"Cold Station","author_name":["Leo Strand"],"first_publish_year":2020},{"title":"Nine Winters","author_name":["J. K. Arden"]}]}""" }, today = { LocalDate.of(2026, 12, 29) }).also { it.start(scope) }
         fun Shelves.until(what: String, ok: (ShelvesData) -> Boolean): ShelvesData {
             repeat(200) { if (ok(data.value)) return data.value; Thread.sleep(25) }
             throw AssertionError("$what: ${data.value}")
@@ -181,6 +181,96 @@ class ShelvesTest {
             s.removeNext(cold.first.at)
             d = s.until("off the list") { it.next.isEmpty() }
             assertEquals(ReadStatus.READ, d.books.single { it.title == "Cold Station" }.status)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun aFileTellsMoreThanItsName() {
+        val f = epub("Ann Lee/Home/x.epub", "<dc:title>Home</dc:title>", mapOf("OEBPS/a1.xhtml" to "<html><head><title>978-0-00-000000-2</title></head><body><p>By <b>Ann</b> Lee</p><p>ISBN 978-0-441-17271-9, phone 978 123 456 7890</p></body></html>"))
+        val h = EbookScan.hints(f)
+        assertEquals(listOf("9780441172719"), h.isbns)
+        assertTrue("Ann Lee" in h.words)
+        val pdf = File(dir, "final2.pdf").also { it.writeText("%PDF-1.4\n1 0 obj <</Author (Bo \\(B.\\) Ray) /Title (Harbour)>>\n<dc:creator><rdf:Seq><rdf:li>Bo Ray</rdf:li></rdf:Seq></dc:creator>") }
+        assertTrue("Bo Ray" in EbookScan.hints(pdf).words && "Harbour" in EbookScan.hints(pdf).words)
+    }
+
+    /** What the files don't say is looked up once, asked about when it isn't sure, and yours to change. */
+    @Test fun missingDetailsAreFilledIn() {
+        assertTrue("build" in AppFiles.dir.path, "not in the real folder: ${AppFiles.dir}")
+        AppFiles.dir.deleteRecursively()
+        AppFiles.dir.mkdirs()
+        val folder = File(dir, "loose").also { it.mkdirs() }
+        listOf("Ann Lee/Home.pdf", "Lamps.pdf", "Tides.pdf", "The Long Way Over Water.pdf").forEach { n -> File(folder, n).also { it.parentFile.mkdirs(); it.writeText("%PDF $n") } }
+        Prefs.change { it.copy(bookFolders = listOf(folder.path)) }
+        val books = Books()
+        fun doc(t: String, a: String, n: Int, p: Int, cover: Int) = """{"key":"/works/OL${cover}W","title":"$t","author_name":["$a"],"edition_count":$n,"number_of_pages_median":$p,"cover_i":$cover,"first_publish_year":1990,"subject":["Fantasy"]}"""
+        val asked = java.util.Collections.synchronizedList(ArrayList<String>())
+        var down = true
+        val shelves = Shelves(books, { u ->
+            asked += u
+            if (down) throw java.io.IOException("HTTP 503")
+            when {
+                "title=Home&" in u -> """{"docs":[${doc("Home", "Ann Lee", 3, 210, 1)},${doc("Home", "Bo Ray", 9, 400, 2)}]}"""
+                "title=Lamps&" in u -> """{"docs":[${doc("Lamps", "Ann Lee", 3, 99, 3)},${doc("Lamps", "Cy Orr", 9, 88, 4)}]}"""
+                "title=Tides&" in u -> throw java.io.IOException("HTTP 422")
+                "Water" in u -> """{"docs":[${doc("The Long Way Over Water", "Dee Fox", 3, 321, 5)}]}"""
+                "/works/" in u -> """{"description":{"value":"About it"}}"""
+                else -> "{}"
+            }
+        }, getBytes = { if ("/id/5-" in it) throw java.io.IOException("HTTP 404") else picture() }, pause = 0)
+        val scope = CoroutineScope(Dispatchers.Default)
+        fun until(what: String, ok: (ShelvesData) -> Boolean): ShelvesData {
+            repeat(200) { if (ok(shelves.data.value)) return shelves.data.value; Thread.sleep(25) }
+            throw AssertionError("$what: ${shelves.data.value}")
+        }
+        fun book(t: String) = shelves.data.value.books.single { it.title == t }
+        try {
+            shelves.start(scope)
+            shelves.scan()
+            until("four files") { it.have == 4 }
+            // The catalogue is away: nothing is taken as an answer.
+            assertFalse(shelves.fillIn())
+            assertEquals(3, asked.size)
+            down = false
+            assertTrue(shelves.fillIn())
+            until("filled in") { x -> x.books.any { it.author == "Dee Fox" } && x.unsure.size == 1 }
+            assertEquals(listOf<Any?>("Ann Lee", 210, "1990", listOf("Fantasy"), "About it"), book("Home").let { listOf(it.author, it.pages, it.year, it.genres, it.about) })
+            assertTrue(shelves.covers(book("Home"), small = true).any { it.exists() })
+            assertEquals("", book("Tides").author)
+            // Looked up once.
+            asked.clear()
+            shelves.fillIn()
+            assertEquals(emptyList(), asked.toList())
+
+            val (lamps, maybe) = shelves.data.value.unsure.single()
+            shelves.setStars(lamps, 4)
+            shelves.take(lamps, maybe.first())
+            until("the one you said") { it.unsure.isEmpty() && it.books.any { b -> b.author == "Cy Orr" } }
+            assertEquals(listOf<Any?>(4, 88), book("Lamps").let { listOf(it.stars, it.pages) })
+
+            shelves.fix(book("Tides"), "Tides of Home", "Eli Moss", "Harbour", "2", "1970", "")
+            until("put right") { x -> x.books.any { it.title == "Tides of Home" } }
+            assertEquals(listOf<Any?>("Eli Moss", "Harbour, book 2", "1970", null), book("Tides of Home").let { listOf(it.author, it.seriesLabel, it.year, it.pages) })
+            // Only its name was kept from Home's pages, not a new page count.
+            shelves.fix(book("Home"), "Home", "Ann Lee", "", "", "1990", "215")
+            until("pages") { x -> x.books.any { it.pages == 215 } }
+            assertEquals("Ann Lee", book("Home").author)
+
+            // A list for Read next: one you've read isn't put on, a link waits for its name.
+            shelves.setStatus(listOf(book("Lamps")), ReadStatus.READ)
+            until("read") { x -> x.books.any { it.status == ReadStatus.READ } }
+            val list = app.podcastplayer.core.books.LibraryFiles.wanted("Title,Author,When,Link\nLamps,Cy Orr,,\nHome,Ann Lee,Later,\n,,,https://www.amazon.com/dp/B000000001\n")!!
+            assertEquals(3, shelves.addWanted(list))
+            assertEquals(0, shelves.addWanted(list))
+            val d = until("two on it") { it.next.size == 2 }
+            assertEquals(listOf("Home" to true, "" to false), d.next.map { (n, l) -> n.title to (l?.have == true) })
+            shelves.nameNext(d.next.last().first.at, "Lanterns")
+            until("named") { it.next.last().second?.title == "Lanterns" }
+            assertEquals("1 book on the wish list, 1 new on Read next.", shelves.addAmazon("""<a id="itemName_1" title="Moss" href="/dp/B000000002/">Moss</a><span id="item-byline-1">by Eli Moss (Kindle Edition)</span>"""))
+            assertEquals("1 book read from your Kindle library.", shelves.addAmazon("""<div id="title-B000000003"><p>Harbour Lights</p></div><div id="author-B000000003"><p>Eli Moss</p></div>"""))
+            until("on the Kindle") { x -> x.books.any { it.title == "Harbour Lights" && BookForm.KINDLE in it.forms } }
+            assertNull(shelves.addAmazon("<html></html>"))
         } finally {
             scope.cancel()
         }

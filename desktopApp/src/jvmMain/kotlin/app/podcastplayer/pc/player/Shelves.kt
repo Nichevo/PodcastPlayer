@@ -1,16 +1,22 @@
 package app.podcastplayer.pc.player
 
+import app.podcastplayer.core.books.AmazonPage
 import app.podcastplayer.core.books.BookForm
 import app.podcastplayer.core.books.BookLibrary
 import app.podcastplayer.core.books.BookLink
+import app.podcastplayer.core.books.BookName
 import app.podcastplayer.core.books.BookNotes
 import app.podcastplayer.core.books.BookText
+import app.podcastplayer.core.books.Catalogue
 import app.podcastplayer.core.books.Ebook
+import app.podcastplayer.core.books.FoundBookDetails
 import app.podcastplayer.core.books.GoodreadsBook
 import app.podcastplayer.core.books.LibraryBook
 import app.podcastplayer.core.books.LibraryFiles
 import app.podcastplayer.core.books.LibrarySources
 import app.podcastplayer.core.books.ListedBook
+import app.podcastplayer.core.books.LookFor
+import app.podcastplayer.core.books.LookedUp
 import app.podcastplayer.core.books.NextBook
 import app.podcastplayer.core.books.ReadStatus
 import app.podcastplayer.core.books.Reading
@@ -22,6 +28,7 @@ import app.podcastplayer.core.util.ZoneOffsets
 import app.podcastplayer.pc.AppFiles
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -37,6 +44,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import java.io.File
+import java.io.IOException
 import java.net.URLEncoder
 import java.time.LocalDate
 import java.util.TimeZone
@@ -58,6 +66,10 @@ data class ShelvesData(
     /** The folders each book's files are in, by [LibraryBook.id]. */
     val where: Map<String, Set<String>> = emptyMap(),
     val scanning: String? = null,
+    /** How far looking up what's missing has come: "12 of 640". */
+    val looking: String? = null,
+    /** Books without an author, with the ones they may be. */
+    val unsure: List<Pair<LibraryBook, List<FoundBookDetails>>> = emptyList(),
     val coversMade: Int = 0,
     /** False until the books have been put together once. */
     val ready: Boolean = false,
@@ -74,7 +86,7 @@ data class FoundBook(val title: String, val author: String, val year: String? = 
  * The library: every book you have in any form, and the ones on Goodreads without a copy. It finds
  * the ebooks in the same folders as the audiobooks, and keeps what you say about a book.
  */
-class Shelves(private val books: Books, private val get: (String) -> String = Net::text, private val today: () -> LocalDate = LocalDate::now) {
+class Shelves(private val books: Books, private val get: (String) -> String = Net::text, private val today: () -> LocalDate = LocalDate::now, private val getBytes: (String) -> ByteArray = Net::bytes, /** Between two questions to the catalogue. */ private val pause: Long = 1_000) {
     @Serializable
     private data class Cached(val folder: String, val path: String, val bytes: Long, val modifiedAt: Long, /** When it was first seen here. */ val foundAt: Long, val book: Ebook)
 
@@ -86,10 +98,17 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         val notes: Map<String, BookNotes> = emptyMap(),
         val same: Map<String, Boolean> = emptyMap(),
         val next: List<NextBook> = emptyList(),
+        /** Titles and authors you put right, by the key they had. */
+        val named: Map<String, BookName> = emptyMap(),
         val views: List<SavedView> = emptyList(),
         /** Files found after this are "new". */
         val lookedAt: Long = 0,
     )
+
+    @Serializable private data class DetailsFile(val books: Map<String, LookedUp> = emptyMap())
+
+    private val detailsFile get() = File(AppFiles.dir, "book-details.json")
+    private val details = MutableStateFlow(runCatching { SyncFiles.json.decodeFromString(DetailsFile.serializer(), detailsFile.readText()) }.getOrDefault(DetailsFile()).books)
 
     private val cacheFile get() = File(AppFiles.dir, "ebook-files.json")
     private val savedFile get() = File(AppFiles.dir, "library-books.json")
@@ -121,11 +140,11 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
 
     fun start(scope: CoroutineScope) {
         scope.launch(Dispatchers.Default) {
-            combine(books.data.map(::audioSide).distinctUntilChanged(), books.goodreadsList, saved, cache) { audio, goodreads, s, c -> { put(audio, goodreads, s, c) } }.collectLatest { it() }
+            combine(books.data.map(::audioSide).distinctUntilChanged(), books.goodreadsList, saved, cache, details) { audio, goodreads, s, c, more -> { put(audio, goodreads, s, c, more) } }.collectLatest { it() }
         }
     }
 
-    private fun put(audio: AudioSide, goodreads: List<GoodreadsBook>, s: Saved, c: CacheFile) {
+    private fun put(audio: AudioSide, goodreads: List<GoodreadsBook>, s: Saved, c: CacheFile, more: Map<String, LookedUp>) {
         val folders = books.folders()
         val files = c.files.filter { it.folder in folders }
         val b = books.data.value
@@ -137,8 +156,8 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
             // One file in two folders is one copy to read, but both folders have it.
             ebooks = files.map { it.book }.distinctBy { it.id }.map(::turned), audio = audio.books, listed = s.listed, goodreads = goodreads,
             // One that was taken off is kept as the name of a book you have or read, if it is one.
-            next = s.next.filter { !it.off || BookLibrary.key(it.title, it.author) in s.notes }, states = b.states,
-            onPaper = audio.books.map { it.id }.filter { Series.onPaper(it, b.paper, b.notes) }.toSet(), firstHeard = audio.first, notes = s.notes, same = s.same, zone = zone,
+            next = s.next.filter { it.title.isNotBlank() && (!it.off || BookLibrary.key(it.title, it.author) in s.notes) }, states = b.states,
+            onPaper = audio.books.map { it.id }.filter { Series.onPaper(it, b.paper, b.notes) }.toSet(), firstHeard = audio.first, notes = s.notes, same = s.same, named = s.named, details = more.mapNotNull { (k, l) -> l.found?.let { k to it } }.toMap(), zone = zone,
         ))
         val ebookFolders = files.groupBy({ it.book.id }, { it.folder })
         val audioFolders = audio.books.associate { a -> a.id to books.files(a.id).firstOrNull()?.path.orEmpty().let { p -> folders.filter { File(p).startsWith(File(it)) }.maxByOrNull { it.length } } }
@@ -147,8 +166,11 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
             val here = files.filter { it.folder == f }
             FolderCount(here.map { it.book.id }.distinct().size, audioFolders.values.count { it == f }, here.count { it.foundAt > maxOf(s.lookedAt, c.first[f] ?: Long.MAX_VALUE) }, c.last[f] ?: 0)
         }
+        val unsure = r.books.filter { it.author.isBlank() }.mapNotNull { b -> b.keys.firstNotNullOfOrNull { more[it] }?.takeIf { !it.no && it.maybe.isNotEmpty() }?.let { b to it.maybe } }
+        // Two lines that turn out to be one book are one line.
+        val next = s.next.filter { !it.off }.map { it to r.next[it.at] }.filter { (n, l) -> !BookLibrary.finished(n, l) }.distinctBy { (n, l) -> l?.id ?: n.at }
         _data.update { d ->
-            d.copy(books = r.books, asks = r.asks, next = s.next.filter { !it.off }.map { it to r.next[it.at] }.filter { (n, l) -> !BookLibrary.finished(n, l) }, views = s.views, folders = counts, where = where, ready = true, goodreads = goodreads.size)
+            d.copy(unsure = unsure, books = r.books, asks = r.asks, next = next, views = s.views, folders = counts, where = where, ready = true, goodreads = goodreads.size)
         }
     }
 
@@ -160,7 +182,7 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
     fun file(e: Ebook): File? = cache.value.files.filter { it.book.id == e.id }.map { File(it.folder, it.path) }.let { l -> l.firstOrNull { it.exists() } ?: l.firstOrNull() }
 
     /** The pictures to try for a book, best first. */
-    fun covers(b: LibraryBook, small: Boolean): List<File> = b.ebooks.map { books.cover(it.id, small) } + b.audio.map { books.cover(it.id, small) }
+    fun covers(b: LibraryBook, small: Boolean): List<File> = b.ebooks.map { books.cover(it.id, small) } + b.audio.map { books.cover(it.id, small) } + listOfNotNull(b.cover?.let { books.cover("found-$it", small) })
 
     // ---------- Finding the files ----------
 
@@ -257,6 +279,120 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
 
     fun answer(q: SameBook, same: Boolean) = save { it.copy(same = it.same + (q.question to same)) }
 
+    // ---------- What the books don't say themselves ----------
+
+    /** Looks up what's missing in the background, now and then, for as long as the app is open. */
+    fun startLooking(scope: CoroutineScope) {
+        scope.launch(Dispatchers.IO) {
+            while (true) {
+                delay(20_000)
+                val well = !Prefs.value.bookDetails || !data.value.ready || data.value.scanning != null || runCatching { fillIn { Prefs.value.bookDetails } }.getOrDefault(false)
+                _data.update { it.copy(looking = null) }
+                if (!well) delay(15 * 60_000)
+            }
+        }
+    }
+
+    private fun covered(b: LibraryBook) = covers(b, small = true).any { it.exists() }
+    private fun said(b: LibraryBook, m: Map<String, LookedUp> = details.value) = b.keys.firstNotNullOfOrNull { m[it] }
+
+    /** The books that miss something and haven't been looked up, those without an author first. */
+    private fun toLookUp(): List<LibraryBook> {
+        val now = System.currentTimeMillis()
+        val d = _data.value
+        val next = d.next.mapNotNull { it.second }
+        val wanted = next.map { it.id }.toSet()
+        return (d.books + next).distinctBy { it.id }.filter { b ->
+            val l = said(b)
+            // New books get into the catalogue later: ones that weren't there are tried again.
+            (l == null || l.found == null && l.maybe.isEmpty() && !l.no && now - l.at > AGAIN) && (b.author.isBlank() || b.pages == null || b.year == null || b.genres.isEmpty() || !covered(b))
+        }.sortedBy { b -> if (b.author.isBlank()) 0 else if (b.id in wanted) 1 else if (b.have) 2 else 3 }
+    }
+
+    /** False if some couldn't be looked up: they're tried again later. */
+    internal fun fillIn(go: () -> Boolean = { true }): Boolean {
+        val todo = toLookUp()
+        val known = _data.value.books.flatMap { BookText.authors(it.author) }.map(BookText::plain).filter { ' ' in it }.toSet()
+        val new = HashMap<String, LookedUp>()
+        var kept = System.currentTimeMillis()
+        fun keep() { if (new.isNotEmpty()) keepDetails { it + new }; new.clear(); kept = System.currentTimeMillis() }
+        var failed = 0
+        var missed = 0
+        try {
+            todo.forEachIndexed { i, b ->
+                if (!go()) return true
+                _data.update { it.copy(looking = "${i + 1} of ${todo.size}") }
+                val hints = if (b.author.isBlank()) b.ebooks.firstNotNullOfOrNull { file(it)?.takeIf(File::exists) }?.let(EbookScan::hints) else null
+                val l = runCatching { Catalogue.look(LookFor(b.title, b.author, listOfNotNull(b.isbn) + hints?.isbns.orEmpty(), hints?.words.orEmpty()), known, System.currentTimeMillis(), ::ask) }.getOrNull()
+                if (l == null) { missed++; if (++failed == 3) return false } else {
+                    failed = 0
+                    val f = l.found
+                    // A picture and a page count do without a description, if that can't be had now.
+                    new[b.id] = if (f?.key == null || b.about != null) l else l.copy(found = f.copy(about = runCatching { Thread.sleep(pause); Catalogue.about(get("https://openlibrary.org${f.key}.json")) }.getOrNull()))
+                    if (!covered(b)) l.found?.cover?.let(::fetchCover)
+                    // The page is put together again each time: not at every book.
+                    if (System.currentTimeMillis() - kept > 15_000) keep()
+                }
+            }
+        } finally { keep() }
+        // Covers that couldn't be fetched before.
+        for (b in _data.value.books + _data.value.next.mapNotNull { it.second }) { val c = said(b)?.found?.cover ?: continue; if (!go()) break; if (c !in noCover && !covered(b)) fetchCover(c) }
+        return missed == 0
+    }
+
+    private fun ask(q: Map<String, String>): String {
+        Thread.sleep(pause)
+        val words = (q + mapOf("limit" to "10", "fields" to Catalogue.FIELDS)).entries.joinToString("&") { (k, v) -> "$k=" + URLEncoder.encode(v, Charsets.UTF_8) }
+        val url = "https://openlibrary.org/search.json?$words"
+        return try { get(url) } catch (e: IOException) {
+            // A dropped line is worth another try; "no" from the server isn't.
+            if (!e.message.orEmpty().startsWith("HTTP ")) { Thread.sleep(3 * pause); return get(url) }
+            // It won't look for a title of two letters; that's an answer too.
+            if (Regex("HTTP 4(00|04|22)").matches(e.message.orEmpty())) "{}" else throw e
+        }
+    }
+
+    private val noCover = HashSet<Long>()
+
+    private fun fetchCover(id: Long) {
+        val small = books.cover("found-$id", small = true)
+        if (small.exists() || id in noCover) return
+        if (runCatching { EbookScan.cover(getBytes(Catalogue.cover(id)), books.cover("found-$id"), small) }.getOrDefault(false)) _data.update { it.copy(coversMade = it.coversMade + 1) } else noCover += id
+    }
+
+    @Synchronized
+    private fun keepDetails(change: (Map<String, LookedUp>) -> Map<String, LookedUp>) {
+        val next = change(details.value)
+        AppFiles.writeAtomic(detailsFile, SyncFiles.json.encodeToString(DetailsFile.serializer(), DetailsFile(next)))
+        details.value = next
+    }
+
+    /** "It's this one": the book gets its name and what else is known. */
+    fun take(b: LibraryBook, f: FoundBookDetails) {
+        keepDetails { it - b.keys + (b.id to LookedUp(System.currentTimeMillis(), f)) }
+        rename(b, f.title, f.author)
+        thread(isDaemon = true, name = "book-cover") { if (!covered(b)) f.cover?.let(::fetchCover) }
+    }
+
+    fun noneOfThese(b: LibraryBook) = keepDetails { it - b.keys + (b.id to LookedUp(System.currentTimeMillis(), no = true)) }
+
+    private fun rename(b: LibraryBook, title: String, author: String) = save { s -> s.copy(named = s.named + b.keys.associateWith { BookName(title.trim(), author.trim()) }) }
+
+    /** Facts put right by hand. Only what differs from [b] is kept as your word. */
+    fun fix(b: LibraryBook, title: String, author: String, series: String, part: String, year: String, pages: String) {
+        val named = title.isNotBlank() && (title.trim() != b.title || author.trim() != b.author)
+        note(listOf(b)) { _, n ->
+            n.copy(
+                series = if (series.trim() == b.series.orEmpty() && part.trim() == b.seriesPart.orEmpty()) n.series else series.trim(), part = if (series.trim() == b.series.orEmpty() && part.trim() == b.seriesPart.orEmpty()) n.part else part.trim(),
+                year = if (year.trim() == b.year.orEmpty()) n.year else year.trim(), pages = if (pages.trim() == b.pages?.toString().orEmpty()) n.pages else pages.trim().toIntOrNull() ?: 0,
+            )
+        }
+        if (!named) return
+        rename(b, title, author)
+        // Under its right name it may be found.
+        keepDetails { it - b.keys }
+    }
+
     fun saveView(v: SavedView) = save { s -> s.copy(views = s.views.filter { it.name != v.name } + v) }
     fun removeView(name: String) = save { s -> s.copy(views = s.views.filter { it.name != name }) }
 
@@ -267,7 +403,34 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         return list.size
     }
 
+    /** Reads a page saved from Amazon: the Kindle library, or a wish list for Read next. Says what it found, or null if it's neither. */
+    fun addAmazon(html: String): String? {
+        val page = AmazonPage.parse(html) ?: return null
+        fun n(i: Int) = if (i == 1) "1 book" else "$i books"
+        if (page.kindle) {
+            save { s -> s.copy(listed = LibraryFiles.add(s.listed, page.books.map { ListedBook(it.title, it.author, BookForm.KINDLE, asin = it.asin) })) }
+            return "${n(page.books.size)} read from your Kindle library."
+        }
+        val new = addWanted(page.books.map { NextBook(0, it.title, it.author, isbn = it.link?.let { l -> BookLink.parse(l).isbn }, link = it.link) })
+        return "${n(page.books.size)} on the wish list, $new new on Read next." + if (page.others > 0) " ${page.others} other things on it were left out." else ""
+    }
+
     // ---------- Read next ----------
+
+    /** Adds a whole list, and says how many are new on it. One that was on it before, or that you've read, isn't put on again. */
+    @Synchronized
+    fun addWanted(list: List<NextBook>): Int {
+        val before = saved.value.next
+        var at = maxOf(System.currentTimeMillis(), (before.maxOfOrNull { it.at } ?: 0) + 1)
+        fun name(n: NextBook) = if (n.title.isBlank()) n.link.orEmpty() else BookLibrary.key(n.title, n.author)
+        val there = (before.map(::name) + before.mapNotNull { it.link }).toMutableSet()
+        val new = list.filter { n -> n.link !in there && there.add(name(n)) }.map { it.copy(at = at++, addedOn = day()) }
+        save { s -> s.copy(next = s.next + new) }
+        return new.size
+    }
+
+    /** Says which book a line is that came as a link only. */
+    fun nameNext(at: Long, title: String) = changeNext(at) { it.copy(title = title.trim()) }
 
     @Synchronized
     fun addNext(list: List<FoundBook>, later: Boolean, link: String? = null) = save { s ->
@@ -312,4 +475,6 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
 
     /** What to look for when a link is pasted: its ISBN, or the title in it. Null if it says neither. */
     fun fromLink(link: String): String? = BookLink.parse(link).let { it.isbn ?: it.title }
+
+    private companion object { const val AGAIN = 90L * 24 * 3600 * 1000 }
 }

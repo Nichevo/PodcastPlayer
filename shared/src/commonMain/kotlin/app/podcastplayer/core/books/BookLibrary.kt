@@ -66,7 +66,16 @@ data class BookNotes(
     /** 1 to 5, or 0 for none after all. */
     val stars: Int? = null,
     val review: String? = null,
+    /** Facts put right by hand. Empty text and 0 mean "none", whatever the others say. */
+    val series: String? = null,
+    val part: String? = null,
+    val year: String? = null,
+    val pages: Int? = null,
 )
+
+/** What a book is called, where its file or list has it wrong or leaves it out. */
+@Serializable
+data class BookName(val title: String, val author: String)
 
 /** A book you want to read, whether you have it or still have to buy it. */
 @Serializable
@@ -120,6 +129,10 @@ data class LibraryBook(
     val wanted: Boolean = false,
     /** NEXT, STARTED or ALONE (see [LibraryShelf]). */
     val place: Set<String> = emptySet(),
+    /** The number of its cover in Open Library, if it was found there. */
+    val cover: Long? = null,
+    /** The catalogue filled something in that nobody else knew. */
+    val filledIn: Boolean = false,
 ) {
     val have: Boolean get() = forms.isNotEmpty()
     val seriesLabel: String? get() = series?.let { s -> seriesPart?.let { "$s, book $it" } ?: s }
@@ -150,6 +163,10 @@ data class LibrarySources(
     val notes: Map<String, BookNotes> = emptyMap(),
     /** Answers to "is this the same book?", by [SameBook.question]. */
     val same: Map<String, Boolean> = emptyMap(),
+    /** What the catalogue said, by [BookLibrary.key]. It only fills holes. */
+    val details: Map<String, FoundBookDetails> = emptyMap(),
+    /** Titles and authors put right by hand, by the key they had. */
+    val named: Map<String, BookName> = emptyMap(),
     val zone: ZoneOffsets = ZoneOffsets.UTC,
 )
 
@@ -160,11 +177,14 @@ object BookLibrary {
     private class Item(
         val from: From, val title: String, val author: String, val subtitle: String?, val series: String?, val part: String?, val isbn: String?, val asin: String?,
         val ebook: Ebook? = null, val book: Book? = null, val listed: ListedBook? = null, val read: GoodreadsBook? = null, val next: NextBook? = null,
+        /** What it was called before its name was put right: notes may be kept under that. */
+        val oldKey: String? = null, val renamed: Boolean = false,
     ) {
         val t = Goodreads.Title(title)
         val sub = subtitle?.let(BookText::sortKey).orEmpty()
         val names = BookText.authors(author).map(BookText::surname).filter { it.isNotEmpty() }.toSet()
         val key = key(title, author)
+        val keys = setOfNotNull(key, oldKey)
         /** "A Novel" says nothing about which book it is. */
         val rest = t.rest.takeIf { it !in PLAIN_SUBTITLES }.orEmpty()
     }
@@ -195,12 +215,23 @@ object BookLibrary {
         return if (rest.isEmpty() || oneRest && !NUMBERED.containsMatchIn(rest)) 2 else 1
     }
 
+    /** With the name you gave it, or the author the catalogue has for a book that came without one. */
+    private fun named(i: Item, s: LibrarySources): Item {
+        val name = s.named[i.key] ?: s.details[i.key]?.author?.takeIf { it.isNotBlank() && i.author.isBlank() }?.let { BookName(i.title, it) }
+        val shop = if (i.series == null) ShopTitle.of(i.title) else null
+        if (name == null && shop?.series == null) return i
+        return Item(
+            i.from, name?.title ?: i.title, name?.author ?: i.author, i.subtitle, i.series ?: shop?.series, if (i.series == null) shop?.part else i.part, i.isbn, i.asin,
+            i.ebook, i.book, i.listed, i.read, i.next, i.key.takeIf { name != null }, i.key in s.named,
+        )
+    }
+
     fun build(s: LibrarySources): LibraryResult {
-        val items = s.ebooks.sortedBy { it.form }.map { Item(From.EBOOK, it.title, it.author, null, it.series, it.seriesPart, it.isbn, it.asin, ebook = it) } +
+        val items = ( s.ebooks.sortedBy { it.form }.map { Item(From.EBOOK, it.title, it.author, null, it.series, it.seriesPart, it.isbn, it.asin, ebook = it) } +
             s.audio.map { Item(From.AUDIO, it.title, it.author, it.subtitle, it.series, it.seriesPart, null, it.asin, book = it) } +
             s.listed.map { Item(From.LIST, it.title, it.author, null, null, null, it.isbn, it.asin, listed = it) } +
             s.goodreads.map { g -> Item(From.GOODREADS, g.title, g.authors.joinToString(", "), null, g.inSeries?.first, g.inSeries?.second, g.isbn, null, read = g) } +
-            s.next.map { Item(From.NEXT, it.title, it.author, null, null, null, it.isbn, null, next = it) }
+            s.next.map { Item(From.NEXT, it.title, it.author, null, null, null, it.isbn, it.link?.let { l -> BookLink.parse(l).asin }, next = it) }).map { named(it, s) }
 
         // Joined books point at the first of them.
         val head = IntArray(items.size) { it }
@@ -212,13 +243,13 @@ object BookLibrary {
             val b = maxOf(find(i), find(j))
             if (a == b) return
             // "Not the same" holds for everything the two were joined with.
-            if (!sure && apart.isNotEmpty() && members[a].any { x -> members[b].any { y -> question(items[x].key, items[y].key) in apart } }) return
+            if (!sure && apart.isNotEmpty() && members[a].any { x -> members[b].any { y -> items[x].keys.any { p -> items[y].keys.any { q -> question(p, q) in apart } } } }) return
             head[b] = a
             members[a].addAll(members[b])
         }
 
         items.indices.groupBy { items[it].key }.values.forEach { same -> same.drop(1).forEach { join(same[0], it, true) } }
-        val byKey = items.indices.associateBy { items[it].key }
+        val byKey = HashMap<String, Int>().also { m -> items.indices.forEach { i -> items[i].keys.forEach { m.getOrPut(it) { i } } } }
         s.same.filterValues { it }.keys.forEach { q -> q.split(' ').mapNotNull(byKey::get).let { if (it.size == 2) join(it[0], it[1], true) } }
 
         items.indices.filter { items[it].isbn != null }.groupBy { items[it].isbn }.values.forEach { same -> same.drop(1).forEach { join(same[0], it, false) } }
@@ -263,14 +294,13 @@ object BookLibrary {
     val DAY = Regex("""\d{4}-\d{2}-\d{2}""")
 
     private fun make(items: List<Item>, s: LibrarySources): LibraryBook {
-        val keys = items.map { it.key }.toSet()
+        val keys = items.flatMap { it.keys }.toSet()
         val notes = keys.mapNotNull { s.notes[it] }.fold(BookNotes()) { a, b -> merge(a, b) }
         val ebooks = items.mapNotNull { it.ebook }
         val audio = items.mapNotNull { it.book }
         val listed = items.mapNotNull { it.listed }
         val reads = items.mapNotNull { it.read }
         val goodreads = reads.maxWithOrNull(compareBy({ it.shelf == "read" }, { it.dateRead ?: "" }))
-        val first = items.first()
         val state = audio.mapNotNull { s.states[it.id] }.maxByOrNull { it.updatedAt }
 
         val forms = (ebooks.map { it.form } + audio.map { BookForm.AUDIO } + listed.map { it.form } +
@@ -301,24 +331,33 @@ object BookLibrary {
         val stars = notes.stars ?: reads.maxOf0 { it.stars }
 
         fun <T> pick(f: (Item) -> T?): T? = items.firstNotNullOfOrNull(f)
-        val inSeries = pick { i -> (i.ebook?.let { e -> e.series?.let { it to e.seriesPart } } ?: i.book?.let { b -> b.series?.let { it to b.seriesPart } } ?: i.read?.inSeries) }
+        val more = keys.firstNotNullOfOrNull { s.details[it] }
+        val inTheirs: Pair<String, String?>? = pick { i -> (i.ebook?.let { e -> e.series?.let { it to e.seriesPart } } ?: i.book?.let { b -> b.series?.let { it to b.seriesPart } } ?: i.read?.inSeries) }
+            ?: pick { i -> i.series?.let { it to i.part } }
+        val inSeries = when (notes.series) { null -> inTheirs ?: more?.series?.let { it to more.part }; "" -> null; else -> notes.series to notes.part?.ifEmpty { null } }
+        val year = pick { it.read?.firstYear } ?: pick { it.read?.year } ?: pick { it.ebook?.year ?: it.book?.year }
+        val pages = pick { it.read?.pages } ?: pick { it.ebook?.pages }
+        val genres = ebooks.flatMap { it.genres }.distinctBy(BookText::plain)
+        val about = pick { it.ebook?.about } ?: pick { it.book?.about }
+        val first = items.firstOrNull { it.renamed } ?: items.first()
         val added = (ebooks.map { it.addedAt } + audio.map { it.addedAt }).filter { it > 0 }.maxOrNull()?.let { s.day(it) }
         return LibraryBook(
             id = first.key, keys = keys,
-            title = first.read?.bareTitle ?: first.title,
-            author = items.firstOrNull { it.author.isNotBlank() }?.let { i -> BookText.authors(i.author).take(3).joinToString(", ") }.orEmpty(),
+            title = if (first.renamed) first.title else first.read?.bareTitle ?: ShopTitle.of(first.title).title,
+            author = (listOf(first) + items).firstOrNull { it.author.isNotBlank() }?.let { i -> BookText.authors(i.author).take(3).joinToString(", ") }.orEmpty(),
             series = inSeries?.first, seriesPart = inSeries?.second,
-            year = pick { it.read?.firstYear } ?: pick { it.read?.year } ?: pick { it.ebook?.year ?: it.book?.year },
-            pages = pick { it.read?.pages } ?: pick { it.ebook?.pages },
-            genres = ebooks.flatMap { it.genres }.distinctBy(BookText::plain),
+            year = (notes.year ?: year ?: more?.year)?.ifEmpty { null },
+            pages = (notes.pages ?: pages ?: more?.pages)?.takeIf { it > 0 },
+            genres = genres.ifEmpty { more?.genres.orEmpty() },
             shelves = reads.flatMap { it.shelves }.distinct(),
-            about = pick { it.ebook?.about } ?: pick { it.book?.about },
+            about = about ?: more?.about,
             isbn = pick { it.isbn }, asin = pick { it.asin },
             forms = forms, ebooks = ebooks, audio = audio, goodreads = goodreads, status = status, reads = sorted,
             timesRead = if (status == ReadStatus.UNREAD) 0 else maxOf(done, reads.maxOf0 { it.timesRead }, if (status == ReadStatus.READ) 1 else 0),
             stars = stars, average = pick { it.read?.average }, review = notes.review ?: pick { it.read?.review },
             addedOn = added ?: listed.mapNotNull { it.gotOn }.maxOrNull() ?: day(goodreads?.dateAdded),
-            wanted = status == ReadStatus.UNREAD && reads.any { it.shelf == "to-read" },
+            wanted = status == ReadStatus.UNREAD && reads.any { it.shelf == "to-read" }, cover = more?.cover,
+            filledIn = more != null && (pages == null && more.pages != null || year == null && more.year != null || genres.isEmpty() && more.genres.isNotEmpty() || about == null && more.about != null || items.any { it.oldKey != null && !it.renamed }),
         )
     }
 
@@ -327,7 +366,7 @@ object BookLibrary {
     private fun merge(a: BookNotes, b: BookNotes): BookNotes {
         val status = if (b.statusAt > a.statusAt) b else a
         val reads = if (b.readsOn > a.readsOn || a.reads == null) b else a
-        return BookNotes(a.forms + b.forms, status.status, status.statusAt, reads.reads, reads.readsOn, a.stars ?: b.stars, a.review ?: b.review)
+        return BookNotes(a.forms + b.forms, status.status, status.statusAt, reads.reads, reads.readsOn, a.stars ?: b.stars, a.review ?: b.review, a.series ?: b.series, if (a.series != null) a.part else b.part, a.year ?: b.year, a.pages ?: b.pages)
     }
 
     /** Two weeks or less apart. Goodreads is often filled in a few days after the last page. */

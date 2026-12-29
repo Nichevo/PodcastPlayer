@@ -306,7 +306,17 @@ EPUB, PDF and Kindle books. Audio files are played from Audiobooks.
 - Title, author, series, genres and cover come from the file, or from Calibre's `metadata.opf` and
   `cover.jpg` beside it. A PDF goes by its name: `Author - Title.pdf` or the other way round.
   Copy-protected files are listed, but have to be read on the Kindle or in the shop's own app.
-- **Bring in books** takes the file from Goodreads (My Books › Import and export › Export Library) and
+- **Missing details** are looked up in [Open Library](https://openlibrary.org), in the background: author, pages,
+  year, genres, series, cover and what the book is about. Only holes are filled: your file, Goodreads and what
+  you type go first. It is sent the book's title, and its author and ISBN if known (from the file's name or
+  first pages), nothing else. When a title without an author could be several books, the page asks which it is.
+  A book that isn't found is tried again after 90 days. Turn it off in *Book folders*.
+- The filter *Details missing* shows what still lacks an author, page count, year or genre. *Change title, author,
+  series, year or pages* in a book's pane puts it right by hand. The files aren't changed.
+- **Kindle library or wish list, from a saved Amazon page**: Amazon lets no other app read them. Open the
+  page in your browser, scroll to the end, save it as "Webpage, Complete" and choose that file. Kindle
+  books go in the library, wish list books on Read next. The page is read on the PC and sent nowhere.
+- **Bring in books** also takes the file from Goodreads (My Books › Import and export › Export Library) and
   lists of Kindle or paper books: a `.csv` with a `Title` column, and `Author`, `Form`, `Bought` and
   `ISBN` if it has them. *Save the library as a spreadsheet* writes everything to one.
 - From Goodreads come status, stars, review, shelves, dates, pages, edition and private notes. What you change
@@ -318,6 +328,7 @@ EPUB, PDF and Kindle books. Audio files are played from Audiobooks.
 - A book's pane has its status, when you started and finished it for each time you read it, stars,
   review, copies and files. A right click does the common things, **Pick several** for many books.
 - **Read next** keeps a book until you've read it or take it off, also after you buy it. A book you'd read
-  before leaves after the next time. A pasted link is read for its ISBN or title. Typed titles are looked up in
-  [Open Library](https://openlibrary.org), which is sent what you type and nothing else.
-- All of this stays on the PC, in `library-books.json` and `ebook-files.json`.
+  before leaves after the next time. *Add a list* loads a `.csv` with a `Title` column, and `Author`, `When` (Next or
+  Later), `Note`, `ISBN` and `Link` if it has them; a line with only a link asks which book it is. A pasted link is read for its ISBN or title. Typed titles are looked up in
+  [Open Library](https://openlibrary.org), which is sent what you type.
+- All of this stays on the PC, in `library-books.json`, `ebook-files.json` and `book-details.json`.
