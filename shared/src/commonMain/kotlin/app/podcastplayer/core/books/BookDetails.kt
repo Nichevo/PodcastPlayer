@@ -29,7 +29,12 @@ data class FoundBookDetails(
     val editions: Int = 0,
     /** Its page in the catalogue, where the description is. */
     val key: String? = null,
-)
+    /** The cover of its audiobook. */
+    val picture: String? = null,
+) {
+    /** With the holes filled from [o], the same book elsewhere. */
+    fun plus(o: FoundBookDetails) = copy(series = series ?: o.series, part = if (series == null) o.part else part, genres = genres.ifEmpty { o.genres }, about = about ?: o.about, picture = picture ?: o.picture)
+}
 
 /** What came of looking a book up. */
 @Serializable
@@ -40,6 +45,8 @@ data class LookedUp(
     val maybe: List<FoundBookDetails> = emptyList(),
     /** You said it's none of those: it isn't asked again. */
     val no: Boolean = false,
+    /** Audible's catalogue was asked as well. */
+    val heard: Boolean = false,
 )
 
 /** A book to look up, with everything that can tell which one it is. */
@@ -55,6 +62,8 @@ data class LookFor(
 data class ShopTitle(val title: String, val series: String? = null, val part: String? = null) {
     companion object {
         private val SERIES = Regex("""\s*\((?:the\s+)?([^()#]+?),?\s+(?:(?:series|saga|trilogy|collection)[,:]?\s+)?(?:(?:book|volume|vol\.?|no\.?|number)\s*#?\s*|#\s*)?(\d{1,3}(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten)\)\s*$""", RegexOption.IGNORE_CASE)
+        /** "Tales (The Harbour Chronicles)": a series without a number. */
+        private val NAMED = Regex("""(?i)\s+\((?:the\s+)?([^()\d]{3,50}\s(?:series|saga|chronicles|cycle))\)\s*$""")
         private val WORDS = listOf("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
 
         private const val N = """(\d{1,3}(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten)"""
@@ -71,6 +80,7 @@ data class ShopTitle(val title: String, val series: String? = null, val part: St
         fun of(raw: String): ShopTitle {
             val t = brackets(raw.replace(INSIDE, "$1: $3 $2"))
             val s = subtitle(t.title)
+            if (t.series == null && s.series == null) NAMED.find(s.title)?.let { return ShopTitle(s.title.substring(0, it.range.first).trim(), it.groupValues[1].replace(KIND, "").trim()) }
             val title = s.title.replace(EDITION, "").ifBlank { s.title }
             // "Golden Son: the unputdownable second book": what the shop says about it isn't its name.
             val plain = title.substringBefore(": ").takeIf { it != title && PRAISE.containsMatchIn(title.substringAfter(": ")) } ?: title
@@ -114,6 +124,38 @@ object Catalogue {
     const val FIELDS = "key,title,subtitle,author_name,author_alternative_name,first_publish_year,number_of_pages_median,cover_i,edition_count,subject,series_name,series_position"
 
     fun cover(id: Long) = "https://covers.openlibrary.org/b/id/$id-L.jpg?default=false"
+
+    /**
+     * What to ask Audible's public catalogue about a book: it knows series, which Open Library hardly does,
+     * and many newer books that only came out as ebook and audiobook.
+     */
+    fun audible(w: LookFor): List<Map<String, String>> = titles(w.title).take(2).map { t -> mapOf(
+        "title" to t, "author" to BookText.authors(w.author).firstOrNull().orEmpty(), "num_results" to "15",
+        "response_groups" to "product_desc,product_extended_attrs,product_attrs,series,contributors,category_ladders,media",
+    ) }
+
+    /** The book in Audible's [answer], if title and author fit. No pages or year: those are the audiobook's. */
+    fun heard(w: LookFor, answer: String): FoundBookDetails? {
+        val names = BookText.authors(w.author).flatMap(::names).toSet()
+        if (names.isEmpty()) return null
+        fun JsonObject.list(name: String) = (this[name] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+        return (Json.parseToJsonElement(answer) as? JsonObject)?.list("products").orEmpty().mapNotNull { d ->
+            val title = d.text("title") ?: return@mapNotNull null
+            val authors = d.list("authors").mapNotNull { it.text("name") }
+            // One with a number is the series; the others are often a whole world of books.
+            val series = d.list("series").let { l -> l.firstOrNull { it.text("sequence") != null } ?: l.firstOrNull() }
+            Hit(FoundBookDetails(
+                title, authors.take(3).joinToString(", "), genres = genres(d.list("category_ladders").flatMap { it.list("ladder") }.mapNotNull { it.text("name") }.flatMap { it.split(" & ") }),
+                series = series?.text("title"), part = series?.text("sequence")?.takeIf { n -> n.length <= 5 && n[0].isDigit() },
+                about = (d.text("publisher_summary") ?: d.text("merchandising_summary"))?.let(::plain),
+                picture = (d["product_images"] as? JsonObject)?.text("500")?.takeIf { it.startsWith("https://") },
+            ), authors.flatMap(::names).toSet(), title) to (if (d.text("language").let { it == null || it.equals("english", true) }) 2 else 0) + if (PLAYED.containsMatchIn(title)) 0 else 1
+        }.filter { (h, _) -> h.names.any { it in names } && fits(w.title, h) }.maxWithOrNull(compareBy({ it.second }, { fit(w.title, it.first) }, { it.first.book.part != null }, { it.first.book.about?.length ?: 0 }))?.first?.book
+    }
+    private val PLAYED = Regex("""(?i)dramati[sz]ed|abridged|\bpart \d+ of \d+|\(\d+ of \d+\)""")
+
+    /** Without the signs for bold and slanted words. */
+    private fun plain(html: String): String? = HtmlText.toMarkdown(html).replace(Regex("""\*+|(?<!\w)_+|_+(?!\w)"""), " ").replace(Regex("""\[([^\]]*)]\([^)]*\)"""), "$1").replace("\\", "").replace(Regex(" {2,}"), " ").replace(Regex(" (?=[.,;:!?’”)\n])"), "").replace(Regex("(?<=[(“\n]) "), "").trim().take(4_000).ifEmpty { null }
 
     /** What a writer can be known by: the last name, and the whole name with the words in any order ("Liu Cixin", "Cixin Liu"). */
     private fun names(author: String): List<String> =
@@ -230,18 +272,46 @@ object Catalogue {
     private val STORIES = map(
         "Science fiction: science fiction, sci fi, american science fiction, english science fiction, hard science fiction, hard sci fi, science fiction and fantasy", "Space opera: space opera, space warfare",
         "Dystopia: dystopian, dystopias, dystopian fiction, dystopia", "Cyberpunk: cyberpunk", "Fantasy: fantasy, fantasy fiction, epic fantasy, epic, high fantasy, urban fantasy, fantasy fiction american, dark fantasy, magic",
-        "Horror: horror, horror fiction, horror tales, horror stories, ghost stories", "Mystery: mystery, mystery fiction, detective and mystery stories, mystery and detective, detective fiction",
+        "Horror: horror, horror fiction, horror tales, horror stories, ghost stories", "Mystery: mystery, mysteries, mystery fiction, detective and mystery stories, mystery and detective, detective fiction",
         "Thriller: thriller, thrillers, suspense, suspense fiction, spy stories, thriller fiction", "Crime: crime, crime fiction, noir fiction", "Romance: romance, love stories, romance fiction, contemporary romance",
         "Historical fiction: historical fiction, historical, fiction historical", "Adventure: adventure, adventure stories, action and adventure, adventure and adventurers, sea stories", "War stories: war stories, war fiction, military fiction, war and military",
         "Short stories: short stories, short stories american, short stories english", "Humour: humorous stories, humorous fiction, humorous, satire", "Comics: comics and graphic novels, graphic novels, comic books strips, comic books strips etc, comics",
         "Classics: classics, classic literature, classic fiction", "Poetry: poetry",
     )
     private val FACTS = map(
-        "Biography: biography, personal memoirs, autobiography, biography and autobiography, memoir, memoirs, autobiographies", "History: history, military history, world history", "Philosophy: philosophy, ethics, stoicism", "Psychology: psychology, cognitive psychology, social psychology",
+        "Biography: biography, biographies, personal memoirs, autobiography, biography and autobiography, memoir, memoirs, autobiographies", "History: history, military history, world history", "Philosophy: philosophy, ethics, stoicism", "Psychology: psychology, cognitive psychology, social psychology",
         "Science: science, physics, biology, astronomy, cosmology, evolution, mathematics, neuroscience", "Business: business, business and economics, management, leadership, entrepreneurship, marketing, success in business",
         "Economics: economics, finance, capitalism, investments", "Politics: politics and government, political science, international relations", "Self-help: self help, self improvement, personal growth, self actualization psychology, habit, success",
         "Health: health, health and fitness, medicine, nutrition", "Food: cooking, cookbooks, cookery, food", "Travel: travel, voyages and travels", "Religion: religion, christianity, buddhism, spirituality",
         "Computers: computers, computer science, computer programming, programming, software engineering, python computer program language, computer software", "Artificial intelligence: artificial intelligence, machine learning", "Technology: technology, engineering, technological innovations",
         "Nature: nature, animals, natural history, environment", "Sport: sports, sports and recreation, running", "Art: art, design, photography, music, architecture", "True crime: true crime", "Education: education, study aids", "Society: social science, sociology, culture",
     )
+}
+
+/** Where a cover may be found, and the name it's kept under. */
+data class CoverPlace(val name: String, val url: String)
+
+object Covers {
+    /** The places to try, the surest first: the very copy you have, then the same book elsewhere. */
+    fun places(b: LibraryBook): List<CoverPlace> = listOfNotNull(
+        b.kindlePicture?.let { CoverPlace("found-i" + it.filter { c -> c.isLetterOrDigit() }, "https://m.media-amazon.com/images/I/$it._SY600_.jpg") },
+        b.asin?.takeIf { CODE.matches(it) }?.let(::amazon),
+        b.isbn?.let(::isbn10)?.let(::amazon),
+        b.cover?.let { CoverPlace("found-$it", Catalogue.cover(it)) },
+        b.audioPicture?.let { CoverPlace("found-s" + it.hashCode().toUInt().toString(36), it) },
+    )
+
+    /** Amazon keeps a picture under a book's number; a speck instead of one if it has none. */
+    private fun amazon(code: String) = CoverPlace("found-p$code", "https://m.media-amazon.com/images/P/$code.01._SCLZZZZZZZ_.jpg")
+    private val CODE = Regex("[A-Z0-9]{10}")
+
+    /** The old number of a book: 9780141439518 is 0141439513. */
+    fun isbn10(isbn: String): String? {
+        val d = isbn.filter { it.isDigit() || it == 'X' }
+        if (d.length == 10) return d
+        if (d.length != 13 || !d.startsWith("978")) return null
+        val n = d.substring(3, 12)
+        val check = (11 - n.mapIndexed { i, c -> (c - '0') * (10 - i) }.sum() % 11) % 11
+        return n + if (check == 10) "X" else "$check"
+    }
 }

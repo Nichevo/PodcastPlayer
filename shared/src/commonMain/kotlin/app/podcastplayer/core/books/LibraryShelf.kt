@@ -278,14 +278,14 @@ object LibraryFiles {
         return all.mapIndexedNotNull { i, b -> if (i in into) null else more[i]?.fold(b, ::fill) ?: b }
     }
 
-    private fun fill(b: ListedBook, from: ListedBook) = b.copy(isbn = b.isbn ?: from.isbn, asin = b.asin ?: from.asin, gotOn = b.gotOn ?: from.gotOn)
+    private fun fill(b: ListedBook, from: ListedBook) = b.copy(isbn = b.isbn ?: from.isbn, asin = b.asin ?: from.asin, gotOn = b.gotOn ?: from.gotOn, picture = b.picture ?: from.picture)
 
     /** The same for a page of your Kindle library. Samples an older version took for books go. */
     fun addKindle(old: List<ListedBook>, page: AmazonList): List<ListedBook> {
         val again = page.books.associateBy { it.asin }
         val left = old.filter { it.form != BookForm.KINDLE || it.asin == null || it.asin !in page.samples && it.asin !in again }
         val got = old.filter { it.asin != null && it.gotOn != null }.associate { it.asin to it.gotOn }
-        return add(left, page.books.map { ListedBook(it.title, it.author, BookForm.KINDLE, asin = it.asin, gotOn = got[it.asin]) })
+        return add(left, page.books.map { ListedBook(it.title, it.author, BookForm.KINDLE, asin = it.asin, gotOn = got[it.asin], picture = it.picture) })
     }
 
     /** The whole library, for a spreadsheet. */

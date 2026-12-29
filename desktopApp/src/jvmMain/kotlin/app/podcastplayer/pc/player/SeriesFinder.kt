@@ -168,7 +168,7 @@ class SeriesFinder(private val file: File = File(AppFiles.dir, "book-series.json
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     companion object {
-        private const val API = "https://api.audible.com/1.0/catalog/products"
+        const val API = "https://api.audible.com/1.0/catalog/products"
         private const val HOUR = 3_600_000L
         private const val DAY = 24 * HOUR
         private const val WEEK = 7 * DAY

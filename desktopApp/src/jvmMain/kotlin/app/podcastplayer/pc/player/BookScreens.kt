@@ -403,7 +403,7 @@ internal fun BookFolders(books: Books, shelves: Shelves, d: BooksData, onClose: 
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(prefs.bookDetails, onCheckedChange = { on -> Prefs.change { it.copy(bookDetails = on) } })
-            Text("Look up what your books don't say (author, pages, year, genre, cover, description) in Open Library, a free catalogue. It gets the title and author, or the ISBN, nothing else.", color = Quiet, fontSize = 12.sp)
+            Text("Look up what your books don't say (author, pages, year, genre, cover, description) in Open Library, a free catalogue, and then in Audible's catalogue. Covers also come from Amazon, by a book's number. They get the title and author or the number, nothing else.", color = Quiet, fontSize = 12.sp)
         }
         if (d.locked > 0) Text("${d.locked} Audible ${if (d.locked == 1) "file is" else "files are"} still locked (.aax, .aaxc) and can't be played here.", color = Quiet, fontSize = 12.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
