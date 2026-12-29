@@ -271,8 +271,19 @@ its usual place is found by itself. The files are only read, never changed.
   title and author), without an account, once a day for new books and once a week for the series.
   It can be switched off under **Book folders**.
 - **Paper** ticks a book you have in print, also one that isn't in the library.
-- **From Goodreads** marks books finished from the file that Goodreads gives under My Books › Import
-  and export › Export Library. The matches are shown first, and only the ticked ones are marked.
+- **Author** (in the pane, or *More by …* on a right click) lists everything by a book's author, newest
+  first, with the ones you have in it. The catalogue is asked for an author when you open that tab,
+  at most once a week.
+- **Goodreads** works through files, as it has no way in for apps. *Mark what you've read* takes the
+  file it gives under My Books › Import and export › Export Library, shows the matches first, and marks
+  only the ticked ones. *Make a file of finished books* writes one to import there, without the
+  books that the last export had as read. Goodreads finds them by title and author.
+- A right click on a book plays it, marks it, sends it, or finds more by its author. **Pick several**
+  does that for many books at once. A book that's marked by hand without having been played gets no
+  finishing date, so it doesn't count as finished today.
+- The filter, the sort order and the Series view stay as you left them.
+- **Stats › Books** has the listening time and finished books of the PC and the phone together, apart
+  from the podcasts. Time is counted per book and day on each device.
 - **Send to phone** is per book; nothing goes by itself. The phone fetches the file straight from the
   PC, so both have to be on the same network with this app running. The app opens a port (47812 when
   it's free) only once a book is to be sent. Windows may then ask about its firewall: allow private

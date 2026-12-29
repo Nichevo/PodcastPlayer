@@ -52,7 +52,7 @@ platforms can reuse the core later.
 
 - **A tab of their own** (Settings moved to the gear at the top): every audiobook the PC app has
   found, with All / Playing / Not started / Finished / On phone, search, and sorting by title,
-  author, series, length or date added. Books never mix with podcasts, Up Next or the stats.
+  author, series, length or date added. Books never mix with podcasts or Up Next, and have their own tab in the stats.
 - **You choose what's on the phone**: send a book from the PC, or tap **Get it from the PC**. It
   comes straight over your home Wi-Fi and carries on where it was cut off. Finished books are
   removed from the phone if you like; the PC keeps its copy.

@@ -102,11 +102,10 @@ fun StatsScreen(
     /** Audiobooks get a tab of their own, if there are any. */
     books: BookHistory = BookHistory(),
     onOpenBook: (String) -> Unit = {},
-    firstTab: Int = 0,
 ) {
     var kind by rememberSaveable { mutableStateOf(PeriodKind.MONTH) }
     var offset by rememberSaveable { mutableIntStateOf(0) }
-    var tab by rememberSaveable { mutableIntStateOf(firstTab) }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
     val onBooks = tab == STATS_TABS.size
     if (onBooks && books.books.isEmpty()) tab = 0
     Column(Modifier.fillMaxSize()) {

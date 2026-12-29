@@ -482,7 +482,7 @@ private fun SeriesLine(desk: BookDesk, r: SeriesRow, d: BooksData, today: String
             .padding(horizontal = 6.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(lead, color = Quiet, fontSize = 13.sp, modifier = Modifier.width(34.dp), maxLines = 1)
+        Text(lead, color = Quiet, fontSize = 12.sp, modifier = Modifier.width(42.dp), maxLines = 1, softWrap = false)
         Column(Modifier.weight(1f)) {
             Text(r.title, fontSize = 13.sp, fontWeight = if (r.book != null) FontWeight.Medium else FontWeight.Normal, color = if (r.book != null) Color.Unspecified else Quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(listOfNotNull(Series.label(r, d.states, d.paper, d.notes, today), r.inSeries).joinToString(" · "), color = if (news != null) Accent else Quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
