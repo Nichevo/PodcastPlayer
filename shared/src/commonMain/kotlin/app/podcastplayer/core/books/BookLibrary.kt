@@ -179,8 +179,10 @@ object BookLibrary {
         val ebook: Ebook? = null, val book: Book? = null, val listed: ListedBook? = null, val read: GoodreadsBook? = null, val next: NextBook? = null,
         /** What it was called before its name was put right: notes may be kept under that. */
         val oldKey: String? = null, val renamed: Boolean = false,
+        /** The title without the series and praise a shop puts after it. The key stays with the whole one. */
+        shown: String = title,
     ) {
-        val t = Goodreads.Title(title)
+        val t = Goodreads.Title(shown)
         val sub = subtitle?.let(BookText::sortKey).orEmpty()
         val names = BookText.authors(author).map(BookText::surname).filter { it.isNotEmpty() }.toSet()
         val key = key(title, author)
@@ -205,7 +207,7 @@ object BookLibrary {
         if (a.isbn != null && a.isbn == b.isbn || a.asin != null && a.asin == b.asin) return 2
         val p = part(a.part)
         val q = part(b.part)
-        if (p != null && q != null && p != q && a.series != null && b.series != null && BookText.sortKey(a.series) == BookText.sortKey(b.series)) return 0
+        if (p != null && q != null && p != q && a.series != null && b.series != null && BookText.series(a.series) == BookText.series(b.series)) return 0
         if (a.names.isEmpty() || b.names.isEmpty()) return if (a.t.full == b.t.full) 1 else 0
         if (a.names.none { it in b.names }) return 0
         val fit = maxOf(Goodreads.fit(a.t, a.sub, b.t), Goodreads.fit(b.t, b.sub, a.t))
@@ -219,10 +221,10 @@ object BookLibrary {
     private fun named(i: Item, s: LibrarySources): Item {
         val name = s.named[i.key] ?: s.details[i.key]?.author?.takeIf { it.isNotBlank() && i.author.isBlank() }?.let { BookName(i.title, it) }
         val shop = if (i.series == null) ShopTitle.of(i.title) else null
-        if (name == null && shop?.series == null) return i
+        if (name == null && (shop == null || shop.title == i.title && shop.series == null)) return i
         return Item(
             i.from, name?.title ?: i.title, name?.author ?: i.author, i.subtitle, i.series ?: shop?.series, if (i.series == null) shop?.part else i.part, i.isbn, i.asin,
-            i.ebook, i.book, i.listed, i.read, i.next, i.key.takeIf { name != null }, i.key in s.named,
+            i.ebook, i.book, i.listed, i.read, i.next, i.key.takeIf { name != null }, i.key in s.named, name?.title ?: shop?.title ?: i.title,
         )
     }
 
@@ -380,7 +382,7 @@ object BookLibrary {
     private fun places(books: List<LibraryBook>): Map<String, LibraryBook> {
         val out = HashMap<String, LibraryBook>()
         books.filter { it.series == null }.forEach { out[it.id] = it.copy(place = setOf(LibraryShelf.ALONE)) }
-        books.filter { it.series != null }.groupBy { BookText.sortKey(it.series!!) }.values.forEach { all ->
+        books.filter { it.series != null }.groupBy { BookText.series(it.series!!) }.values.forEach { all ->
             val last = all.filter { it.status != ReadStatus.UNREAD }.maxOfOrNull { part(it.seriesPart) ?: 0.0 }
             val next = if (last == null) null else all.filter { it.status == ReadStatus.UNREAD && (part(it.seriesPart) ?: -1.0) > last }.minByOrNull { part(it.seriesPart)!! }
             all.forEach { b -> out[b.id] = b.copy(place = setOfNotNull(if (last != null) LibraryShelf.STARTED else null, if (b.id == next?.id) LibraryShelf.NEXT else null)) }

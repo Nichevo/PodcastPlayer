@@ -150,7 +150,7 @@ object LibraryShelf {
     private fun order(s: LibrarySort, down: Boolean): Comparator<LibraryBook> = when (s) {
         LibrarySort.TITLE -> by(down) { BookText.sortKey(it.title) }
         LibrarySort.AUTHOR -> by(down) { b -> b.author.ifBlank { null }?.let { BookText.surname(it) + " " + BookText.plain(it) } }
-        LibrarySort.SERIES -> by(down) { b: LibraryBook -> b.series?.let(BookText::sortKey) }.then(by(false) { part(it) })
+        LibrarySort.SERIES -> by(down) { b: LibraryBook -> b.series?.let(BookText::series) }.then(by(false) { part(it) })
         LibrarySort.ADDED -> by(down) { it.addedOn }
         LibrarySort.READ -> by(down) { it.finishedOn }
         LibrarySort.STARS -> by(down) { b -> b.stars.takeIf { it > 0 } }
@@ -174,7 +174,7 @@ object LibraryShelf {
         }
         return when (view.group) {
             LibraryGroup.NONE -> listOf(LibrarySection(null, sorted))
-            LibraryGroup.SERIES -> grouped("Not in a series") { b -> listOfNotNull(b.series?.let { BookText.sortKey(it) to it }) }
+            LibraryGroup.SERIES -> grouped("Not in a series") { b -> listOfNotNull(b.series?.let { BookText.series(it) to it }) }
                 // A series reads in its own order, unless you asked for another one.
                 .map { s -> if (view.sort == LibrarySort.TITLE && s.books.any { it.series != null }) s.copy(books = s.books.sortedBy(::part)) else s }
             LibraryGroup.AUTHOR -> grouped("Unknown author") { b -> listOfNotNull(BookText.authors(b.author).firstOrNull()?.let { BookText.surname(it) + " " + BookText.plain(it) to it }) }
@@ -267,8 +267,25 @@ object LibraryFiles {
     /** Adds a list to the ones before: a book that's in both is kept once, with the newer word on it. */
     fun add(old: List<ListedBook>, new: List<ListedBook>): List<ListedBook> {
         fun key(b: ListedBook) = BookLibrary.key(b.title, b.author) + b.form
+        val before = old.associateBy(::key)
         val names = new.map(::key).toSet()
-        return old.filter { key(it) !in names } + new
+        val all = old.filter { key(it) !in names } + new.map { n -> before[key(n)]?.let { fill(n, it) } ?: n }
+        // A line without an author is the same book as the only one of that name.
+        fun name(b: ListedBook) = BookText.sortKey(ShopTitle.of(b.title).title) + b.form
+        val written = all.withIndex().filter { it.value.author.isNotBlank() }.groupBy { name(it.value) }
+        val into = all.withIndex().filter { it.value.author.isBlank() }.mapNotNull { (i, b) -> written[name(b)]?.singleOrNull()?.let { i to it.index } }.toMap()
+        val more = into.entries.groupBy({ it.value }, { all[it.key] })
+        return all.mapIndexedNotNull { i, b -> if (i in into) null else more[i]?.fold(b, ::fill) ?: b }
+    }
+
+    private fun fill(b: ListedBook, from: ListedBook) = b.copy(isbn = b.isbn ?: from.isbn, asin = b.asin ?: from.asin, gotOn = b.gotOn ?: from.gotOn)
+
+    /** The same for a page of your Kindle library. Samples an older version took for books go. */
+    fun addKindle(old: List<ListedBook>, page: AmazonList): List<ListedBook> {
+        val again = page.books.associateBy { it.asin }
+        val left = old.filter { it.form != BookForm.KINDLE || it.asin == null || it.asin !in page.samples && it.asin !in again }
+        val got = old.filter { it.asin != null && it.gotOn != null }.associate { it.asin to it.gotOn }
+        return add(left, page.books.map { ListedBook(it.title, it.author, BookForm.KINDLE, asin = it.asin, gotOn = got[it.asin]) })
     }
 
     /** The whole library, for a spreadsheet. */
