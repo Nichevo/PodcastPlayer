@@ -65,6 +65,19 @@ platforms can reuse the core later.
 - Works in Android Auto, on the lock screen, watch and widgets, where the Clip button saves a
   bookmark. See [docs/PC-HELPER.md](docs/PC-HELPER.md#audiobooks) for the PC's side.
 
+## Books of every kind (PC app)
+
+- **Library**: every book you have as an ebook, on a Kindle, as an audiobook or on paper, one line
+  each, and the ones on your Goodreads list that no copy is known of. *Do I already have this?*
+  answers as you type a title, author, series or ISBN.
+- **Filters** with counts (status, form, series, length, stars, genre, shelf, author, year read,
+  folder), two sort orders, groups, covers or a table, and views you save by name.
+- **Read next**: one list in your order for books you have and books to buy. Add one by typing or by
+  pasting a link. It stays when you buy it and leaves when you've read it.
+- **Ebooks** has a page of its own, from the same folders as the audiobooks: EPUB, PDF and Kindle
+  files. They open in the program Windows has for them. See
+  [docs/PC-HELPER.md](docs/PC-HELPER.md#library-ebooks-and-read-next).
+
 ## Guests and episode details
 
 - **Find a guest**: search a person's name to find episodes with them in every podcast, not only

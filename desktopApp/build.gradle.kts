@@ -56,3 +56,7 @@ tasks.withType<Jar> {
     manifest { attributes["Implementation-Version"] = appVersion }
 }
 
+// The app's folder during tests, so that they never touch the real one.
+tasks.withType<Test> {
+    environment("LOCALAPPDATA", layout.buildDirectory.dir("test-data").get().asFile.path)
+}
