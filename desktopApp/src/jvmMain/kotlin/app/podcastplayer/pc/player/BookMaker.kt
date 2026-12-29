@@ -224,6 +224,9 @@ class BookMaker(private val books: Books) {
                 val lines = listOf("Chapter 1. Loomings.", "Call me Ishmael. Some years ago, never mind how long precisely, having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little and see the watery part of the world.")
                 val job = MakeJob("trial", "Moby-Dick", "Herman Melville", reader = reader, chapters = listOf(SpokenChapter("Loomings", lines), SpokenChapter("The Counterpane", listOf("It is a way I have of driving off the spleen, and regulating the circulation."))))
                 val made = make(job, folder, { true }, {}) { step, far, _ -> log.appendText("$step ${(far * 100).toInt()}%\n") } ?: throw IOException("Stopped")
+                // Silence is cut away: with nothing said, only the pauses would be left.
+                val long = Ffmpeg.durationMs(made) ?: 0
+                if (long < 15_000) throw IOException("Only $long ms were said")
                 made.copyTo(to, overwrite = true)
                 log.appendText("Made ${Ffmpeg.durationMs(to)} ms\n")
             } catch (e: Exception) {
