@@ -133,7 +133,7 @@ def big_button():
     start, wide, high = (int.from_bytes(b[i:i + 4], "little") for i in (10, 18, 22))
     line = (wide * 3 + 3) // 4 * 4
     for y in range(high):
-        at = b[start + (high - 1 - y) * line:][:wide * 3].find(bytes((0xD6, 0x52, 0x5B)) * 60)
+        at = b[start + (high - 1 - y) * line:][:wide * 3].find(bytes((0xD6, 0x52, 0x5B)) * 60, 440 * 3)  # Right of the menu.
         if at >= 0: return at // 3 + 30, y + 14
     return None
 
@@ -182,7 +182,11 @@ def tidy(): return not os.listdir(os.path.join(DATA, "updates")) and not os.path
 
 def check(what, ok):
     print(("ok    " if ok else "WRONG ") + what, flush=True)
-    if not ok: picture("wrong"); raise SystemExit(what)
+    if not ok:
+        picture("wrong")
+        p = os.path.join(DATA, "helper.log")
+        if os.path.exists(p): print(open(p, encoding="utf-8", errors="replace").read()[-2000:])
+        raise SystemExit(what)
 
 
 # The app as it's installed by hand, with its tools (stand-ins), a file of the owner's own, and its data.

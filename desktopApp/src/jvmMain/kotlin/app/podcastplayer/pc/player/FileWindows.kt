@@ -1,5 +1,7 @@
 package app.podcastplayer.pc.player
 
+import androidx.compose.ui.awt.ComposeWindow
+import app.podcastplayer.pc.AppFiles
 import com.sun.jna.Function
 import com.sun.jna.Memory
 import com.sun.jna.Native
@@ -15,6 +17,7 @@ import java.awt.Frame
 import java.awt.KeyboardFocusManager
 import java.awt.Window
 import java.io.File
+import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.JFileChooser
@@ -62,9 +65,12 @@ internal object FileWindows {
         if (windows) {
             val done = suspendCancellableCoroutine { c ->
                 // Its own thread, because the window belongs to the thread that opens it.
-                thread(name = "file window", isDaemon = true) { c.resume(runCatching { show(ask, owner?.let(Native::getWindowPointer)) }) }
+                thread(name = "file window", isDaemon = true) { c.resume(runCatching { show(ask, (owner as? ComposeWindow)?.windowHandle?.let(::Pointer)) }) }
             }
-            done.onSuccess { return it }.onFailure { problem = it.toString() }
+            done.onSuccess { return it }.onFailure {
+                problem = it.toString()
+                runCatching { AppFiles.logFile.appendText("${Instant.now()} The old file window instead of Windows' own: $it\n") }
+            }
         }
         return withContext(Dispatchers.Main) { old() }
     }
@@ -105,13 +111,26 @@ internal object FileWindows {
     private const val CANCELLED = 0x800704C7.toInt()
     private const val FILE_PATH = 0x80058000.toInt()
 
+    // The places in the table. IUnknown has 0 to 2, IFileDialog the rest up to 26, in the order of Windows' own header.
+    private const val RELEASE = 2
+    private const val SHOW = 3
+    private const val SET_FILE_TYPES = 4
+    private const val SET_OPTIONS = 9
+    private const val SET_FILE_NAME = 15
+    private const val SET_TITLE = 17
+    private const val GET_RESULT = 20
+    private const val SET_DEFAULT_EXTENSION = 22
+    private const val SET_CLIENT_GUID = 24
+    /** Of a file or folder that was chosen (IShellItem). */
+    private const val GET_DISPLAY_NAME = 5
+
     private class Ask(val window: String, val title: String, val options: Int, val remember: String, val kind: FileKind? = null, val name: String? = null)
 
     /** An object of Windows', used through the table of functions that it starts with. */
     private class Com(val at: Pointer) {
         fun call(place: Int, vararg args: Any?): Int = Function.getFunction(at.getPointer(0).getPointer(place * Native.POINTER_SIZE.toLong())).invokeInt(arrayOf(at, *args))
         fun must(place: Int, vararg args: Any?) { val r = call(place, *args); check(r >= 0) { "File window: function $place gave ${Integer.toHexString(r)}" } }
-        fun release() { call(2) }
+        fun release() { call(RELEASE) }
     }
 
     private fun show(ask: Ask, owner: Pointer?): File? {
@@ -124,23 +143,23 @@ internal object FileWindows {
             check(r >= 0) { "No file window: ${Integer.toHexString(r)}" }
             val w = Com(made.value)
             try {
-                w.must(9, ask.options or REAL_FILES)
-                w.must(16, WString(ask.title))
-                w.call(23, guid(ask.remember))
+                w.must(SET_OPTIONS, ask.options or REAL_FILES)
+                w.must(SET_TITLE, WString(ask.title))
+                w.call(SET_CLIENT_GUID, guid(ask.remember))
                 // Kept until the window has closed: Windows reads them from here.
                 val texts = ask.kind?.let { listOf(it.label, it.endings, "All files", "*.*").map(::text) }
                 val kinds = texts?.let { l -> Memory(l.size * Native.POINTER_SIZE.toLong()).also { m -> l.forEachIndexed { i, t -> m.setPointer(i * Native.POINTER_SIZE.toLong(), t) } } }
-                if (kinds != null) w.must(4, 2, kinds)
-                if (ask.name != null) { w.must(14, WString(ask.name)); w.must(21, WString("csv")) }
-                val shown = w.call(3, owner)
+                if (kinds != null) w.must(SET_FILE_TYPES, 2, kinds)
+                if (ask.name != null) { w.must(SET_FILE_NAME, WString(ask.name)); w.must(SET_DEFAULT_EXTENSION, WString("csv")) }
+                val shown = w.call(SHOW, owner)
                 if (shown == CANCELLED) return null
                 check(shown >= 0) { "The file window didn't open: ${Integer.toHexString(shown)}" }
                 val item = PointerByReference()
-                w.must(19, item)
+                w.must(GET_RESULT, item)
                 val chosen = Com(item.value)
                 try {
                     val path = PointerByReference()
-                    chosen.must(5, FILE_PATH, path)
+                    chosen.must(GET_DISPLAY_NAME, FILE_PATH, path)
                     return File(path.value.getWideString(0)).also { ole("CoTaskMemFree").invokeVoid(arrayOf(path.value)) }
                 } finally { chosen.release() }
             } finally { w.release() }
