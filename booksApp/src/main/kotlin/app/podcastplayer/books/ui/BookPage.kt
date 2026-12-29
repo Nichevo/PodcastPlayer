@@ -65,7 +65,7 @@ fun BookPage(store: LibraryStore, shelf: PhoneShelf, b: LibraryBook, onOpen: (Li
                 }
             }
         }
-        PhoneBooks.readable(b)?.let { e -> item { OnPhone(store, b, e) } }
+        b.readable?.let { e -> item { OnPhone(store, b, e) } }
         item {
             Heading("Have it as")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.Center) {

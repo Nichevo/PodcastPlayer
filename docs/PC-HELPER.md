@@ -304,7 +304,7 @@ EPUB, PDF and Kindle books. Audio files are played from Audiobooks.
   drive works like any other. *Check all now* looks for new files; the app also does that when it
   starts and every six hours. A folder that isn't there for now keeps its books. The files are only read.
 - Title, author, series, genres and cover come from the file, or from Calibre's `metadata.opf` and
-  `cover.jpg` beside it. A PDF goes by its name: `Author - Title.pdf` or the other way round.
+  `cover.jpg` beside it. A PDF's cover is its first page. It goes by its name: `Author - Title.pdf` or the other way round.
   Copy-protected files are listed, but have to be read on the Kindle or in the shop's own app.
 - **Missing details** are looked up in [Open Library](https://openlibrary.org), in the background: author, pages,
   year, genres, series, cover and what the book is about. What it doesn't know, mostly series and descriptions,
@@ -356,7 +356,7 @@ the PC is looking up missing details it sends the library every ten minutes, not
 
 ### Reading, and sending books to the phone
 
-**Read** on an EPUB opens it in a window of its own; other files open in the program Windows has for them.
+**Read** on an EPUB or a PDF opens it in a window of its own; other files open in the program Windows has for them.
 Copy-protected files can't be opened.
 
 | Key | Does |
@@ -365,7 +365,8 @@ Copy-protected files can't be opened.
 | ← ↑ Page Up Shift+Space | Page before |
 | Ctrl+F | Search in the book |
 | Ctrl+D | Bookmark on or off |
-| Ctrl + and Ctrl - | Larger or smaller text |
+| Ctrl + and Ctrl -, or Ctrl + wheel in a PDF | Larger or smaller text; closer to a PDF's page or further away |
+| Ctrl+0 | A PDF's page whole again |
 | Ctrl+C | Copy the marked text |
 | Backspace | Back to where you jumped from |
 | F11 | Full screen; Esc ends it |
@@ -385,5 +386,5 @@ right click a word, to highlight it, add a note, copy it or look it up. *Look up
 
 | File | Written by | What it holds |
 |---|---|---|
-| `sync/reading-pc.json` | PC | Title, author, place, bookmarks, highlights and notes of each book you opened, which books go to the phone, and how it reaches the PC at home |
+| `sync/reading-pc.json` | PC | Title, author, place, bookmarks, highlights and notes of each book you opened, which books go to the phone, the contents of those that are PDFs, and how it reaches the PC at home |
 | `sync/reading-phone.json` | phone | The same from the phone's side, which books it wants and which it has |

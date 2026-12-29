@@ -10,11 +10,20 @@ data class Mark(
     val id: String, val part: Int, val from: Int, /** The same as [from] for a bookmark. */ val to: Int = from, val kind: Kind = Kind.BOOKMARK,
     /** The highlighted words, or how the page of a bookmark starts. */ val text: String = "", val note: String = "",
     /** How far in the book, 0 to 1. */ val far: Double = 0.0, val made: Long = 0, /** When it was last changed; the later change counts. */ val at: Long = made,
+    /** On a page of a PDF: where the words are, since each device counts its letters another way. */ val boxes: List<MarkBox> = emptyList(),
     /** Taken off. It stays in the list, so that the other device takes it off too. */ val off: Boolean = false,
 ) {
     enum class Kind { BOOKMARK, YELLOW, GREEN, BLUE, PINK }
     val place: Place get() = Place(part, from)
 }
+
+/** A part of a page, each side from 0 to 1. */
+@Serializable
+data class MarkBox(val left: Float, val top: Float, val right: Float, val bottom: Float)
+
+/** A line of a PDF's contents. */
+@Serializable
+data class PdfLine(val title: String, val page: Int, val depth: Int = 0)
 
 /** What was read on one day: [day] as 2026-12-29. */
 @Serializable
@@ -47,6 +56,7 @@ data class ReadingFile(
     val v: Int = 1, val books: Map<String, BookReading> = emptyMap(),
     /** The PC: how the phone reaches it at home, and the books it should fetch, with when each was sent. */ val server: BookServerInfo? = null, val send: Map<String, Long> = emptyMap(),
     /** The PC: the books the phone should take off, with when that was asked. */ val take: Map<String, Long> = emptyMap(),
+    /** The PC: the contents of the PDFs that go to the phone, which can't read them itself. */ val contents: Map<String, List<PdfLine>> = emptyMap(),
     /** The phone: the books it asks for, those it has, and what was sent that it's done with. */ val want: Set<String> = emptySet(), val have: Set<String> = emptySet(), val done: Map<String, Long> = emptyMap(),
 ) {
     fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)
@@ -69,6 +79,7 @@ data class ReaderLook(
     /** 0 to 1, or null for that of the system. */ val brightness: Float? = null, val scroll: Boolean = false, /** Two pages side by side when there's room. */ val twoPages: Boolean = true,
     /** Turn pages with the volume keys. */ val volumeKeys: Boolean = true, val lockRotation: Boolean = false, val animate: Boolean = true, val footer: Footer = Footer.PAGES,
     /** What a tap at the sides does. */ val taps: Taps = Taps.SIDES, /** A finger sliding along the left edge sets the brightness. */ val edgeLight: Boolean = true, /** The time above the page; null for where the system's own is hidden. */ val clock: Boolean? = null,
+    /** The pages of a PDF without their white edges. */ val trim: Boolean = true,
     /** The guide to the controls was seen. */ val guided: Boolean = false,
 ) {
     enum class Font(val label: String) { LITERATA("Literata"), ATKINSON("Atkinson"), SERIF("Serif"), SANS("Sans") }

@@ -54,7 +54,7 @@ object EbookScan {
             year = calibre.year ?: own.year, language = calibre.language ?: own.language,
             isbn = own.isbn ?: calibre.isbn, asin = own.asin ?: calibre.asin,
             about = (calibre.about ?: own.about)?.take(6_000), genres = calibre.genres.ifEmpty { own.genres }.take(12),
-            locked = own.locked, bytes = f.length(), addedAt = f.lastModified(),
+            pages = if (form == BookForm.PDF) runCatching { PcPdf.pages(f) }.getOrNull() else null, locked = own.locked, bytes = f.length(), addedAt = f.lastModified(),
         )
     }
 
@@ -220,11 +220,11 @@ object EbookScan {
         return runCatching { save(img, 600, big); save(img, 240, small); true }.getOrDefault(false)
     }
 
-    /** Makes [big] and [small] from the picture in an EPUB, or the one Calibre keeps beside a book. */
+    /** Makes [big] and [small] from the picture in an EPUB, the first page of a PDF, or the one Calibre keeps beside a book. */
     fun cover(f: File, big: File, small: File): Boolean {
         val beside = File(f.parentFile, "cover.jpg").takeIf { it.isFile && File(f.parentFile, "metadata.opf").isFile }
         val img = beside?.let { runCatching { ImageIO.read(it) }.getOrNull() }
-            ?: (if (form(f) == BookForm.EPUB) runCatching { inside(f) }.getOrNull() else null) ?: return false
+            ?: runCatching { when (form(f)) { BookForm.EPUB -> inside(f); BookForm.PDF -> PcPdf.cover(f); else -> null } }.getOrNull() ?: return false
         return runCatching { save(img, 600, big); save(img, 240, small); true }.getOrDefault(false)
     }
 

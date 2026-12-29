@@ -125,11 +125,11 @@ class ShelfDesk(val shelves: Shelves, val room: ReadingRoom) {
 
     fun choose(id: String) { chosen = chosen.orEmpty().let { if (id in it) it - id else it + id } }
 
-    /** Opens a book: here when it's an EPUB, otherwise, or with [elsewhere], in the program Windows has for it. */
+    /** Opens a book: here when it's an EPUB or a PDF, otherwise, or with [elsewhere], in the program Windows has for it. */
     fun open(b: LibraryBook, elsewhere: Boolean = false): String? {
         val e = b.opens ?: return "There's no file of it that opens here."
         val f = shelves.file(e)?.takeIf { it.exists() } ?: return "Its file isn't there now."
-        if (e.form == BookForm.EPUB && !elsewhere) { room.read(b, e, f); return null }
+        if (b.readable != null && !elsewhere) { room.read(b, e, f); return null }
         return runCatching { java.awt.Desktop.getDesktop().open(f) }.exceptionOrNull()?.let { "Windows has no program for .${f.extension} files yet." }
     }
 
@@ -137,9 +137,9 @@ class ShelfDesk(val shelves: Shelves, val room: ReadingRoom) {
 
     fun menu(b: LibraryBook): List<ContextMenuItem> = buildList {
         if (b.opens != null) add(ContextMenuItem(openWord(b)) { open(b) })
-        if (b.opens?.form == BookForm.EPUB) add(ContextMenuItem("Open in another program") { open(b, elsewhere = true) })
+        if (b.readable != null) add(ContextMenuItem("Open in another program") { open(b, elsewhere = true) })
         add(ContextMenuItem("Put on Read next") { shelves.addNext(listOf(FoundBook(b.title, b.author, book = b)), later = false) })
-        if (room.phoneFile(b) != null) room.phoneFile(b)!!.id.let { id ->
+        if (b.readable != null) b.readable!!.id.let { id ->
             val mine = room.store.saved.value.reading
             if (id in mine.send) add(ContextMenuItem("Don't send to the phone") { room.unsend(listOf(b)) })
             else if (id in room.store.other.value.have && id !in mine.take) add(ContextMenuItem("Take off the phone") { room.unsend(listOf(b)) })
@@ -154,7 +154,7 @@ class ShelfDesk(val shelves: Shelves, val room: ReadingRoom) {
     }
 }
 
-private fun openWord(b: LibraryBook) = if (b.opens?.form == BookForm.EPUB) "Read" else "Open"
+private fun openWord(b: LibraryBook) = if (b.readable != null) "Read" else "Open"
 
 private fun action(s: ReadStatus) = when (s) { ReadStatus.UNREAD -> "Mark as not read"; ReadStatus.READING -> "I'm reading it now"; ReadStatus.READ -> "Mark as read" }
 
@@ -496,8 +496,8 @@ private fun Chosen(desk: ShelfDesk, d: ShelvesData, chosen: Set<String>, page: L
             OutlinedButton(onClick = { then { desk.shelves.setStatus(list, ReadStatus.UNREAD) } }) { Text("Not read") }
             OutlinedButton(onClick = { then { desk.shelves.setForm(list, BookForm.PAPER, true) } }) { Text("I have them on paper") }
             OutlinedButton(onClick = { then { desk.shelves.setForm(list, BookForm.KINDLE, true) } }) { Text("On Kindle") }
-            val files = list.filter { desk.room.phoneFile(it) != null }
-            val (there, gone) = files.partition { b -> desk.room.phoneFile(b)!!.id.let { it in desk.room.store.saved.value.reading.send || it in desk.room.store.other.value.have && it !in desk.room.store.saved.value.reading.take } }
+            val files = list.filter { it.readable != null }
+            val (there, gone) = files.partition { b -> b.readable!!.id.let { it in desk.room.store.saved.value.reading.send || it in desk.room.store.other.value.have && it !in desk.room.store.saved.value.reading.take } }
             if (gone.isNotEmpty()) OutlinedButton(onClick = { then { desk.room.send(gone) } }) { Text("Send ${gone.size} to the phone") }
             if (there.isNotEmpty()) OutlinedButton(onClick = { then { desk.room.unsend(there) } }) { Text("Take ${there.size} off the phone") }
         }
@@ -616,7 +616,7 @@ private fun Pane(desk: ShelfDesk, b: LibraryBook, d: ShelvesData, onListen: (Str
             if (d.next.none { it.second?.id == b.id }) OutlinedButton(onClick = { shelves.addNext(listOf(FoundBook(b.title, b.author, book = b)), later = false) }) { Text("Read next") }
         }
         problem?.let { Text(it, color = Red, fontSize = 12.sp) }
-        desk.room.phoneFile(b)?.let { e -> OnPhone(desk.room, b, e.id) }
+        b.readable?.let { e -> OnPhone(desk.room, b, e.id) }
         if (b.opens == null && BookForm.KINDLE in b.forms) Text(if (b.ebooks.any { it.locked }) "Its file is copy-protected: read it on the Kindle." else "Read it on the Kindle.", color = Amber, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
 
         if (fixing) Fix(shelves, b) { fixing = false }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -57,6 +58,7 @@ import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.changedToUp
@@ -73,6 +75,7 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
@@ -98,6 +101,14 @@ private class Shown(val part: Int, val slices: List<Slice>, val corner: Offset)
 
 private val MARGINS = listOf(10, 18, 28, 44, 64)
 private const val GAP = 48
+
+/** A book of either kind on the screen: see [ReaderScreen]. */
+@Composable
+fun BookScreen(book: OpenBook, look: ReaderLook, onLook: (ReaderLook) -> Unit, host: ReaderHost, night: Boolean, view: ReaderView, insets: PaddingValues = PaddingValues(), bars: PaddingValues = insets, modifier: Modifier = Modifier, onClose: () -> Unit, onFinished: (Int?) -> Unit) = when (book) {
+    is Reader -> ReaderScreen(book, look, onLook, host, night, view, insets, bars, modifier, onClose, onFinished)
+    is PdfReader -> PdfScreen(book, look, onLook, host, night, view, insets, bars, modifier, onClose, onFinished)
+    else -> {}
+}
 
 /**
  * A book on the screen, with everything around it. [insets] is what a camera hole covers, [bars]
@@ -147,29 +158,35 @@ fun ReaderScreen(reader: Reader, look: ReaderLook, onLook: (ReaderLook) -> Unit,
                 if (laid == null) Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = tint.quiet) }
                 else Pages(reader, laid, look, onLook, host, tint, view, full, with(density) { top.toPx() }, two)
 
-                // The line above and below the text.
-                if (laid != null) {
-                    val quiet = MaterialTheme.typography.labelMedium.copy(color = tint.quiet)
-                    Text(reader.chapter()?.title ?: reader.title, Modifier.align(Alignment.TopCenter).padding(top = insets.calculateTopPadding() + 9.dp).padding(horizontal = 78.dp), style = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (look.clock ?: host.touch) {
-                        val time by produceState(host.clock(), host) { while (true) { value = host.clock(); delay(10_000) } }
-                        Text(time, Modifier.align(Alignment.TopStart).padding(top = insets.calculateTopPadding() + 9.dp, start = maxOf(side, 14.dp)), style = quiet, maxLines = 1)
-                    }
-                    if (reader.bookmark(laid) != null) Box(Modifier.align(Alignment.TopEnd).padding(end = 18.dp)) { Pic(Icons.bookmark, "Bookmark", 26.dp, if (tint.dark) Color(0xFFB9553F) else Color(0xFFC9563C)) }
-                    Row(Modifier.align(Alignment.BottomCenter).padding(bottom = insets.calculateBottomPadding() + 9.dp).padding(horizontal = side).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(when (look.footer) {
-                            ReaderLook.Footer.PAGES -> if (look.scroll) ReadingPace.words(reader.minutesLeft(laid)) + " left in chapter" else reader.pagesLeft(laid).let { if (it == 0) "Last page of chapter" else if (it == 1) "1 page left in chapter" else "$it pages left in chapter" }
-                            ReaderLook.Footer.TIME -> ReadingPace.words(reader.minutesLeft(laid)) + " left in chapter"
-                            ReaderLook.Footer.BOOK -> ReadingPace.words(reader.bookMinutesLeft(laid)) + " left in book"
-                            ReaderLook.Footer.PLACE -> reader.bookPage(laid).let { (p, n) -> "Page $p of $n" }
-                            ReaderLook.Footer.NONE -> ""
-                        }, Modifier.weight(1f), style = quiet, maxLines = 1)
-                        if (look.footer != ReaderLook.Footer.NONE) Text("${(reader.far(reader.place) * 100).toInt()}%", style = quiet)
+                if (laid != null) Edges(reader, look, host, tint, insets, side, reader.chapterTitle ?: reader.title) {
+                    when (look.footer) {
+                        ReaderLook.Footer.PAGES -> if (look.scroll) ReadingPace.words(reader.minutesLeft(laid)) + " left in chapter" else reader.pagesLeft(laid).let { if (it == 0) "Last page of chapter" else if (it == 1) "1 page left in chapter" else "$it pages left in chapter" }
+                        ReaderLook.Footer.TIME -> ReadingPace.words(reader.minutesLeft(laid)) + " left in chapter"
+                        ReaderLook.Footer.BOOK -> ReadingPace.words(reader.bookMinutesLeft(laid)) + " left in book"
+                        ReaderLook.Footer.PLACE -> reader.bookPage(laid).let { (p, n) -> "Page $p of $n" }
+                        ReaderLook.Footer.NONE -> ""
                     }
                 }
-                Around(reader, laid, look, onLook, host, tint, night, view, bars, wide, onClose, onFinished)
+                TextAround(reader, look, host, view, bars)
+                Around(reader, look, onLook, host, tint, night, view, bars, wide, onClose, onFinished)
             }
         }
+    }
+}
+
+/** The lines above and below the page. */
+@Composable
+internal fun BoxScope.Edges(reader: OpenBook, look: ReaderLook, host: ReaderHost, tint: Tint, insets: PaddingValues, side: Dp, title: String, footer: () -> String) {
+    val quiet = MaterialTheme.typography.labelMedium.copy(color = tint.quiet)
+    Text(title, Modifier.align(Alignment.TopCenter).padding(top = insets.calculateTopPadding() + 9.dp).padding(horizontal = 78.dp), style = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    if (look.clock ?: host.touch) {
+        val time by produceState(host.clock(), host) { while (true) { value = host.clock(); delay(10_000) } }
+        Text(time, Modifier.align(Alignment.TopStart).padding(top = insets.calculateTopPadding() + 9.dp, start = maxOf(side, 14.dp)), style = quiet, maxLines = 1)
+    }
+    if (reader.bookmark != null) Box(Modifier.align(Alignment.TopEnd).padding(end = 18.dp)) { Pic(Icons.bookmark, "Bookmark", 26.dp, if (tint.dark) Color(0xFFB9553F) else Color(0xFFC9563C)) }
+    Row(Modifier.align(Alignment.BottomCenter).padding(bottom = insets.calculateBottomPadding() + 9.dp).padding(horizontal = side).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(footer(), Modifier.weight(1f), style = quiet, maxLines = 1)
+        if (look.footer != ReaderLook.Footer.NONE) Text("${(reader.far(reader.place) * 100).toInt()}%", style = quiet)
     }
 }
 
@@ -402,16 +419,7 @@ private fun Pages(reader: Reader, laid: Laid, look: ReaderLook, onLook: (ReaderL
                     val across = abs(at.x - down.position.x) > abs(at.y - down.position.y)
                     if (!across) {
                         if (!mouse && lookNow.edgeLight && down.position.x < full.width * .1f) {
-                            val from = Light.shown(lookNow.brightness ?: host.brightness())
-                            while (true) {
-                                val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                                if (!c.pressed) break
-                                c.consume()
-                                val now = (from + (at.y - c.position.y) / (full.height * .6f)).coerceIn(0f, 1f)
-                                setLook(lookNow.copy(brightness = Light.set(now)))
-                                view.setting = "Brightness ${(now * 100).roundToInt()}%"
-                            }
-                            view.setting = null
+                            slideLight(down.id, at, full.height, { lookNow }, { setLook(it) }, host, view)
                             return@awaitEachGesture
                         }
                         // Down from the top or up from the bottom: the bars, as on other readers.
@@ -443,16 +451,35 @@ private fun Pages(reader: Reader, laid: Laid, look: ReaderLook, onLook: (ReaderL
         clipRect(0f, clip.first, size.width, clip.second) { translate(x) { all.forEach { draw(it, reader, shape, tint, pictures, look.bold) } } }
         // A shadow of the fold between two pages.
         if (two) drawLine(tint.text.copy(alpha = .08f), Offset(size.width / 2, top), Offset(size.width / 2, top + shape.height), 1.dp.toPx())
-        if (reader.selected != null) ends().let { (a, b) -> listOf(a, b).forEach { r -> if (r != null) { drawLine(tint.link, Offset(r.left, r.top), Offset(r.left, r.bottom), 2.dp.toPx()); drawCircle(tint.link, 6.dp.toPx(), Offset(r.left, r.bottom + 5.dp.toPx())) } } }
-        // The words under the finger, larger and above it.
-        view.finger?.let { f ->
-            val r = 46.dp.toPx()
-            val at = Offset(f.x.coerceIn(r, size.width - r), if (f.y > r * 3) f.y - r * 1.9f else f.y + r * 2.2f)
-            val circle = Path().apply { addOval(Rect(at, r)) }
-            drawCircle(tint.quiet, r + 1.5f.dp.toPx(), at)
-            clipPath(circle) { drawRect(tint.back); translate(at.x - f.x * 1.35f, at.y - f.y * 1.35f) { scale(1.35f, Offset.Zero) { all.forEach { draw(it, reader, shape, tint, pictures, look.bold) } } } }
-        }
+        if (reader.selected != null) handles(ends(), tint)
+        view.finger?.let { magnify(it, tint) { all.forEach { draw(it, reader, shape, tint, pictures, look.bold) } } }
     }
+}
+
+/** A finger going up and down the left edge sets the brightness. */
+internal suspend fun AwaitPointerEventScope.slideLight(id: PointerId, start: Offset, height: Float, look: () -> ReaderLook, onLook: (ReaderLook) -> Unit, host: ReaderHost, view: ReaderView) {
+    val from = Light.shown(look().brightness ?: host.brightness())
+    while (true) {
+        val c = awaitPointerEvent().changes.firstOrNull { it.id == id } ?: break
+        if (!c.pressed) break
+        c.consume()
+        val now = (from + (start.y - c.position.y) / (height * .6f)).coerceIn(0f, 1f)
+        onLook(look().copy(brightness = Light.set(now)))
+        view.setting = "Brightness ${(now * 100).roundToInt()}%"
+    }
+    view.setting = null
+}
+
+/** What to drag at both ends of the picked words. */
+internal fun DrawScope.handles(ends: Pair<Rect?, Rect?>, tint: Tint) = ends.toList().forEach { r -> if (r != null) { drawLine(tint.link, Offset(r.left, r.top), Offset(r.left, r.bottom), 2.dp.toPx()); drawCircle(tint.link, 6.dp.toPx(), Offset(r.left, r.bottom + 5.dp.toPx())) } }
+
+/** The words under the finger, larger and above it. */
+internal fun DrawScope.magnify(f: Offset, tint: Tint, page: DrawScope.() -> Unit) {
+    val r = 46.dp.toPx()
+    val at = Offset(f.x.coerceIn(r, size.width - r), if (f.y > r * 3) f.y - r * 1.9f else f.y + r * 2.2f)
+    val circle = Path().apply { addOval(Rect(at, r)) }
+    drawCircle(tint.quiet, r + 1.5f.dp.toPx(), at)
+    clipPath(circle) { drawRect(tint.back); translate(at.x - f.x * 1.35f, at.y - f.y * 1.35f) { scale(1.35f, Offset.Zero) { page() } } }
 }
 
 private fun DrawScope.draw(s: Shown, reader: Reader, shape: PageShape, tint: Tint, pictures: Map<String, ImageBitmap>, bold: Boolean) {

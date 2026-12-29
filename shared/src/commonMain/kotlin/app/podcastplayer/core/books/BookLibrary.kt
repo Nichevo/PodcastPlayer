@@ -147,6 +147,8 @@ data class LibraryBook(
 
     /** It can be opened here: a file that isn't locked. */
     val opens: Ebook? get() = ebooks.filter { !it.locked }.minByOrNull { it.form }
+    /** The file that can be read in the app, on the PC and the phone. */
+    val readable: Ebook? get() = opens?.takeIf { it.form == BookForm.EPUB || it.form == BookForm.PDF }
 }
 
 /** Two books that may be one. The keys name the question, so the answer is remembered. */

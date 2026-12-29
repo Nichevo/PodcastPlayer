@@ -63,9 +63,12 @@ import app.podcastplayer.core.reader.BookFile
 import app.podcastplayer.core.reader.BookReading
 import app.podcastplayer.core.reader.Epub
 import app.podcastplayer.core.reader.ReaderLook
+import app.podcastplayer.core.reader.ReadingPace
 import app.podcastplayer.reader.Reader
 import app.podcastplayer.reader.ReaderHost
-import app.podcastplayer.reader.ReaderScreen
+import app.podcastplayer.reader.BookScreen
+import app.podcastplayer.reader.OpenBook
+import app.podcastplayer.reader.PdfReader
 import app.podcastplayer.reader.ReaderView
 import app.podcastplayer.reader.Tint
 import kotlinx.coroutines.CancellationException
@@ -105,9 +108,9 @@ class PhoneHost(private val context: Context) : ReaderHost {
 class ReaderActivity : ComponentActivity() {
     private val app get() = application as BooksApp
     private val view = ReaderView()
-    private var reader by mutableStateOf<Reader?>(null)
+    private var reader by mutableStateOf<OpenBook?>(null)
     private var problem by mutableStateOf<String?>(null)
-    private var file: BookFile? = null
+    private var file: AutoCloseable? = null
     private var id = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -119,8 +122,15 @@ class ReaderActivity : ComponentActivity() {
         val books = app.store.books
         lifecycleScope.launch {
             try {
-                val epub = withContext(Dispatchers.IO) { BookFile(books.file(id)).let { file = it; Epub(it) } }
-                reader = Reader(epub, id, title.ifEmpty { epub.title }, books.store.book(id) ?: BookReading(), books.store.saved.value.pace, host, ::started) { r, p -> books.store.keep(id, r, p) }
+                val f = books.file(id)
+                val start = books.store.book(id) ?: BookReading()
+                val pace = books.store.saved.value.pace
+                val keep = { r: BookReading, p: ReadingPace -> books.store.keep(id, r, p) }
+                reader = if (withContext(Dispatchers.IO) { BookFile.isPdf(f) }) {
+                    val pdf = withContext(Dispatchers.IO) { PhonePdf(f).also { file = it } }
+                    // Android can't read them from the file; the PC does.
+                    PdfReader(pdf, books.store.other.value.contents[id].orEmpty(), id, title, start, pace, host, ::started, keep)
+                } else withContext(Dispatchers.IO) { BookFile(f).let { file = it; Epub(it) } }.let { epub -> Reader(epub, id, title.ifEmpty { epub.title }, start, pace, host, ::started, keep) }
                 books.store.other.collect { o -> o.books[id]?.let { reader?.arrived(it) } }
             } catch (e: CancellationException) { throw e } catch (e: Exception) { problem = "This book can't be opened: " + (e.message ?: "its file is damaged.") }
         }
@@ -147,7 +157,7 @@ class ReaderActivity : ComponentActivity() {
 
     @OptIn(ExperimentalLayoutApi::class)
     @Composable
-    private fun Page(r: Reader, host: ReaderHost) {
+    private fun Page(r: OpenBook, host: ReaderHost) {
         val store = app.store.books.store
         val saved by store.saved.collectAsState()
         val look = saved.look
@@ -167,7 +177,7 @@ class ReaderActivity : ComponentActivity() {
         LaunchedEffect(r.place, bars) { window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); delay(12 * 60_000L); window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
         BackHandler { if (!view.back(r, bars = false)) finish() }
         // While only the page shows, a swipe from the very edge turns it too, and doesn't close the book. With the menu open it goes back as anywhere.
-        Box(if (view.quiet && !r.ended) Modifier.fillMaxSize().systemGestureExclusion() else Modifier.fillMaxSize()) { ReaderScreen(
+        Box(if (view.quiet && !r.ended) Modifier.fillMaxSize().systemGestureExclusion() else Modifier.fillMaxSize()) { BookScreen(
             r, look, store::look, host, night, view, WindowInsets.displayCutout.asPaddingValues(), WindowInsets.displayCutout.union(WindowInsets.systemBarsIgnoringVisibility).union(WindowInsets.ime).asPaddingValues(),
             onClose = ::finish, onFinished = ::finished,
         ) }

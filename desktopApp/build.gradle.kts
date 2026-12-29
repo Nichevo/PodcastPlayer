@@ -23,6 +23,8 @@ kotlin {
             implementation(libs.compose.mp.material3)
             implementation(libs.kotlinx.coroutines.swing)
             implementation(libs.onnxruntime)
+            // Draws the pages of PDFs. The phone has its own way.
+            implementation(libs.pdfbox)
         }
         jvmTest.dependencies {
             implementation(libs.kotlin.test)

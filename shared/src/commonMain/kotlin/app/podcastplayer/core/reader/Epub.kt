@@ -170,17 +170,18 @@ class Epub(private val zip: Packed) {
 
     companion object {
         /** Every place where [words] stand, whatever their capitals, accents and kind of apostrophe. */
-        fun search(part: Part, words: String): List<Found> {
+        fun search(part: Part, words: String): List<Found> = search(part.text, part.index, words)
+
+        internal fun search(text: String, part: Int, words: String): List<Found> {
             val q = same(words.trim())
             if (q.length < 2) return emptyList()
-            val text = part.text
             val plain = same(text)
             val out = ArrayList<Found>()
             var i = plain.indexOf(q)
             while (i >= 0) {
                 val from = maxOf(0, i - 40).let { f -> if (f == 0) 0 else text.indexOf(' ', f).let { if (it in f..<i) it + 1 else f } }
                 val to = minOf(text.length, i + q.length + 60).let { t -> if (t == text.length) t else text.lastIndexOf(' ', t).let { if (it > i + q.length) it else t } }
-                out += Found(Place(part.index, i), q.length, text.substring(from, to).replace('\n', ' '), i - from)
+                out += Found(Place(part, i), q.length, text.substring(from, to).replace('\n', ' '), i - from)
                 i = plain.indexOf(q, i + q.length)
             }
             return out

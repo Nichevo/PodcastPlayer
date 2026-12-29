@@ -29,5 +29,9 @@ class BookFile(file: File) : Packed, Closeable {
         while (out.size() < most) { val n = read(buf); if (n < 0) break; out.write(buf, 0, n) }
     }.toByteArray()
 
-    private companion object { const val MOST = 60_000_000 }
+    companion object {
+        private const val MOST = 60_000_000
+        /** Goes by what the file starts with, not by its name. */
+        fun isPdf(file: File): Boolean = file.inputStream().use { i -> val b = ByteArray(1024); val n = i.read(b); n > 4 && "%PDF-" in String(b, 0, n, Charsets.ISO_8859_1) }
+    }
 }

@@ -228,7 +228,8 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         for (folder in here.sortedByDescending { it.length }) for (f in EbookScan.files(File(folder))) {
             if (!seen.add(f.path)) continue
             val c = known[f.path]
-            if (c != null && c.bytes == f.length() && c.modifiedAt == f.lastModified()) kept += if (c.folder == folder) c else c.copy(folder = folder, path = f.relativeTo(File(folder)).invariantSeparatorsPath)
+            // PDFs from before their pages were counted are read once more.
+            if (c != null && c.bytes == f.length() && c.modifiedAt == f.lastModified() && (c.book.form != BookForm.PDF || c.book.pages != null)) kept += if (c.folder == folder) c else c.copy(folder = folder, path = f.relativeTo(File(folder)).invariantSeparatorsPath)
             else fresh += folder to f
         }
         val pool = Executors.newFixedThreadPool(4) { r -> Thread(r, "ebook-read").apply { isDaemon = true } }
@@ -246,7 +247,7 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         val next = CacheFile(kept, first = here.associateWith { now } + old.first.filterKeys { it in folders }, last = old.last.filterKeys { it in folders } + here.associateWith { now })
         cache.value = next
         AppFiles.writeAtomic(cacheFile, SyncFiles.json.encodeToString(CacheFile.serializer(), next))
-        val none = File(AppFiles.bookCovers, "none-ebooks.txt")
+        val none = File(AppFiles.bookCovers, "none-ebooks-2.txt")
         val without = runCatching { none.readLines().toMutableSet() }.getOrDefault(mutableSetOf())
         val todo = kept.filter { it.folder in here && it.book.id !in without && !books.cover(it.book.id, small = true).exists() }.distinctBy { it.book.id }
         todo.forEachIndexed { i, c ->

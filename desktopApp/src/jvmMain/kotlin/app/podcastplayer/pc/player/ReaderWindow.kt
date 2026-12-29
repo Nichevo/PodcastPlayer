@@ -48,14 +48,18 @@ import app.podcastplayer.core.reader.BookFile
 import app.podcastplayer.core.reader.BookReading
 import app.podcastplayer.core.reader.Epub
 import app.podcastplayer.core.reader.ReaderLook
+import app.podcastplayer.core.reader.PdfLine
 import app.podcastplayer.core.reader.ReadingFile
+import app.podcastplayer.core.reader.ReadingPace
 import app.podcastplayer.core.reader.ReadingStore
 import app.podcastplayer.pc.AppFiles
 import app.podcastplayer.pc.Dropbox
 import app.podcastplayer.reader.Panel
 import app.podcastplayer.reader.Reader
 import app.podcastplayer.reader.ReaderHost
-import app.podcastplayer.reader.ReaderScreen
+import app.podcastplayer.reader.BookScreen
+import app.podcastplayer.reader.OpenBook
+import app.podcastplayer.reader.PdfReader
 import app.podcastplayer.reader.ReaderView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -107,12 +111,12 @@ class ReadingRoom(private val shelves: Shelves, private val server: BookServer, 
 
     // Books for the phone
 
-    /** The file of a book the phone may have: an open EPUB. */
-    private fun file(id: String): File? = book(id)?.ebooks?.firstOrNull { it.id == id && it.form == BookForm.EPUB && !it.locked }?.let(shelves::file)?.takeIf { it.exists() }
+    /** The file of a book the phone may have: an open EPUB or PDF. */
+    private fun file(id: String): File? = book(id)?.readable?.takeIf { it.id == id }?.let(shelves::file)?.takeIf { it.exists() }
     private fun wanted(): Boolean = store.other.value.let { it.want.isNotEmpty() || it.have.isNotEmpty() } || store.saved.value.reading.send.isNotEmpty()
 
     fun send(books: List<LibraryBook>) {
-        val ids = books.mapNotNull { phoneFile(it)?.id }.filter { it !in store.other.value.have || it in store.saved.value.reading.take }
+        val ids = books.mapNotNull { it.readable?.id }.filter { it !in store.other.value.have || it in store.saved.value.reading.take }
         store.edit { f -> f.copy(send = f.send + ids.associateWith { System.currentTimeMillis() }, take = f.take - ids.toSet()) }; syncSoon()
     }
     /** Doesn't send it after all, or takes it off the phone. Your place and marks stay. */
@@ -120,11 +124,18 @@ class ReadingRoom(private val shelves: Shelves, private val server: BookServer, 
         val ids = books.flatMap { b -> b.ebooks.map { it.id } }.toSet()
         store.edit { f -> f.copy(send = f.send - ids, take = f.take + ids.filter { it in store.other.value.have }.associateWith { System.currentTimeMillis() }) }; syncSoon()
     }
-    fun phoneFile(b: LibraryBook): Ebook? = b.ebooks.firstOrNull { it.form == BookForm.EPUB && !it.locked }
+
+    /** The contents of the PDFs that are for the phone, each read once. A few at a time: they may be large and far away. */
+    private fun contents(f: ReadingFile): Map<String, List<PdfLine>> {
+        val phone = store.other.value
+        val ids = f.send.keys + phone.want + phone.have
+        val new = ids.filter { it !in f.contents }.filter { id -> book(id)?.readable?.let { it.id == id && it.form == BookForm.PDF } == true }.take(5)
+        return f.contents.filterKeys { it in ids } + new.mapNotNull { id -> file(id)?.let { id to runCatching { PcPdf.contents(it) }.getOrDefault(emptyList()) } }
+    }
 
     /** If a book's ebook or audiobook is on the phone, on its way there, or could go. */
     fun onPhone(b: LibraryBook, mine: ReadingFile, phone: ReadingFile, audio: BooksData): String? {
-        val e = phoneFile(b)?.id
+        val e = b.readable?.id
         return when {
             e != null && e in phone.have && e !in mine.take || b.audio.any { it.id in audio.onPhone } -> LibraryShelf.THERE
             e != null && (e in mine.send || e in phone.want) || b.audio.any { audio.wanted(it.id) } -> LibraryShelf.COMING
@@ -140,7 +151,8 @@ class ReadingRoom(private val shelves: Shelves, private val server: BookServer, 
     internal fun sync(read: (String) -> String?, write: (String, ByteArray) -> Unit) = store.sync(read, write) {
         val phone = store.other.value
         val info = if (wanted()) server.info() else null
-        store.edit { f -> f.copy(send = f.send.filter { (id, at) -> (phone.done[id] ?: 0) < at }, take = f.take.filterKeys { it in phone.have }, server = info) }
+        val contents = contents(store.saved.value.reading)
+        store.edit { f -> f.copy(send = f.send.filter { (id, at) -> (phone.done[id] ?: 0) < at }, take = f.take.filterKeys { it in phone.have }, server = info, contents = contents) }
     }
 }
 
@@ -173,7 +185,7 @@ fun ReaderWindow(room: ReadingRoom, icon: Painter) {
     val open = room.open ?: return
     val state = rememberWindowState(size = DpSize(1180.dp, 860.dp))
     val view = remember(open.id) { ReaderView() }
-    var book by remember(open.id) { mutableStateOf<Reader?>(null) }
+    var book by remember(open.id) { mutableStateOf<OpenBook?>(null) }
     var problem by remember(open.id) { mutableStateOf<String?>(null) }
     val saved by room.store.saved.collectAsState()
     val look = saved.look
@@ -185,13 +197,16 @@ fun ReaderWindow(room: ReadingRoom, icon: Painter) {
         val sizes = ReaderLook.SIZES
         when {
             ev.key == Key.Escape -> if (!view.back(r)) { if (state.placement == WindowPlacement.Fullscreen) full(false) else return false }
+            r is PdfReader && ev.isCtrlPressed && (ev.key == Key.Equals || ev.key == Key.NumPadAdd) -> view.zoom(1)
+            r is PdfReader && ev.isCtrlPressed && (ev.key == Key.Minus || ev.key == Key.NumPadSubtract) -> view.zoom(-1)
+            r is PdfReader && ev.isCtrlPressed && (ev.key == Key.Zero || ev.key == Key.NumPad0) -> view.zoom(0)
             ev.key == Key.F11 -> full(state.placement != WindowPlacement.Fullscreen)
             ev.isCtrlPressed && ev.key == Key.F -> { view.bars = true; view.panel = Panel.SEARCH }
             ev.isCtrlPressed && (ev.key == Key.Equals || ev.key == Key.NumPadAdd) -> room.store.look(look.copy(size = sizes.firstOrNull { it > look.size } ?: look.size))
             ev.isCtrlPressed && (ev.key == Key.Minus || ev.key == Key.NumPadSubtract) -> room.store.look(look.copy(size = sizes.lastOrNull { it < look.size } ?: look.size))
             view.typing -> return false
-            ev.isCtrlPressed && ev.key == Key.D -> r.laid()?.let(r::toggleBookmark)
-            ev.isCtrlPressed && ev.key == Key.C -> r.selected?.let { s -> r.laid(s.part)?.part?.text?.substring(s.from, s.to)?.let(PcHost::copy) }
+            ev.isCtrlPressed && ev.key == Key.D -> if (r.ready) r.toggleBookmark()
+            ev.isCtrlPressed && ev.key == Key.C -> r.picked?.let(PcHost::copy)
             ev.isCtrlPressed || view.panel != null -> return false
             ev.key == Key.DirectionRight || ev.key == Key.PageDown || ev.key == Key.DirectionDown || ev.key == Key.Spacebar && !ev.isShiftPressed -> view.turn(1)
             ev.key == Key.DirectionLeft || ev.key == Key.PageUp || ev.key == Key.DirectionUp || ev.key == Key.Spacebar -> view.turn(-1)
@@ -205,11 +220,16 @@ fun ReaderWindow(room: ReadingRoom, icon: Painter) {
         LaunchedEffect(Unit) { window.minimumSize = Dimension(420, 420) }
         LaunchedEffect(room.raised) { state.isMinimized = false; window.toFront(); window.requestFocus() }
         LaunchedEffect(open.id) {
-            var file: BookFile? = null
+            var file: AutoCloseable? = null
             try {
-                val epub = withContext(Dispatchers.IO) { file = BookFile(open.file); Epub(file!!) }
-                val s = room.store.saved.value
-                book = Reader(epub, open.id, open.title, room.store.book(open.id) ?: BookReading(), s.pace, PcHost, { room.started(open.id) }) { r, p -> room.store.keep(open.id, r, p) }
+                val start = room.store.book(open.id) ?: BookReading()
+                val pace = room.store.saved.value.pace
+                val started = { room.started(open.id) }
+                val keep = { r: BookReading, p: ReadingPace -> room.store.keep(open.id, r, p) }
+                book = if (withContext(Dispatchers.IO) { BookFile.isPdf(open.file) }) {
+                    val (pdf, contents) = withContext(Dispatchers.IO) { PcPdf(open.file).let { file = it; it to it.contents } }
+                    PdfReader(pdf, contents, open.id, open.title, start, pace, PcHost, started, keep)
+                } else Reader(withContext(Dispatchers.IO) { BookFile(open.file).let { file = it; Epub(it) } }, open.id, open.title, start, pace, PcHost, started, keep)
                 room.store.other.collect { o -> o.books[open.id]?.let { book?.arrived(it) } }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { problem = "This book can't be opened: " + (e.message ?: "its file is damaged.") } finally { runCatching { file?.close() } }
         }
@@ -221,7 +241,7 @@ fun ReaderWindow(room: ReadingRoom, icon: Painter) {
                 Column(Modifier.padding(32.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) { Text(problem!!); TextButton(onClick = { runCatching { java.awt.Desktop.getDesktop().open(open.file) }; room.close() }) { Text("Open it in another program") } }
             }
             r == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
-            else -> ReaderScreen(r, look, room.store::look, PcHost, isSystemInDarkTheme(), view, onClose = room::close, onFinished = { room.finished(open.id, it) })
+            else -> BookScreen(r, look, room.store::look, PcHost, isSystemInDarkTheme(), view, onClose = room::close, onFinished = { room.finished(open.id, it) })
         }
     }
 }

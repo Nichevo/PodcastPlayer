@@ -5,8 +5,7 @@ import app.podcastplayer.core.books.BookAuth
 import app.podcastplayer.core.books.BookServerInfo
 import app.podcastplayer.core.books.LibraryBook
 import app.podcastplayer.core.books.LibraryShelf
-import app.podcastplayer.core.books.BookForm
-import app.podcastplayer.core.books.Ebook
+import app.podcastplayer.core.reader.BookFile
 import app.podcastplayer.core.reader.ReadingFile
 import app.podcastplayer.core.reader.ReadingStore
 import kotlinx.coroutines.CoroutineScope
@@ -31,7 +30,7 @@ class PhoneBooks(private val dir: File, private val scope: CoroutineScope, priva
     val store = ReadingStore(File(dir, "reading.json"), ReadingFile.PHONE, ReadingFile.PC)
     private val files = File(dir, "ebooks").also { it.mkdirs() }
 
-    private val _have = MutableStateFlow(files.list().orEmpty().filter { it.endsWith(".epub") }.map { it.removeSuffix(".epub") }.toSet())
+    private val _have = MutableStateFlow(files.list().orEmpty().filter { it.endsWith(".epub") || it.endsWith(".pdf") }.map { it.substringBeforeLast('.') }.toSet())
     val have: StateFlow<Set<String>> = _have
     private val _coming = MutableStateFlow<Map<String, Coming>>(emptyMap())
     /** What's coming or was asked for. */
@@ -39,7 +38,7 @@ class PhoneBooks(private val dir: File, private val scope: CoroutineScope, priva
 
     init { _coming.value = wanted().associateWith { Coming(waits = WAITS) } }
 
-    fun file(id: String) = File(files, "$id.epub")
+    fun file(id: String): File = File(files, "$id.pdf").takeIf { it.exists() } ?: File(files, "$id.epub")
 
     /** What you asked for, and what was sent from the PC. */
     private fun wanted(): Set<String> = store.saved.value.reading.let { r -> r.want + store.other.value.send.filter { (id, at) -> (r.done[id] ?: 0) < at }.keys } - _have.value
@@ -132,7 +131,7 @@ class PhoneBooks(private val dir: File, private val scope: CoroutineScope, priva
             }
             if (size >= 0 && at != size) throw IOException("It ended early")
         }
-        if (!part.renameTo(file(id))) throw Waits("Couldn't save the book on the phone.")
+        if (!part.renameTo(File(files, if (BookFile.isPdf(part)) "$id.pdf" else "$id.epub"))) throw Waits("Couldn't save the book on the phone.")
         return true
     }
 
@@ -142,9 +141,6 @@ class PhoneBooks(private val dir: File, private val scope: CoroutineScope, priva
         private val probe: OkHttpClient by lazy { client.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).build() }
 
         /** If a book is on the phone, on its way, or could come: see [LibraryShelf]. */
-        fun where(b: LibraryBook, have: Set<String>, coming: Set<String>): String? = readable(b)?.id.let { id -> when { b.ebooks.any { it.id in have } -> LibraryShelf.THERE; id == null -> null; id in coming -> LibraryShelf.COMING; else -> LibraryShelf.READY } }
-
-        /** The file of a book that this app can show. */
-        fun readable(b: LibraryBook): Ebook? = b.ebooks.firstOrNull { it.form == BookForm.EPUB && !it.locked }
+        fun where(b: LibraryBook, have: Set<String>, coming: Set<String>): String? = b.readable?.id.let { id -> when { b.ebooks.any { it.id in have } -> LibraryShelf.THERE; id == null -> null; id in coming -> LibraryShelf.COMING; else -> LibraryShelf.READY } }
     }
 }

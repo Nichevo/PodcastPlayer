@@ -44,7 +44,7 @@ class ReadingRoomTest {
             shelves.start(scope); shelves.scan()
             until { listOf(name, "Low Water").all { t -> shelves.data.value.books.any { it.title == t } } }
             val b = book(name); val id = b.ebooks.single().id
-            assertNull(room.phoneFile(book("Low Water")))
+            val pdf = book("Low Water").readable!!.id
             // Nothing to send: the PC opens no door.
             sync(); assertNull(server.info())
 
@@ -61,6 +61,10 @@ class ReadingRoomTest {
             assertEquals(setOf(id), mine().take.keys); assertEquals(LibraryShelf.READY, where())
             box[ReadingFile.PHONE] = ReadingFile().toJson()
             sync(); assertEquals(emptyMap(), mine().take)
+
+            // The phone gets a PDF's contents too, even when there are none.
+            room.send(listOf(book("Low Water"))); sync(); assertEquals(setOf(pdf), mine().contents.keys)
+            room.unsend(listOf(book("Low Water"))); sync(); assertEquals(emptyMap(), mine().contents)
 
             room.started(id); until { book(name).status == ReadStatus.READING }
             room.store.keep(id, BookReading("", "", Place(3), .5, 100, "phone"), ReadingPace())

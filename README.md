@@ -78,7 +78,7 @@ platforms can reuse the core later.
   Library. It asks when it isn't sure which book it is, and you can change anything by hand.
 - **Kindle**: Amazon has no way in for other apps, so you save your Kindle library or wish list as a web page and the app reads that.
 - **Ebooks** has a page of its own, from the same folders as the audiobooks: EPUB, PDF and Kindle
-  files. EPUBs open in the app's own reader, the others in the program Windows has for them. See
+  files. EPUBs and PDFs open in the app's own reader, the others in the program Windows has for them. See
   [docs/PC-HELPER.md](docs/PC-HELPER.md#library-ebooks-and-read-next).
 
 ## Reading (PC app and books app)
@@ -96,7 +96,9 @@ One reader, the same on the PC and the phone (`readerUi`, with the parts that ne
 - **Your place, bookmarks, highlights and notes are the same on both.** If you read on elsewhere, it
   asks before it goes there. A book you start is set to Reading, and at the end you give it stars.
 - **Books get to the phone** from the PC over your home Wi-Fi: *Send to the phone* on the PC, or *Get it from the PC* on the phone.
-- EPUB without copy protection for now; PDFs come later.
+- **PDFs** keep the pages they were printed with: pinch, tap twice or Ctrl + wheel to see them closer up, with the
+  white edges cut off if you like. Everything else works as in other books, on Android 15 and newer; a scan has no words to search or mark.
+- EPUB and PDF, without copy protection.
 
 ## The books app (Android, on its own)
 

@@ -3,6 +3,7 @@ package app.podcastplayer.books
 import app.podcastplayer.books.data.PhoneBooks
 import app.podcastplayer.core.books.BookAuth
 import app.podcastplayer.core.books.BookServerInfo
+import app.podcastplayer.core.reader.PdfLine
 import app.podcastplayer.core.reader.ReadingFile
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CoroutineScope
@@ -19,7 +20,7 @@ class PhoneBooksTest {
     private val dir = kotlin.io.path.createTempDirectory("phone").toFile()
     private val scope = CoroutineScope(Dispatchers.Default)
     private val box = HashMap<String, String>()
-    private val book = ByteArray(500_000) { (it * 7).toByte() }
+    @Volatile private var book = ByteArray(500_000) { (it * 7).toByte() }
     private val pc = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         createContext("/") { ex ->
             val path = ex.requestURI.path
@@ -49,6 +50,17 @@ class PhoneBooksTest {
         assertContentEquals(book, p.file(A).readBytes())
         p.sync(); assertEquals(setOf<String>() to setOf(A), mine().want to mine().have)
         assertEquals(setOf(A), phone().have.value)
+    }
+
+    @Test fun aPdfStaysAPdf() {
+        book = "%PDF-1.7 and so on".toByteArray()
+        val p = phone()
+        says(ReadingFile(server = server, send = mapOf(A to 10), contents = mapOf(A to listOf(PdfLine("One", 3))))); p.sync()
+        until { A in p.have.value }
+        assertEquals("pdf", p.file(A).extension)
+        assertEquals(setOf(A), phone().have.value)
+        assertEquals("One", p.store.other.value.contents.getValue(A).single().title)
+        p.remove(A); assertEquals(emptySet(), phone().have.value)
     }
 
     @Test fun sentFromThePc() {

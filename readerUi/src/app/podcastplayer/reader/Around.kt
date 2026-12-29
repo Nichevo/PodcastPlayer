@@ -107,7 +107,7 @@ class ReaderView {
     internal var draft by mutableStateOf("")
     internal fun write(m: Mark) { draft = m.note; writing = m }
     /** A tap beside the note or the back key keeps what was typed; only Cancel drops it. */
-    internal fun keepNote(reader: Reader) { writing?.let { m -> if (draft.trim() != m.note) reader.edit(m) { it.copy(note = draft.trim()) } }; writing = null }
+    internal fun keepNote(reader: OpenBook) { writing?.let { m -> if (draft.trim() != m.note) reader.edit(m) { it.copy(note = draft.trim()) } }; writing = null }
     internal var word by mutableStateOf<String?>(null)
     /** The finger that picks words, for the magnifier. */
     internal var finger by mutableStateOf<Offset?>(null)
@@ -120,17 +120,19 @@ class ReaderView {
     val quiet: Boolean get() = !bars && panel == null && picture == null && word == null && note == null && writing == null && !guide
     /** Turns a page, one way or the other. */
     var turn: (Int) -> Unit = {}
+    /** Closer (1), further away (-1) or as large as the screen (0): pages of a PDF only. */
+    var zoom: (Int) -> Unit = {}
     internal fun link(target: String, isNote: Boolean) { tapped = target to isNote }
 
     /** Closes what's open on top. False if nothing was. [bars]: they count too. */
-    fun back(reader: Reader, bars: Boolean = true): Boolean = when {
+    fun back(reader: OpenBook, bars: Boolean = true): Boolean = when {
         guide -> { guide = false; true }
         picture != null -> { picture = null; true }
         word != null -> { word = null; true }
         note != null -> { note = null; true }
         writing != null -> { keepNote(reader); true }
         panel != null -> { panel = null; true }
-        reader.selected != null -> { reader.selected = null; true }
+        reader.unselect() -> true
         reader.ended -> { reader.ended = false; true }
         bars && this.bars -> { this.bars = false; true }
         else -> false
@@ -142,16 +144,7 @@ class ReaderView {
 private val NO_RIPPLE = MutableInteractionSource()
 
 @Composable
-internal fun BoxScope.Around(reader: Reader, laid: Laid?, look: ReaderLook, onLook: (ReaderLook) -> Unit, host: ReaderHost, tint: Tint, night: Boolean, view: ReaderView, insets: PaddingValues, wide: Boolean, onClose: () -> Unit, onFinished: (Int?) -> Unit) {
-    LaunchedEffect(view.tapped) {
-        val (target, isNote) = view.tapped ?: return@LaunchedEffect
-        if (Regex("^(https?|mailto):").containsMatchIn(target)) host.browse(target)
-        else {
-            val text = if (isNote) withContext(Dispatchers.Default) { reader.note(target) } else null
-            if (text != null) view.note = target to text else withContext(Dispatchers.Default) { reader.find(target) }?.let { view.bars = false; reader.jump(it) }
-        }
-        view.tapped = null
-    }
+internal fun BoxScope.Around(reader: OpenBook, look: ReaderLook, onLook: (ReaderLook) -> Unit, host: ReaderHost, tint: Tint, night: Boolean, view: ReaderView, insets: PaddingValues, wide: Boolean, onClose: () -> Unit, onFinished: (Int?) -> Unit) {
     val top = insets.calculateTopPadding(); val bottom = insets.calculateBottomPadding()
 
     AnimatedVisibility(view.bars, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
@@ -163,23 +156,23 @@ internal fun BoxScope.Around(reader: Reader, laid: Laid?, look: ReaderLook, onLo
                 IconButton({ toggle(Panel.SEARCH) }) { Pic(Icons.search, "Search in the book") }
                 IconButton({ toggle(Panel.LOOK) }, Modifier.semantics { contentDescription = "Text and light" }) { Text("Aa", fontSize = 18.sp, fontWeight = FontWeight.SemiBold) }
                 IconButton({ toggle(Panel.CONTENTS) }) { Pic(Icons.contents, "Contents and notes") }
-                if (laid != null) { val on = reader.bookmark(laid) != null; IconButton({ reader.toggleBookmark(laid) }) { Pic(if (on) Icons.bookmark else Icons.noBookmark, if (on) "Take the bookmark off" else "Bookmark this page") } }
+                if (reader.ready) { val on = reader.bookmark != null; IconButton(reader::toggleBookmark) { Pic(if (on) Icons.bookmark else Icons.noBookmark, if (on) "Take the bookmark off" else "Bookmark this page") } }
             }
         }
     }
-    AnimatedVisibility(view.bars && laid != null, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) { if (laid != null) Slide(reader, laid, bottom.value) }
+    AnimatedVisibility(view.bars && reader.ready, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) { if (reader.ready) Slide(reader, bottom.value) }
 
     reader.elsewhere?.let { e ->
         Surface(Modifier.align(Alignment.BottomCenter).padding(bottom = bottom + 44.dp, start = 16.dp, end = 16.dp), RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer, shadowElevation = 4.dp) {
             Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("You read on to ${(e.far * 100).toInt()}% on the ${e.on.ifEmpty { "other device" }}.", Modifier.weight(1f, fill = false))
+                Text("You read on to ${reader.label(e.place).replaceFirstChar { it.lowercase() }} on the ${e.on.ifEmpty { "other device" }}.", Modifier.weight(1f, fill = false))
                 TextButton({ reader.elsewhere = null; reader.jump(e.place) }) { Text("Go there") }
                 TextButton({ reader.elsewhere = null; reader.note(stay = true) }) { Text("Stay here") }
             }
         }
     }
 
-    reader.selected?.let { s -> if (!view.dragging) SelectionMenu(reader, s, view, host, tint, top.value, bottom.value) }
+    if (!view.dragging) reader.picked?.let { SelectionMenu(reader, it, view, host, tint, top.value, bottom.value) }
 
     view.panel?.let { p ->
         // A tap beside the panel closes it.
@@ -189,7 +182,7 @@ internal fun BoxScope.Around(reader: Reader, laid: Laid?, look: ReaderLook, onLo
         Surface(place.clickable(NO_RIPPLE, null) {}, shape, color = MaterialTheme.colorScheme.surface, shadowElevation = 12.dp) {
             Column(Modifier.padding(top = if (wide) top + 8.dp else 12.dp, bottom = bottom)) {
                 when (p) {
-                    Panel.LOOK -> LookPanel(view, look, onLook, host, night, wide)
+                    Panel.LOOK -> LookPanel(view, look, onLook, host, night, wide, reader is PdfReader)
                     Panel.CONTENTS -> ContentsPanel(reader, host, tint) { view.panel = null; view.bars = false }
                     Panel.SEARCH -> SearchPanel(reader, tint) { view.panel = null; view.bars = false }
                 }
@@ -197,12 +190,6 @@ internal fun BoxScope.Around(reader: Reader, laid: Laid?, look: ReaderLook, onLo
         }
     }
 
-    view.note?.let { (target, text) ->
-        Card(bottom.value, { view.note = null }) {
-            Text(text, Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), fontFamily = host.font(look.font), fontSize = (look.size - 1).sp, lineHeight = (look.size * 1.4f).sp)
-            Row { TextButton({ view.note = null; view.bars = false; reader.find(target)?.let(reader::jump) }) { Text("Go to the note") }; TextButton({ view.note = null }) { Text("Close") } }
-        }
-    }
     view.word?.let { w -> Word(w, host, bottom.value) { view.word = null } }
     view.writing?.let { m ->
         val focus = remember { FocusRequester() }
@@ -213,10 +200,31 @@ internal fun BoxScope.Around(reader: Reader, laid: Laid?, look: ReaderLook, onLo
             Row { Button({ view.keepNote(reader) }) { Text("Save") }; TextButton({ view.writing = null }) { Text("Cancel") } }
         }
     }
-    view.picture?.let { Picture(reader, it, host) { view.picture = null } }
     if (reader.ended) End(reader, tint, onClose, onFinished)
     view.setting?.let { Surface(Modifier.align(Alignment.Center), RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary, shadowElevation = 6.dp) { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 12.dp), style = MaterialTheme.typography.titleMedium) } }
-    if (host.touch && laid != null && (view.guide || !look.guided)) Guide(look, insets) { view.guide = false; if (!look.guided) onLook(look.copy(guided = true)) }
+    if (host.touch && reader.ready && (view.guide || !look.guided)) Guide(look, reader is PdfReader, insets) { view.guide = false; if (!look.guided) onLook(look.copy(guided = true)) }
+}
+
+/** What only a book of text has: its notes, links and pictures. */
+@Composable
+internal fun BoxScope.TextAround(reader: Reader, look: ReaderLook, host: ReaderHost, view: ReaderView, insets: PaddingValues) {
+    LaunchedEffect(view.tapped) {
+        val (target, isNote) = view.tapped ?: return@LaunchedEffect
+        if (Regex("^(https?|mailto):").containsMatchIn(target)) host.browse(target)
+        else {
+            val text = if (isNote) withContext(Dispatchers.Default) { reader.note(target) } else null
+            if (text != null) view.note = target to text else withContext(Dispatchers.Default) { reader.find(target) }?.let { view.bars = false; reader.jump(it) }
+        }
+        view.tapped = null
+    }
+    val bottom = insets.calculateBottomPadding()
+    view.note?.let { (target, text) ->
+        Card(bottom.value, { view.note = null }) {
+            Text(text, Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), fontFamily = host.font(look.font), fontSize = (look.size - 1).sp, lineHeight = (look.size * 1.4f).sp)
+            Row { TextButton({ view.note = null; view.bars = false; reader.find(target)?.let(reader::jump) }) { Text("Go to the note") }; TextButton({ view.note = null }) { Text("Close") } }
+        }
+    }
+    view.picture?.let { Picture(reader, it, host) { view.picture = null } }
 }
 
 /** A card at the bottom, over everything else. */
@@ -228,26 +236,24 @@ private fun BoxScope.Card(bottom: Float, onClose: () -> Unit, content: @Composab
 
 /** The bar below: where you are, a slider through the book, and the way back. */
 @Composable
-private fun Slide(reader: Reader, laid: Laid, bottom: Float) {
+private fun Slide(reader: OpenBook, bottom: Float) {
     var pulled by remember { mutableStateOf<Float?>(null) }
     val far = pulled ?: reader.far(reader.place).toFloat()
-    fun at(f: Float): Place { val (part, share) = reader.book.at(f.toDouble()); return Place(part, ((reader.laid(part)?.part?.length ?: reader.book.part(part).length) * share).toInt()) }
     Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 3.dp) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 10.dp, bottom = (bottom + 8).dp)) {
-            val there = pulled?.let { f -> reader.book.at(f.toDouble()).let { (p, _) -> reader.book.toc.lastOrNull { it.part <= p }?.title } }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(there ?: reader.chapter()?.title ?: reader.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${(far * 100).toInt()}%", style = MaterialTheme.typography.titleSmall)
+                Text(pulled?.let(reader::titleAt) ?: reader.chapterTitle ?: reader.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (reader is PdfReader) reader.label(pulled?.let(reader::placeAt) ?: reader.place) else "${(far * 100).toInt()}%", style = MaterialTheme.typography.titleSmall)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val before = reader.chapterStart(-1); val after = reader.chapterStart(1)
                 IconButton({ before?.let(reader::jump) }, enabled = before != null) { Pic(Icons.before, "Chapter before") }
-                Slider(far, { pulled = it }, Modifier.weight(1f).semantics { contentDescription = "Place in the book" }, onValueChangeFinished = { pulled?.let { reader.jump(at(it)) }; pulled = null })
+                Slider(far, { pulled = it }, Modifier.weight(1f).semantics { contentDescription = "Place in the book" }, onValueChangeFinished = { pulled?.let { reader.jump(reader.placeAt(it)) }; pulled = null })
                 IconButton({ after?.let(reader::jump) }, enabled = after != null) { Pic(Icons.after, "Next chapter") }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${ReadingPace.words(reader.minutesLeft(laid))} left in chapter, ${ReadingPace.words(reader.bookMinutesLeft(laid))} in book", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
-                if (reader.back.isNotEmpty()) TextButton(reader::goBack) { Pic(Icons.undo, null, 18.dp); Text("  Back to ${(reader.far(reader.back.last()) * 100).toInt()}%") }
+                Text(reader.left, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                if (reader.back.isNotEmpty()) TextButton(reader::goBack) { Pic(Icons.undo, null, 18.dp); Text("  Back to ${reader.label(reader.back.last()).replaceFirstChar { it.lowercase() }}") }
             }
         }
     }
@@ -255,10 +261,9 @@ private fun Slide(reader: Reader, laid: Laid, bottom: Float) {
 
 /** What to do with the words you picked, right above or below them. */
 @Composable
-private fun SelectionMenu(reader: Reader, s: Selected, view: ReaderView, host: ReaderHost, tint: Tint, top: Float, bottom: Float) {
+private fun SelectionMenu(reader: OpenBook, text: String, view: ReaderView, host: ReaderHost, tint: Tint, top: Float, bottom: Float) {
     val spot = view.spot ?: return
-    val text = remember(s) { reader.laid(s.part)?.part?.text?.let { it.substring(s.from.coerceAtMost(it.length), s.to.coerceAtMost(it.length)) }.orEmpty() }
-    val old = reader.marks.firstOrNull { it.kind != Mark.Kind.BOOKMARK && it.part == s.part && it.from == s.from && it.to == s.to }
+    val old = reader.pickedMark
     Surface(
         Modifier.layout { m, c ->
             val p = m.measure(Constraints(maxWidth = c.maxWidth - 24))
@@ -273,17 +278,17 @@ private fun SelectionMenu(reader: Reader, s: Selected, view: ReaderView, host: R
         Column(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
             Row(Modifier.align(Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
                 Mark.Kind.entries.filter { it != Mark.Kind.BOOKMARK }.forEach { k ->
-                    Box(Modifier.size(44.dp).clip(CircleShape).clickable { reader.highlight(s, k); reader.selected = null }.semantics { contentDescription = "Highlight ${k.name.lowercase()}" }, Alignment.Center) {
+                    Box(Modifier.size(44.dp).clip(CircleShape).clickable { reader.mark(k); reader.unselect() }.semantics { contentDescription = "Highlight ${k.name.lowercase()}" }, Alignment.Center) {
                         Box(Modifier.size(26.dp).background(tint.mark(k), CircleShape).border(if (old?.kind == k) 2.5.dp else 1.dp, if (old?.kind == k) tint.text else tint.quiet.copy(alpha = .4f), CircleShape))
                     }
                 }
-                if (old != null) TextButton({ reader.remove(old); reader.selected = null }) { Text("Remove") }
+                if (old != null) TextButton({ reader.remove(old); reader.unselect() }) { Text("Remove") }
             }
             Row {
-                TextButton({ (old ?: reader.highlight(s, Mark.Kind.YELLOW))?.let { view.write(it) }; reader.selected = null }) { Text(if (old?.note?.isNotBlank() == true) "Change note" else "Note") }
-                TextButton({ view.word = text.trim().take(80); reader.selected = null }) { Text("Look up") }
-                TextButton({ host.copy(text); reader.selected = null }) { Text("Copy") }
-                TextButton({ reader.searched = text.trim().take(80); reader.selected = null; view.bars = true; view.panel = Panel.SEARCH }) { Text("Search") }
+                TextButton({ (old ?: reader.mark(Mark.Kind.YELLOW))?.let { view.write(it) }; reader.unselect() }) { Text(if (old?.note?.isNotBlank() == true) "Change note" else "Note") }
+                TextButton({ view.word = text.trim().take(80); reader.unselect() }) { Text("Look up") }
+                TextButton({ host.copy(text); reader.unselect() }) { Text("Copy") }
+                TextButton({ reader.searched = text.trim().take(80); reader.unselect(); view.bars = true; view.panel = Panel.SEARCH }) { Text("Search") }
             }
         }
     }
@@ -338,8 +343,10 @@ private fun Tick(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
 
 /** Three short pages, so that the text stays in sight above them. */
 @Composable
-private fun LookPanel(view: ReaderView, look: ReaderLook, onLook: (ReaderLook) -> Unit, host: ReaderHost, night: Boolean, wide: Boolean) {
-    Row(Modifier.padding(horizontal = 20.dp).padding(bottom = 6.dp)) { Choose(listOf(0 to "Text", 1 to "Page", 2 to "Controls"), view.lookTab) { view.lookTab = it } }
+private fun LookPanel(view: ReaderView, look: ReaderLook, onLook: (ReaderLook) -> Unit, host: ReaderHost, night: Boolean, wide: Boolean, pdf: Boolean) {
+    // A PDF's letters are as they are.
+    if (pdf && view.lookTab == 0) view.lookTab = 1
+    Row(Modifier.padding(horizontal = 20.dp).padding(bottom = 6.dp)) { Choose(listOf(0 to "Text", 1 to "Page", 2 to "Controls").drop(if (pdf) 1 else 0), view.lookTab) { view.lookTab = it } }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 16.dp)) {
         when (view.lookTab) {
             0 -> {
@@ -387,6 +394,7 @@ private fun LookPanel(view: ReaderView, look: ReaderLook, onLook: (ReaderLook) -
                 }
                 LookLine("Moving through the book") { Choose(listOf(false to "Pages", true to "Scrolling"), look.scroll) { onLook(look.copy(scroll = it)) } }
                 if (wide && !look.scroll) LookLine("On a wide screen") { Choose(listOf(true to "Two pages", false to "One bigger page"), look.twoPages) { onLook(look.copy(twoPages = it)) } }
+                if (pdf) Tick("Cut off the white edges", look.trim) { onLook(look.copy(trim = it)) }
                 LookLine("Below the page") { Choose(ReaderLook.Footer.entries.map { it to it.label }, look.footer) { onLook(look.copy(footer = it)) } }
                 Tick("The time above the page", look.clock ?: host.touch) { onLook(look.copy(clock = it)) }
             }
@@ -412,7 +420,7 @@ internal object Light {
 
 /** What each part of the screen does, over the first page you read on a device. */
 @Composable
-internal fun BoxScope.Guide(look: ReaderLook, insets: PaddingValues, onClose: () -> Unit) {
+internal fun BoxScope.Guide(look: ReaderLook, pdf: Boolean, insets: PaddingValues, onClose: () -> Unit) {
     val ink = Color.White
     Box(Modifier.fillMaxSize().background(Color(0xF01B1A2E)).clickable(NO_RIPPLE, null, onClick = onClose)) {
         @Composable fun say(title: String, more: String?, modifier: Modifier) = Column(modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -427,7 +435,7 @@ internal fun BoxScope.Guide(look: ReaderLook, insets: PaddingValues, onClose: ()
         say("Bookmark", "Tap the corner", Modifier.align(Alignment.TopEnd).padding(top = top + 8.dp, end = 6.dp))
         Column(Modifier.align(Alignment.BottomCenter).widthIn(max = 520.dp).fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = bottom + 20.dp), Arrangement.spacedBy(9.dp)) {
             listOfNotNull(
-                "Hold a word to highlight it, add a note or look it up", "Pinch to change the size of the text", if (look.edgeLight) "Slide along the left edge for brightness" else null,
+                "Hold a word to highlight it, add a note or look it up", if (pdf) "Pinch or tap twice to see the page closer up" else "Pinch to change the size of the text", if (look.edgeLight) "Slide along the left edge for brightness" else null,
                 "Tap the words at the bottom left to see pages or time left",
             ).forEach { Row { Text("•  ", color = ink); Text(it, color = ink, style = MaterialTheme.typography.bodyMedium) } }
             Button(onClose, Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp), colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = ink, contentColor = Color(0xFF2E2A6B))) { Text("Start reading") }
@@ -441,7 +449,7 @@ internal object Zones { const val LEFT = .26f; const val RIGHT = .66f }
 // Contents, bookmarks, highlights
 
 @Composable
-private fun ContentsPanel(reader: Reader, host: ReaderHost, tint: Tint, onGone: () -> Unit) {
+private fun ContentsPanel(reader: OpenBook, host: ReaderHost, tint: Tint, onGone: () -> Unit) {
     var tab by remember { mutableStateOf(0) }
     val marks = reader.marks
     val bookmarks = marks.filter { it.kind == Mark.Kind.BOOKMARK }
@@ -449,17 +457,16 @@ private fun ContentsPanel(reader: Reader, host: ReaderHost, tint: Tint, onGone: 
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     Row(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Choose(listOf(0 to "Contents", 1 to "Bookmarks ${bookmarks.size}", 2 to "Highlights ${lines.size}"), tab) { tab = it } }
     if (tab == 0) {
-        val toc = reader.book.toc
-        val here = reader.chapter()
-        val at = toc.indexOf(here).coerceAtLeast(0)
+        val toc = remember(reader.place) { reader.contents() }
+        val at = toc.indexOfLast { it.here }.coerceAtLeast(0)
         val list = rememberLazyListState(maxOf(at - 3, 0))
-        if (toc.isEmpty()) Text("This book has no list of contents.", Modifier.padding(20.dp), color = quiet)
+        if (toc.isEmpty()) Text(if (reader is PdfReader) "This file has no list of contents here." else "This book has no list of contents.", Modifier.padding(20.dp), color = quiet)
         LazyColumn(Modifier.fillMaxWidth(), list) {
             itemsIndexed(toc) { _, t ->
-                val on = t === here
-                Row(Modifier.fillMaxWidth().background(if (on) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent).clickable { reader.find(t.target)?.let(reader::jump); onGone() }.padding(start = (20 + t.depth.coerceAtMost(4) * 18).dp, end = 20.dp, top = 12.dp, bottom = 12.dp)) {
+                val on = t.here
+                Row(Modifier.fillMaxWidth().background(if (on) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent).clickable { t.go(); onGone() }.padding(start = (20 + t.depth.coerceAtMost(4) * 18).dp, end = 20.dp, top = 12.dp, bottom = 12.dp)) {
                     Text(t.title, Modifier.weight(1f), fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, color = if (on) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface)
-                    Text("${(reader.far(t) * 100).toInt()}%", color = quiet, style = MaterialTheme.typography.bodySmall)
+                    Text(t.label, color = quiet, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -473,9 +480,9 @@ private fun ContentsPanel(reader: Reader, host: ReaderHost, tint: Tint, onGone: 
             Row(Modifier.fillMaxWidth().clickable { reader.jump(m.place); onGone() }.padding(start = 20.dp, end = 6.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (tab == 2) Box(Modifier.padding(end = 12.dp).size(14.dp).background(tint.mark(m.kind), CircleShape))
                 Column(Modifier.weight(1f)) {
-                    Text(m.text, maxLines = if (tab == 1) 2 else 4, overflow = TextOverflow.Ellipsis)
+                    if (m.text.isNotBlank()) Text(m.text, maxLines = if (tab == 1) 2 else 4, overflow = TextOverflow.Ellipsis)
                     if (m.note.isNotBlank()) Text(m.note, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
-                    Text("${(m.far * 100).toInt()}%", color = quiet, style = MaterialTheme.typography.bodySmall)
+                    Text(reader.at(m), color = quiet, style = MaterialTheme.typography.bodySmall)
                 }
                 IconButton({ reader.remove(m) }) { Pic(Icons.close, "Remove", 18.dp, quiet) }
             }
@@ -486,9 +493,9 @@ private fun ContentsPanel(reader: Reader, host: ReaderHost, tint: Tint, onGone: 
 // Search
 
 @Composable
-private fun SearchPanel(reader: Reader, tint: Tint, onGone: () -> Unit) {
+private fun SearchPanel(reader: OpenBook, tint: Tint, onGone: () -> Unit) {
     var words by remember { mutableStateOf(reader.searched) }
-    var found by remember { mutableStateOf<List<Found>>(emptyList()) }
+    var found by remember { mutableStateOf<List<Hit>>(emptyList()) }
     var busy by remember { mutableStateOf<Int?>(null) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
@@ -497,23 +504,17 @@ private fun SearchPanel(reader: Reader, tint: Tint, onGone: () -> Unit) {
         if (words.trim().length < 2) { busy = null; return@LaunchedEffect }
         busy = 0
         delay(350)
-        for (i in reader.book.spine.indices) {
-            val hits = withContext(Dispatchers.Default) { Epub.search(reader.laid(i)?.part ?: reader.book.part(i), words) }
-            if (hits.isNotEmpty()) found = found + hits
-            busy = i
-            yield()
-            if (found.size > 500) break
-        }
+        reader.search(words.trim(), { if (found.size <= 500) found = found + it }) { busy = it; yield(); found.size <= 500 }
         busy = null
     }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     OutlinedTextField(words, { words = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusRequester(focus), placeholder = { Text("Search in the book") }, singleLine = true, leadingIcon = { Pic(Icons.search, null, color = quiet) }, trailingIcon = if (words.isEmpty()) null else { { IconButton({ words = "" }) { Pic(Icons.close, "Clear", 20.dp, quiet) } } })
-    if (words.trim().length >= 2) Text((if (found.size > 500) "More than 500 places" else if (found.size == 1) "1 place" else "${found.size} places") + (busy?.let { ", searching ${it * 100 / reader.book.spine.size}%" } ?: ""), Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = quiet, style = MaterialTheme.typography.bodySmall)
+    if (words.trim().length >= 2) Text((if (found.size > 500) "More than 500 places" else if (found.size == 1) "1 place" else "${found.size} places") + (busy?.let { ", searching $it%" } ?: ""), Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = quiet, style = MaterialTheme.typography.bodySmall)
     LazyColumn(Modifier.fillMaxWidth()) {
         items(found) { f ->
-            Column(Modifier.fillMaxWidth().clickable { reader.jump(f.place); reader.found = f; onGone() }.padding(horizontal = 20.dp, vertical = 9.dp)) {
+            Column(Modifier.fillMaxWidth().clickable { f.go(); onGone() }.padding(horizontal = 20.dp, vertical = 9.dp)) {
                 Text(buildAnnotatedString { append(f.around.substring(0, f.from)); withStyle(SpanStyle(fontWeight = FontWeight.Bold, background = tint.mark(Mark.Kind.YELLOW))) { append(f.around.substring(f.from, minOf(f.from + f.length, f.around.length))) }; append(f.around.substring(minOf(f.from + f.length, f.around.length))) }, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                Text(listOfNotNull(reader.book.toc.lastOrNull { it.part <= f.place.part }?.title, "${(reader.book.progress(Place(f.place.part, 0), 1) * 100).toInt()}%").joinToString(" · "), color = quiet, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(f.label, color = quiet, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -532,7 +533,7 @@ private fun Picture(reader: Reader, name: String, host: ReaderHost, onClose: () 
 
 /** After the last page: how you liked it. */
 @Composable
-private fun End(reader: Reader, tint: Tint, onClose: () -> Unit, onFinished: (Int?) -> Unit) {
+private fun End(reader: OpenBook, tint: Tint, onClose: () -> Unit, onFinished: (Int?) -> Unit) {
     var stars by remember { mutableStateOf<Int?>(null) }
     Box(Modifier.fillMaxSize().background(tint.back).clickable(NO_RIPPLE, null) {}, Alignment.Center) {
         Column(Modifier.padding(32.dp).widthIn(max = 420.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
