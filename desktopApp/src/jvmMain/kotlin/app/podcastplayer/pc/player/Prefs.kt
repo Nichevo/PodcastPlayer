@@ -61,6 +61,8 @@ data class PlayerPrefs(
     val bookSeries: Boolean = true,
     /** Ask Open Library, Audible's catalogue and Amazon's pictures for the authors, series, page counts, covers and genres your books don't give. */
     val bookDetails: Boolean = true,
+    /** Whose voice reads the audiobooks that are made here. */
+    val bookReader: Reader = Reader.EMMA,
     /** The Library and Ebooks pages as they were left. */
     val libraryView: LibraryView = LibraryView(),
     val ebooksView: LibraryView = LibraryView(picked = emptyMap()),

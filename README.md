@@ -80,6 +80,8 @@ platforms can reuse the core later.
 - **Ebooks** has a page of its own, from the same folders as the audiobooks: EPUB, PDF and Kindle
   files. EPUBs and PDFs open in the app's own reader, the others in the program Windows has for them. See
   [docs/PC-HELPER.md](docs/PC-HELPER.md#library-ebooks-and-read-next).
+- **Make an audiobook** of an EPUB you have no recording of: a free computer voice on your own PC reads the book
+  you pick into a file with chapters, which goes on the Audiobooks page. See [how it works](docs/PC-HELPER.md#an-audiobook-of-an-ebook).
 
 ## Reading (PC app and books app)
 

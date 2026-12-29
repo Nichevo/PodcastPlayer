@@ -25,6 +25,8 @@ kotlin {
             implementation(libs.onnxruntime)
             // Draws the pages of PDFs. The phone has its own way.
             implementation(libs.pdfbox)
+            // Unpacks the voice that reads books aloud.
+            implementation(libs.commons.compress)
         }
         jvmTest.dependencies {
             implementation(libs.kotlin.test)

@@ -67,11 +67,14 @@ import app.podcastplayer.core.pc.PcJob
 import app.podcastplayer.core.pc.PcReason
 import app.podcastplayer.core.sync.SyncEpisode
 import app.podcastplayer.pc.player.BookDesk
+import app.podcastplayer.pc.player.BookMaker
 import app.podcastplayer.pc.player.BookPlayer
 import app.podcastplayer.pc.player.BookServer
 import app.podcastplayer.pc.player.Books
+import app.podcastplayer.pc.player.Reader
 import app.podcastplayer.pc.player.ReaderWindow
 import app.podcastplayer.pc.player.ReadingRoom
+import app.podcastplayer.pc.player.Reciter
 import app.podcastplayer.pc.player.Shelves
 import app.podcastplayer.pc.player.Discover
 import app.podcastplayer.pc.player.Library
@@ -129,8 +132,11 @@ private val colors = lightColorScheme(
     onSurfaceVariant = Quiet,
 )
 
-fun main() {
-    if (OnlyCopy.claim()) runApp()
+fun main(args: Array<String>) = when (args.firstOrNull()) {
+    // A second copy that reads a book aloud into a file, for the first one.
+    Reciter.WORD -> Reciter.run(File(args[1]))
+    BookMaker.TRIAL -> BookMaker.trial(File(args[1]), Reader.valueOf(args.getOrElse(2) { "EMMA" }))
+    else -> if (OnlyCopy.claim()) runApp() else Unit
 }
 
 private fun runApp() = application {
@@ -149,7 +155,7 @@ private fun runApp() = application {
         books.rescan { syncRef[0]?.soon() }
         books.watchSeries()
         books.watchFolders()
-        BookDesk(books, shelves, ReadingRoom(shelves, server) { syncRef[0]?.soon() }.also { it.start(scope) }, BookPlayer(books, scope, turn, { library.data.value.phone?.defaultSpeed ?: 1f }) { syncRef[0]?.soon() }, server, turn) { syncRef[0]?.soon() }
+        BookDesk(books, shelves, ReadingRoom(shelves, server) { syncRef[0]?.soon() }.also { it.start(scope) }, BookMaker(books).also { it.start() }, BookPlayer(books, scope, turn, { library.data.value.phone?.defaultSpeed ?: 1f }) { syncRef[0]?.soon() }, server, turn) { syncRef[0]?.soon() }
     }
     val statsData = remember { StatsData() }
     val sync = remember {
@@ -242,6 +248,7 @@ private fun runApp() = application {
             desk.player.close()
             desk.server.stop()
             desk.room.close()
+            desk.maker.close()
             launch { engine.stopAll() }
             // Where you got to, for the phone.
             sync.last(5_000)

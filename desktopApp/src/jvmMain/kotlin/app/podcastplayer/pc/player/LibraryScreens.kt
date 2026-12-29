@@ -107,7 +107,7 @@ private val AmberSoft = Color(0xFFFFF1DA)
 fun isEbook(b: LibraryBook): Boolean = b.forms.any { it == BookForm.EPUB || it == BookForm.PDF || it == BookForm.KINDLE }
 
 /** The Library, Ebooks and Read next pages as they were left. */
-class ShelfDesk(val shelves: Shelves, val room: ReadingRoom) {
+class ShelfDesk(val shelves: Shelves, val room: ReadingRoom, val maker: BookMaker) {
     var query by mutableStateOf("")
     var picked by mutableStateOf<String?>(null)
     /** Books picked to do something with together; null when that's not going on. */
@@ -122,6 +122,11 @@ class ShelfDesk(val shelves: Shelves, val room: ReadingRoom) {
     var phone by mutableStateOf<Map<String, String>>(emptyMap())
     val list = LazyListState()
     val grid = LazyGridState()
+    /** The book an audiobook is about to be made of, while its voice and chapters are chosen. */
+    var making by mutableStateOf<String?>(null)
+
+    /** Only asked of a book without a recording. */
+    fun canMake(b: LibraryBook) = b.audio.isEmpty() && BookMaker.cant(b) == null && maker.list.value.none { it.job.key == b.id }
 
     fun choose(id: String) { chosen = chosen.orEmpty().let { if (id in it) it - id else it + id } }
 
@@ -145,6 +150,7 @@ class ShelfDesk(val shelves: Shelves, val room: ReadingRoom) {
             else if (id in room.store.other.value.have && id !in mine.take) add(ContextMenuItem("Take off the phone") { room.unsend(listOf(b)) })
             else add(ContextMenuItem("Send to the phone") { room.send(listOf(b)) })
         }
+        if (canMake(b)) add(ContextMenuItem("Make an audiobook") { picked = b.id; making = b.id })
         ReadStatus.entries.filter { it != b.status }.forEach { s -> add(ContextMenuItem(action(s)) { shelves.setStatus(listOf(b), s) }) }
         add(ContextMenuItem(if (BookForm.PAPER in b.forms) "I don't have it on paper" else "I have it on paper") { shelves.setForm(listOf(b), BookForm.PAPER, BookForm.PAPER !in b.forms) })
         if (b.ebooks.none { it.form == BookForm.KINDLE }) add(ContextMenuItem(if (BookForm.KINDLE in b.forms) "I don't have it on Kindle" else "I have it on Kindle") { shelves.setForm(listOf(b), BookForm.KINDLE, BookForm.KINDLE !in b.forms) })
@@ -279,6 +285,7 @@ fun LibraryPage(books: Books, desk: ShelfDesk, ebooks: Boolean, onListen: (Strin
             }
             problem?.let { Text(it, color = Red, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
             said?.let { Text(it, color = Indigo, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp).clickable { said = null }) }
+            MakingLines(desk.maker)
             if (amazon) AmazonHelp({ amazon = false }) { amazon = false; amazonPage() }
             if (folders || (d.ready && books.folders().isEmpty() && d.books.isEmpty())) BookFolders(books, shelves, audio) { folders = false }
 
@@ -444,7 +451,7 @@ private fun FilterLine(o: FacetOption, onClick: () -> Unit) = Row(Modifier.fillM
 }
 
 @Composable
-private fun Tick(on: Boolean) = Box(
+internal fun Tick(on: Boolean) = Box(
     Modifier.size(15.dp).clip(RoundedCornerShape(4.dp)).then(if (on) Modifier.background(Indigo) else Modifier.border(1.5.dp, Color(0xFFB9B4D6), RoundedCornerShape(4.dp))), contentAlignment = Alignment.Center,
 ) { if (on) Text("✓", color = Color.White, fontSize = 10.sp, lineHeight = 10.sp) }
 
@@ -596,6 +603,11 @@ private fun Pane(desk: ShelfDesk, b: LibraryBook, d: ShelvesData, onListen: (Str
     var problem by remember { mutableStateOf<String?>(null) }
     var fixing by remember { mutableStateOf(false) }
     @Composable fun title(t: String) = Text(t, color = Indigo, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(top = 16.dp, bottom = 6.dp))
+    val making by desk.maker.list.collectAsState()
+    if (desk.making == b.id) {
+        Column(Modifier.width(350.dp).fillMaxHeight().background(Color.White).verticalScroll(rememberScrollState()).padding(16.dp)) { MakeAudiobook(desk.maker, shelves, b) { desk.making = null } }
+        return
+    }
     Column(Modifier.width(350.dp).fillMaxHeight().background(Color.White).verticalScroll(rememberScrollState()).padding(16.dp)) {
         Row {
             ShelfCover(shelves, b, d.coversMade, Modifier.size(92.dp, 135.dp), small = false, letters = 12)
@@ -617,6 +629,7 @@ private fun Pane(desk: ShelfDesk, b: LibraryBook, d: ShelvesData, onListen: (Str
         }
         problem?.let { Text(it, color = Red, fontSize = 12.sp) }
         b.readable?.let { e -> OnPhone(desk.room, b, e.id) }
+        making.firstOrNull { it.job.key == b.id }.let { m -> if (m != null) MakingLine(desk.maker, m, Modifier.padding(top = 6.dp), title = false) else if (desk.canMake(b)) TextButton(onClick = { desk.making = b.id }) { Text("Make an audiobook", fontSize = 12.sp) } }
         if (b.opens == null && BookForm.KINDLE in b.forms) Text(if (b.ebooks.any { it.locked }) "Its file is copy-protected: read it on the Kindle." else "Read it on the Kindle.", color = Amber, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
 
         if (fixing) Fix(shelves, b) { fixing = false }
