@@ -64,6 +64,8 @@ object Goodreads {
         val owned = col("owned copies")
         val exclusive = setOf("read", "currently-reading", "to-read")
         fun List<String>.text(name: String): String? = getOrNull(col(name))?.trim()?.ifEmpty { null }
+        // Goodreads has written stars as "5" and as "5.0".
+        fun List<String>.whole(name: String): Int? = text(name)?.toDoubleOrNull()?.toInt()
         return rows.drop(1).mapNotNull { r ->
             val t = r.getOrNull(title)?.trim().orEmpty()
             if (t.isEmpty()) return@mapNotNull null
@@ -76,17 +78,17 @@ object Goodreads {
                 owned = r.getOrNull(owned)?.trim()?.toIntOrNull() ?: 0,
                 id = r.text("book id").orEmpty(),
                 isbn = isbn(r.text("isbn13")) ?: isbn(r.text("isbn")),
-                stars = r.text("my rating")?.toIntOrNull() ?: 0,
+                stars = r.whole("my rating") ?: 0,
                 average = r.text("average rating")?.toDoubleOrNull()?.takeIf { it > 0 },
                 publisher = r.text("publisher"),
-                pages = r.text("number of pages")?.toIntOrNull()?.takeIf { it > 0 },
+                pages = r.whole("number of pages")?.takeIf { it > 0 },
                 year = r.text("year published"),
                 firstYear = r.text("original publication year"),
                 dateAdded = r.text("date added"),
                 shelves = r.text("bookshelves").orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() && it !in exclusive },
                 review = r.text("my review")?.replace(Regex("<br\\s*/?>"), "\n"),
                 privateNotes = r.text("private notes"),
-                timesRead = r.text("read count")?.toIntOrNull() ?: 0,
+                timesRead = r.whole("read count") ?: 0,
             )
         }
     }

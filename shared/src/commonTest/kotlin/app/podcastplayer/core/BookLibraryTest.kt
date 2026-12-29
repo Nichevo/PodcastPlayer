@@ -158,6 +158,7 @@ class BookLibraryTest {
         assertEquals("9780441172719", g.isbn)
         assertEquals(listOf(5, 412, 2, 1), listOf(g.stars, g.pages, g.timesRead, g.owned))
         assertEquals(4.21, g.average)
+        assertEquals(5, Goodreads.parse(csv.replace(",5,4.21,", ",5.0,4.21,"))!!.single().stars)
         assertEquals(listOf("favourites", "sea"), g.shelves)
         assertEquals("Good.\nVery.", g.review)
         assertEquals("Lent to Bo", g.privateNotes)
