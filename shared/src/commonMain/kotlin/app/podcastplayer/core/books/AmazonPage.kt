@@ -3,7 +3,7 @@ package app.podcastplayer.core.books
 import app.podcastplayer.core.xml.XmlParser
 
 /** A book on one of your own Amazon pages. */
-data class AmazonBook(val title: String, val author: String, val asin: String?, val link: String?)
+data class AmazonBook(val title: String, val author: String, val asin: String?, val link: String?, /** The name of its cover among Amazon's pictures. */ val picture: String? = null)
 
 /** The books on a saved page: everything on your Kindle, or a wish list. */
 data class AmazonList(val kindle: Boolean, val books: List<AmazonBook>, /** Things on a wish list that aren't books. */ val others: Int = 0, /** The numbers of samples on a Kindle: you don't have those books. */ val samples: Set<String> = emptySet())
@@ -14,6 +14,8 @@ data class AmazonList(val kindle: Boolean, val books: List<AmazonBook>, /** Thin
  */
 object AmazonPage {
     private val TITLE = Regex("""id="(?:content-)?title-([A-Z0-9]{10})"[^>]*>""")
+    /** Also when the page was saved with its pictures: they keep their names. */
+    private val COVER = Regex("""<img[^>]*\sid="(?:content-)?cover-([A-Z0-9]{10})"[^>]*\ssrc="(?:[^"]*/)?([A-Za-z0-9+%-]{8,20})\.[^"/]*"""")
     private val SAMPLE = Regex("""id="(?:sample-cover|library-item-option-sample[a-z-]*)-([A-Z0-9]{10})"""")
     private val WISH = Regex("""<[a-z]+\s[^>]*id="itemName_([^"]+)"[^>]*>""")
     private val CODE = Regex("""/(?:dp|gp/product)/([A-Z0-9]{10})""")
@@ -22,11 +24,12 @@ object AmazonPage {
     /** Null if it's another page, or one saved before the books were on it. */
     fun parse(html: String): AmazonList? {
         val page = html.replace(Regex("""(?is)<(script|style)\b.*?</\1>"""), "")
+        val pictures = COVER.findAll(page).associate { it.groupValues[1] to it.groupValues[2] }
         val kindle = TITLE.findAll(page).mapNotNull { m ->
             val asin = m.groupValues[1]
             val title = text(page, m.range.last + 1) ?: return@mapNotNull null
             val by = Regex("""id="(?:content-)?author-$asin"[^>]*>""").find(page, m.range.last)?.let { text(page, it.range.last + 1) }
-            AmazonBook(title, names(by.orEmpty()), asin, null)
+            AmazonBook(title, names(by.orEmpty()), asin, null, pictures[asin])
         }.distinctBy { it.asin }.toList()
         if (kindle.isNotEmpty()) {
             val samples = SAMPLE.findAll(page).map { it.groupValues[1] }.toSet()

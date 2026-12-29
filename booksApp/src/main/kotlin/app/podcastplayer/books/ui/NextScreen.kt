@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +55,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import app.podcastplayer.books.data.About
 import app.podcastplayer.books.data.LibraryStore
+import app.podcastplayer.core.books.Bet
+import app.podcastplayer.core.books.Bets
 import app.podcastplayer.core.books.BookForm
 import app.podcastplayer.core.books.LibraryBook
 import app.podcastplayer.core.books.NextBook
@@ -73,7 +76,10 @@ fun NextScreen(store: LibraryStore, shelf: PhoneShelf, onAdd: () -> Unit, onOpen
     var show by remember { mutableStateOf(Show.ALL) }
     fun has(l: Pair<NextBook, LibraryBook?>) = l.second?.have == true
     val counts = mapOf(Show.ALL to shelf.next.size, Show.HAVE to shelf.next.count(::has), Show.BUY to shelf.next.count { !has(it) })
-    val lines = remember(shelf.next, show) { shelf.next.filter { show == Show.ALL || has(it) == (show == Show.HAVE) }.let { l -> l.filter { !it.first.later } + l.filter { it.first.later } } }
+    var best by rememberSaveable { mutableStateOf(false) }
+    val bets = remember(shelf.books) { Bets(shelf.books) }
+    val judged = remember(bets, shelf.next) { shelf.next.mapNotNull { (n, b) -> b?.let { n.at to bets.of(it) } }.toMap() }
+    val lines = remember(shelf.next, show, best, judged) { shelf.next.filter { show == Show.ALL || has(it) == (show == Show.HAVE) }.let { l -> if (best) l.sortedByDescending { judged[it.first.at]?.stars ?: 0.0 } else l }.let { l -> l.filter { !it.first.later } + l.filter { it.first.later } } }
     val first = lines.count { !it.first.later }
 
     // While one is being moved the list is shown as it will be.
@@ -120,6 +126,7 @@ fun NextScreen(store: LibraryStore, shelf: PhoneShelf, onAdd: () -> Unit, onOpen
             Column(Modifier.padding(horizontal = 8.dp)) {
                 MainButton("Add a book", Icons.Outlined.Add, onClick = onAdd)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { for (s in Show.entries) FilterChip(s == show, { show = s }, { Text("${s.label}  ${counts[s]}") }) }
+                if (shelf.next.size > 1) FilterChip(best, { best = !best }, { Text("Best bets first") })
                 if (lines.isEmpty()) Text(if (shelf.next.isEmpty()) "Nothing on the list yet. Add a book here, or share one from a shop, Reddit or a web page to this app." else "None of the books on the list.", Modifier.padding(vertical = 12.dp), color = muted)
             }
         }
@@ -130,8 +137,9 @@ fun NextScreen(store: LibraryStore, shelf: PhoneShelf, onAdd: () -> Unit, onOpen
             ) {
                 if (!mine && (i == 0 && first > 0 || i == first)) Heading(if (i < first) "Next" else "Later", Modifier.padding(horizontal = 8.dp))
                 Line(
-                    store, shelf, l.first, l.second, i + 1, onOpen,
-                    Modifier.pointerInput(l.first.at) {
+                    store, shelf, l.first, l.second, judged[l.first.at], i + 1, onOpen,
+                    // The best first is an order of its own: nothing to move then.
+                    if (best) Modifier else Modifier.pointerInput(l.first.at) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = { held = l.first.at; pull = 0f; order = null; buzz.performHapticFeedback(HapticFeedbackType.LongPress) },
                             onDrag = { c, d -> c.consume(); drag(d.y) }, onDragEnd = ::drop, onDragCancel = { held = null; pull = 0f; order = null },
@@ -144,7 +152,7 @@ fun NextScreen(store: LibraryStore, shelf: PhoneShelf, onAdd: () -> Unit, onOpen
 }
 
 @Composable
-private fun Line(store: LibraryStore, shelf: PhoneShelf, n: NextBook, b: LibraryBook?, number: Int, onOpen: (LibraryBook) -> Unit, modifier: Modifier) {
+private fun Line(store: LibraryStore, shelf: PhoneShelf, n: NextBook, b: LibraryBook?, bet: Bet?, number: Int, onOpen: (LibraryBook) -> Unit, modifier: Modifier) {
     val context = LocalContext.current
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     var menu by remember { mutableStateOf(false) }
@@ -158,6 +166,7 @@ private fun Line(store: LibraryStore, shelf: PhoneShelf, n: NextBook, b: Library
         Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(listOfNotNull(author.ifBlank { null }, b?.seriesLabel, b?.pages?.let { "$it pages" }).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            bet?.reasons?.let { r -> r.filter { it.good }.take(2) + r.filter { !it.good }.take(1) }?.forEach { Text(it.text, style = MaterialTheme.typography.bodySmall, color = if (it.good) goodTone.text else askTone.text, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             if (n.note.isNotBlank()) Text(n.note, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 when {

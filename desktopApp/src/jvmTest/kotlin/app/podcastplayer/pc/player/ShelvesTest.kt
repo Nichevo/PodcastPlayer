@@ -218,6 +218,8 @@ class ShelvesTest {
             asked += u
             if (down) throw java.io.IOException("HTTP 503")
             when {
+                "audible" in u && "Water" in u -> """{"products":[{"title":"The Long Way Over Water","authors":[{"name":"Dee Fox"}],"publisher_summary":"<p>Wet</p>","series":[{"title":"Rivers","sequence":"2"}],"product_images":{"500":"https://pics.example/w.jpg"}}]}"""
+                "audible" in u -> """{"products":[]}"""
                 "title=Home&" in u -> """{"docs":[${doc("Home", "Ann Lee", 3, 210, 1)},${doc("Home", "Bo Ray", 9, 400, 2)}]}"""
                 "title=Lamps&" in u -> """{"docs":[${doc("Lamps", "Ann Lee", 3, 99, 3)},${doc("Lamps", "Cy Orr", 9, 88, 4)}]}"""
                 "title=Tides&" in u -> throw java.io.IOException("HTTP 422")
@@ -245,6 +247,9 @@ class ShelvesTest {
             assertEquals(listOf<Any?>("Ann Lee", 210, "1990", listOf("Fantasy"), "About it"), book("Home").let { listOf(it.author, it.pages, it.year, it.genres, it.about) })
             assertTrue(shelves.covers(book("Home"), small = true).any { it.exists() })
             assertEquals("", book("Tides").author)
+            // Its cover and series aren't in the first catalogue, but in the second.
+            until("series") { x -> x.books.any { it.seriesLabel == "Rivers, book 2" } }
+            assertTrue(shelves.covers(book("The Long Way Over Water"), small = true).any { it.exists() && "found-s" in it.name })
             // Looked up once.
             asked.clear()
             shelves.fillIn()

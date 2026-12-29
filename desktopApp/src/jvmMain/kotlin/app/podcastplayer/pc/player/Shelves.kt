@@ -8,6 +8,7 @@ import app.podcastplayer.core.books.BookName
 import app.podcastplayer.core.books.BookNotes
 import app.podcastplayer.core.books.BookText
 import app.podcastplayer.core.books.Catalogue
+import app.podcastplayer.core.books.Covers
 import app.podcastplayer.core.books.Ebook
 import app.podcastplayer.core.books.FoundBookDetails
 import app.podcastplayer.core.books.GoodreadsBook
@@ -198,7 +199,7 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
     fun file(e: Ebook): File? = cache.value.files.filter { it.book.id == e.id }.map { File(it.folder, it.path) }.let { l -> l.firstOrNull { it.exists() } ?: l.firstOrNull() }
 
     /** The pictures to try for a book, best first. */
-    fun covers(b: LibraryBook, small: Boolean): List<File> = b.ebooks.map { books.cover(it.id, small) } + b.audio.map { books.cover(it.id, small) } + listOfNotNull(b.cover?.let { books.cover("found-$it", small) })
+    fun covers(b: LibraryBook, small: Boolean): List<File> = b.ebooks.map { books.cover(it.id, small) } + b.audio.map { books.cover(it.id, small) } + Covers.places(b).map { books.cover(it.name, small) }
 
     // ---------- Finding the files ----------
 
@@ -312,6 +313,10 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
     private fun covered(b: LibraryBook) = covers(b, small = true).any { it.exists() }
     private fun said(b: LibraryBook, m: Map<String, LookedUp> = details.value) = b.keys.firstNotNullOfOrNull { m[it] }
 
+    /** Audible's catalogue wasn't asked yet about what's still missing. */
+    private fun hearToo(b: LibraryBook, l: LookedUp) = !l.heard && !l.no && l.maybe.isEmpty() && System.currentTimeMillis() > audibleRests && b.author.isNotBlank() && lacks(b, l.found)
+    private fun lacks(b: LibraryBook, f: FoundBookDetails?) = (b.series ?: f?.series) == null || (b.about ?: f?.about) == null || b.genres.isEmpty() && f?.genres.isNullOrEmpty() || !covered(b)
+
     /** The books that miss something and haven't been looked up, those without an author first. */
     private fun toLookUp(): List<LibraryBook> {
         val now = System.currentTimeMillis()
@@ -321,7 +326,7 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         return (d.books + next).distinctBy { it.id }.filter { b ->
             val l = said(b)
             // New books get into the catalogue later: ones that weren't there are tried again.
-            (l == null || l.found == null && l.maybe.isEmpty() && !l.no && now - l.at > AGAIN) && (b.author.isBlank() || b.pages == null || b.year == null || b.genres.isEmpty() || !covered(b))
+            (l == null || hearToo(b, l) || l.found == null && l.maybe.isEmpty() && !l.no && now - l.at > AGAIN) && (b.author.isBlank() || b.pages == null || b.year == null || b.genres.isEmpty() || b.series == null || b.about == null || !covered(b))
         }.sortedBy { b -> if (b.author.isBlank()) 0 else if (b.id in wanted) 1 else if (b.have) 2 else 3 }
     }
 
@@ -332,6 +337,8 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         val new = HashMap<String, LookedUp>()
         var kept = System.currentTimeMillis()
         fun keep() { if (new.isNotEmpty()) keepDetails { it + new }; new.clear(); kept = System.currentTimeMillis() }
+        // Pictures first: for books on your Kindle it's known where they are.
+        fetchCovers(go)
         var failed = 0
         var missed = 0
         try {
@@ -339,27 +346,55 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
                 if (!go()) return true
                 _data.update { it.copy(looking = "${i + 1} of ${todo.size}") }
                 val hints = if (b.author.isBlank()) b.ebooks.firstNotNullOfOrNull { file(it)?.takeIf(File::exists) }?.let(EbookScan::hints) else null
-                val l = runCatching { Catalogue.look(LookFor(b.title, b.author, listOfNotNull(b.isbn) + hints?.isbns.orEmpty(), hints?.words.orEmpty()), known, System.currentTimeMillis(), ::ask) }.getOrNull()
+                val before = said(b)?.takeIf { hearToo(b, it) }
+                val what = LookFor(b.title, b.author, listOfNotNull(b.isbn) + hints?.isbns.orEmpty(), hints?.words.orEmpty())
+                val l = before ?: runCatching { Catalogue.look(what, known, System.currentTimeMillis(), ::ask) }.getOrNull()
                 if (l == null) { missed++; if (++failed == 3) return false } else {
                     failed = 0
                     val f = l.found
                     // A picture and a page count do without a description, if that can't be had now.
-                    new[b.id] = if (f?.key == null || b.about != null) l else l.copy(found = f.copy(about = runCatching { Thread.sleep(pause); Catalogue.about(get("https://openlibrary.org${f.key}.json")) }.getOrNull()))
-                    if (!covered(b)) l.found?.cover?.let(::fetchCover)
+                    val full = if (before != null || f?.key == null || b.about != null) l else l.copy(found = f.copy(about = runCatching { Thread.sleep(pause); Catalogue.about(get("https://openlibrary.org${f.key}.json")) }.getOrNull()))
+                    if (!covered(b)) fetchCover(b.copy(cover = f?.cover))
+                    val all = hear(b, what, full)
+                    new[b.id] = all
+                    if (!covered(b)) fetchCover(b.copy(audioPicture = all.found?.picture))
                     // The page is put together again each time: not at every book.
                     if (System.currentTimeMillis() - kept > 15_000) keep()
                 }
             }
         } finally { keep() }
         // Covers that couldn't be fetched before.
-        for (b in _data.value.books + _data.value.next.mapNotNull { it.second }) { val c = said(b)?.found?.cover ?: continue; if (!go()) break; if (c !in noCover && !covered(b)) fetchCover(c) }
+        fetchCovers(go)
         return missed == 0
     }
 
+    private fun fetchCovers(go: () -> Boolean) {
+        val without = (_data.value.next.mapNotNull { it.second } + _data.value.books).distinctBy { it.id }.filter { b -> !covered(b) && Covers.places(b).any { it.name !in noCover } }
+        without.forEachIndexed { i, b -> if (!go()) return; _data.update { it.copy(looking = "cover ${i + 1} of ${without.size}") }; fetchCover(b) }
+    }
+
+    /** After a "no" it's left alone until then. */
+    @Volatile private var audibleRests = 0L
+
+    /** Asks Audible's catalogue for what's still missing. If that fails, it's asked another time. */
+    private fun hear(book: LibraryBook, asked: LookFor, l: LookedUp): LookedUp {
+        val f = l.found
+        // The author may have come from the first catalogue only now.
+        val b = if (book.author.isBlank() && f != null) book.copy(author = f.author) else book
+        val what = asked.copy(author = b.author)
+        if (!hearToo(b, l)) return l
+        val h = Catalogue.audible(what).firstNotNullOfOrNull { q ->
+            val answer = runCatching { Thread.sleep(pause * 3 / 10); get(SeriesFinder.API + "?" + words(q)) }.getOrElse { audibleRests = System.currentTimeMillis() + 30 * 60_000; return l }
+            runCatching { Catalogue.heard(what, answer) }.getOrNull()
+        }
+        return l.copy(found = if (f == null) h else if (h == null) f else f.plus(h), heard = true)
+    }
+
+    private fun words(q: Map<String, String>) = q.entries.joinToString("&") { (k, v) -> "$k=" + URLEncoder.encode(v, Charsets.UTF_8) }
+
     private fun ask(q: Map<String, String>): String {
         Thread.sleep(pause)
-        val words = (q + mapOf("limit" to "10", "fields" to Catalogue.FIELDS)).entries.joinToString("&") { (k, v) -> "$k=" + URLEncoder.encode(v, Charsets.UTF_8) }
-        val url = "https://openlibrary.org/search.json?$words"
+        val url = "https://openlibrary.org/search.json?" + words(q + mapOf("limit" to "10", "fields" to Catalogue.FIELDS))
         return try { get(url) } catch (e: IOException) {
             // A dropped line is worth another try; "no" from the server isn't.
             if (!e.message.orEmpty().startsWith("HTTP ")) { Thread.sleep(3 * pause); return get(url) }
@@ -368,12 +403,24 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         }
     }
 
-    private val noCover = HashSet<Long>()
+    private val noCover = java.util.Collections.synchronizedSet(HashSet<String>())
 
-    private fun fetchCover(id: Long) {
-        val small = books.cover("found-$id", small = true)
-        if (small.exists() || id in noCover) return
-        if (runCatching { EbookScan.cover(getBytes(Catalogue.cover(id)), books.cover("found-$id"), small) }.getOrDefault(false)) _data.update { it.copy(coversMade = it.coversMade + 1) } else noCover += id
+    /** Tries the places where a book's cover may be until there's one. */
+    private fun fetchCover(b: LibraryBook) {
+        for (c in Covers.places(b)) {
+            val small = books.cover(c.name, small = true)
+            if (small.exists()) return
+            if (c.name in noCover) continue
+            Thread.sleep(pause / 5)
+            if (runCatching { EbookScan.cover(getBytes(c.url), books.cover(c.name), small) }.getOrDefault(false)) { _data.update { it.copy(coversMade = it.coversMade + 1) }; return }
+            noCover += c.name
+        }
+    }
+
+    /** Looks these up again, as if for the first time. */
+    fun lookAgain(list: Collection<LibraryBook>) {
+        list.flatMap(Covers::places).forEach { noCover -= it.name }
+        keepDetails { it - list.flatMap { b -> b.keys }.toSet() }
     }
 
     @Synchronized
@@ -387,7 +434,7 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
     fun take(b: LibraryBook, f: FoundBookDetails) {
         keepDetails { it - b.keys + (b.id to LookedUp(System.currentTimeMillis(), f)) }
         rename(b, f.title, f.author)
-        thread(isDaemon = true, name = "book-cover") { if (!covered(b)) f.cover?.let(::fetchCover) }
+        thread(isDaemon = true, name = "book-cover") { if (!covered(b)) fetchCover(b.copy(cover = f.cover, audioPicture = f.picture)) }
     }
 
     fun noneOfThese(b: LibraryBook) = keepDetails { it - b.keys + (b.id to LookedUp(System.currentTimeMillis(), no = true)) }

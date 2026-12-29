@@ -307,9 +307,11 @@ EPUB, PDF and Kindle books. Audio files are played from Audiobooks.
   `cover.jpg` beside it. A PDF goes by its name: `Author - Title.pdf` or the other way round.
   Copy-protected files are listed, but have to be read on the Kindle or in the shop's own app.
 - **Missing details** are looked up in [Open Library](https://openlibrary.org), in the background: author, pages,
-  year, genres, series, cover and what the book is about. Only holes are filled: your file, Goodreads and what
-  you type go first. It is sent the book's title, and its author and ISBN if known (from the file's name or
-  first pages), nothing else. When a title without an author could be several books, the page asks which it is.
+  year, genres, series, cover and what the book is about. What it doesn't know, mostly series and descriptions,
+  is asked of Audible's public catalogue. Covers come from the picture your saved Kindle page names, from Amazon by the
+  book's number, or from those catalogues. Only holes are filled: your file, Goodreads and what
+  you type go first. They are sent the book's title, and its author, ISBN or Amazon number if known (from the file's name or
+  first pages), nothing else. *Look up cover and details again* is under a right click. When a title without an author could be several books, the page asks which it is.
   A book that isn't found is tried again after 90 days. Turn it off in *Book folders*.
 - The filter *Details missing* shows what still lacks an author, page count, year or genre. *Change title, author,
   series, year or pages* in a book's pane puts it right by hand. The files aren't changed.
@@ -332,6 +334,9 @@ EPUB, PDF and Kindle books. Audio files are played from Audiobooks.
   before leaves after the next time. *Add a list* loads a `.csv` with a `Title` column, and `Author`, `When` (Next or
   Later), `Note`, `ISBN` and `Link` if it has them; a line with only a link asks which book it is. A pasted link is read for its ISBN or title. Typed titles are looked up in
   [Open Library](https://openlibrary.org), which is sent what you type.
+- Under each book on Read next stands **why it's a good bet**: your stars for its series and author, whether it's
+  the next one of a series, or which earlier one you haven't read. *Best bets first* sorts by that without
+  changing your own order. Below the list are unread books you may have forgotten that your stars speak for.
 - All of this is kept on the PC, in `library-books.json`, `ebook-files.json` and `book-details.json`.
 
 ### The books app on the phone

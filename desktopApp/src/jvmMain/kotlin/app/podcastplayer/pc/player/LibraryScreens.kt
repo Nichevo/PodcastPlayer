@@ -1,5 +1,10 @@
 package app.podcastplayer.pc.player
 
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import app.podcastplayer.core.books.Bets
+import app.podcastplayer.core.books.Bet
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.Image
@@ -110,6 +115,8 @@ class ShelfDesk(val shelves: Shelves) {
     var whole by mutableStateOf(emptySet<Facet>())
     var shut by mutableStateOf(setOf(Facet.SHELF, Facet.AUTHOR, Facet.YEAR_READ, Facet.FOLDER, Facet.STARS))
     var adding by mutableStateOf("")
+    /** Read next with the best bets on top, instead of your own order. */
+    var bestFirst by mutableStateOf(false)
     val list = LazyListState()
     val grid = LazyGridState()
 
@@ -129,6 +136,7 @@ class ShelfDesk(val shelves: Shelves) {
         ReadStatus.entries.filter { it != b.status }.forEach { s -> add(ContextMenuItem(action(s)) { shelves.setStatus(listOf(b), s) }) }
         add(ContextMenuItem(if (BookForm.PAPER in b.forms) "I don't have it on paper" else "I have it on paper") { shelves.setForm(listOf(b), BookForm.PAPER, BookForm.PAPER !in b.forms) })
         if (b.ebooks.none { it.form == BookForm.KINDLE }) add(ContextMenuItem(if (BookForm.KINDLE in b.forms) "I don't have it on Kindle" else "I have it on Kindle") { shelves.setForm(listOf(b), BookForm.KINDLE, BookForm.KINDLE !in b.forms) })
+        add(ContextMenuItem("Look up cover and details again") { shelves.lookAgain(listOf(b)) })
         add(ContextMenuItem("Pick several books") { choose(b.id) })
         if (b.ebooks.isNotEmpty() || b.audio.isNotEmpty()) add(ContextMenuItem("Open its folder") { openFolder(b) })
     }
@@ -219,7 +227,7 @@ fun LibraryPage(books: Books, desk: ShelfDesk, ebooks: Boolean, onListen: (Strin
                     Text(
                         d.scanning ?: audio.scanning ?: ((if (!d.ready) "Putting your books together"
                         else if (ebooks) BookForm.entries.take(3).map { f -> "${all.count { f in it.forms }} ${f.label}" }.joinToString(" · ")
-                        else "${d.have} books you have" + if (others > 0) " · $others more on Goodreads with no copy known" else "")) + d.looking?.let { " · looking up details, $it" }.orEmpty(),
+                        else "${d.have} books you have" + if (others > 0) " · $others more on Goodreads with no copy known" else "")) + d.looking?.let { " · looking up " + (if (it.startsWith("cover")) it else "details, $it") }.orEmpty(),
                         color = Quiet, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -611,7 +619,7 @@ private fun Pane(desk: ShelfDesk, b: LibraryBook, d: ShelvesData, onListen: (Str
         }
         if (b.genres.isNotEmpty()) { title("Genres"); Text(b.genres.joinToString(", "), fontSize = 12.sp) }
         b.about?.let { title("About"); Text(it, fontSize = 13.sp, lineHeight = 19.sp) }
-        if (b.filledIn) Text("What your files and Goodreads don't say was filled in from Open Library.", color = Quiet, fontSize = 11.sp, lineHeight = 15.sp, modifier = Modifier.padding(top = 14.dp))
+        if (b.filledIn) Text("What your files and Goodreads don't say was filled in from Open Library and Audible's catalogue.", color = Quiet, fontSize = 11.sp, lineHeight = 15.sp, modifier = Modifier.padding(top = 14.dp))
     }
 }
 
@@ -680,6 +688,10 @@ fun ReadNextPage(desk: ShelfDesk, onOpen: (LibraryBook) -> Unit) {
     var filter by remember { mutableStateOf(NextFilter.ALL) }
     var said by remember { mutableStateOf<String?>(null) }
     fun fits(l: LibraryBook?) = when (filter) { NextFilter.ALL -> true; NextFilter.HAVE -> l?.have == true; NextFilter.BUY -> l?.have != true }
+    val bets = remember(d.books) { Bets(d.books) }
+    val judged = remember(bets, d.next) { d.next.mapNotNull { (n, l) -> l?.let { n.at to bets.of(it) } }.toMap() }
+    val others = remember(bets, d.next) { bets.others(d.books, d.next.mapNotNull { it.second?.id }.toSet()) }
+    var allOthers by remember { mutableStateOf(false) }
     val wanted = remember(d.books, d.next) { val on = d.next.mapNotNull { it.second?.id }.toSet(); d.books.filter { it.wanted && it.id !in on } }
     Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 20.dp, top = 20.dp)) {
         Text("Read next", fontSize = 24.sp, fontWeight = FontWeight.Bold)
@@ -687,6 +699,7 @@ fun ReadNextPage(desk: ShelfDesk, onOpen: (LibraryBook) -> Unit) {
         AddBook(desk, d)
         Row(Modifier.padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             NextFilter.entries.forEach { f -> Pill("${f.label} ${d.next.count { (_, l) -> f == NextFilter.ALL || (l?.have == true) == (f == NextFilter.HAVE) }}", f == filter) { filter = f } }
+            Pill("Best bets first", desk.bestFirst) { desk.bestFirst = !desk.bestFirst }
             Spacer(Modifier.weight(1f))
             Pill("Add a list (.csv)", false) {
                 said = null
@@ -702,9 +715,14 @@ fun ReadNextPage(desk: ShelfDesk, onOpen: (LibraryBook) -> Unit) {
         if (shown.isEmpty()) Text(if (d.next.isEmpty()) "Nothing on it yet. Add a book above, or right-click one in the Library." else "None of these.", color = Quiet, modifier = Modifier.padding(top = 16.dp))
         LazyColumn(Modifier.weight(1f)) {
             listOf(false, true).forEach { later ->
-                val group = shown.filter { it.first.later == later }
+                val group = shown.filter { it.first.later == later }.let { g -> if (desk.bestFirst) g.sortedByDescending { judged[it.first.at]?.stars ?: 0.0 } else g }
                 if (group.isNotEmpty()) item(key = "g$later") { Text(if (later) "Later" else "Next", color = Indigo, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)) }
-                items(group, key = { it.first.at }) { (n, l) -> NextLine(desk, d, n, l, onOpen) }
+                items(group, key = { it.first.at }) { (n, l) -> NextLine(desk, d, n, l, judged[n.at], onOpen) }
+            }
+            if (others.isNotEmpty() && filter != NextFilter.BUY) {
+                item(key = "others") { Text("Good bets that aren't on the list", color = Indigo, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 18.dp, bottom = 4.dp)) }
+                items(others.take(if (allOthers) 50 else 5), key = { "o" + it.first.id }) { (b, bet) -> OtherLine(desk, d, b, bet, onOpen) }
+                if (others.size > 5) item(key = "more") { TextButton(onClick = { allOthers = !allOthers }) { Text(if (allOthers) "Show fewer" else "Show ${minOf(others.size, 50) - 5} more") } }
             }
             item { Spacer(Modifier.height(12.dp)) }
         }
@@ -766,19 +784,45 @@ private fun NameIt(shelves: Shelves, n: NextBook) {
     }
 }
 
+/** Why it's a good bet, and what to know first. */
 @Composable
-private fun NextLine(desk: ShelfDesk, d: ShelvesData, n: NextBook, l: LibraryBook?, onOpen: (LibraryBook) -> Unit) {
+private fun Why(bet: Bet) {
+    val said = bet.reasons.filter { it.good }.take(2) + bet.reasons.filter { !it.good }.take(1)
+    if (said.isNotEmpty()) Text(buildAnnotatedString {
+        said.forEachIndexed { i, r -> if (i > 0) append("  ·  "); withStyle(SpanStyle(color = if (r.good) Green else Amber)) { append(r.text) } }
+    }, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+}
+
+/** An unread book you may have forgotten: one click puts it on the list. */
+@Composable
+private fun OtherLine(desk: ShelfDesk, d: ShelvesData, b: LibraryBook, bet: Bet, onOpen: (LibraryBook) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        ShelfCover(desk.shelves, b, d.coversMade, Modifier.size(38.dp, 55.dp), letters = 7)
+        Column(Modifier.weight(1f).clickable { onOpen(b) }) {
+            Text(b.title, fontWeight = FontWeight.Medium, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(listOfNotNull(b.author.ifBlank { null }, b.seriesLabel, b.pages?.let { "$it pages" }).joinToString(" · "), color = Quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Why(bet)
+        }
+        if (b.have) Forms(b) else Chip("No copy known", Quiet)
+        listOf(false, true).forEach { later -> Pill(if (later) "Later" else "Next", !later) { desk.shelves.addNext(listOf(FoundBook(b.title, b.author, book = b)), later) } }
+    }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+}
+
+@Composable
+private fun NextLine(desk: ShelfDesk, d: ShelvesData, n: NextBook, l: LibraryBook?, bet: Bet?, onOpen: (LibraryBook) -> Unit) {
     val shelves = desk.shelves
     var noting by remember { mutableStateOf<String?>(null) }
     val have = l?.have == true
     var problem by remember { mutableStateOf<String?>(null) }
     Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column { Text("▲", color = Quiet, fontSize = 11.sp, modifier = Modifier.clickable { shelves.moveNext(n.at, -1) }.padding(4.dp)); Text("▼", color = Quiet, fontSize = 11.sp, modifier = Modifier.clickable { shelves.moveNext(n.at, 1) }.padding(4.dp)) }
+        if (!desk.bestFirst) Column { Text("▲", color = Quiet, fontSize = 11.sp, modifier = Modifier.clickable { shelves.moveNext(n.at, -1) }.padding(4.dp)); Text("▼", color = Quiet, fontSize = 11.sp, modifier = Modifier.clickable { shelves.moveNext(n.at, 1) }.padding(4.dp)) }
         if (l != null) ShelfCover(shelves, l, d.coversMade, Modifier.size(38.dp, 55.dp), letters = 7)
         Column(Modifier.weight(1f).then(if (l != null && d.books.any { it.id == l.id }) Modifier.clickable { onOpen(l) } else Modifier)) {
             if (n.title.isBlank()) NameIt(shelves, n)
             else Text(l?.title ?: n.title, fontWeight = FontWeight.Medium, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(listOfNotNull((l?.author ?: n.author).ifBlank { null }, l?.seriesLabel, l?.pages?.let { "$it pages" }).joinToString(" · "), color = Quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            bet?.let { Why(it) }
             val text = noting
             if (text != null) Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(text, { noting = it }, singleLine = true, placeholder = { Text("Why it's on the list") }, modifier = Modifier.width(320.dp).typing())

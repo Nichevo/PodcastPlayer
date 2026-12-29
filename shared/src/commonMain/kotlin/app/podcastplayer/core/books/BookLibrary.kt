@@ -46,6 +46,8 @@ data class ListedBook(
     val asin: String? = null,
     /** yyyy-MM-dd, if the list says. */
     val gotOn: String? = null,
+    /** The name of its cover among Amazon's pictures. */
+    val picture: String? = null,
 )
 
 /** One time you read a book. Days are yyyy-MM-dd; either can be unknown. */
@@ -131,6 +133,10 @@ data class LibraryBook(
     val place: Set<String> = emptySet(),
     /** The number of its cover in Open Library, if it was found there. */
     val cover: Long? = null,
+    /** Its cover among Amazon's pictures, from your Kindle page. */
+    val kindlePicture: String? = null,
+    /** The cover of its audiobook, if there's no other. */
+    val audioPicture: String? = null,
     /** The catalogue filled something in that nobody else knew. */
     val filledIn: Boolean = false,
 ) {
@@ -358,7 +364,7 @@ object BookLibrary {
             timesRead = if (status == ReadStatus.UNREAD) 0 else maxOf(done, reads.maxOf0 { it.timesRead }, if (status == ReadStatus.READ) 1 else 0),
             stars = stars, average = pick { it.read?.average }, review = notes.review ?: pick { it.read?.review },
             addedOn = added ?: listed.mapNotNull { it.gotOn }.maxOrNull() ?: day(goodreads?.dateAdded),
-            wanted = status == ReadStatus.UNREAD && reads.any { it.shelf == "to-read" }, cover = more?.cover,
+            wanted = status == ReadStatus.UNREAD && reads.any { it.shelf == "to-read" }, cover = more?.cover, kindlePicture = listed.firstNotNullOfOrNull { it.picture }, audioPicture = more?.picture,
             filledIn = more != null && (pages == null && more.pages != null || year == null && more.year != null || genres.isEmpty() && more.genres.isNotEmpty() || about == null && more.about != null || items.any { it.oldKey != null && !it.renamed }),
         )
     }

@@ -141,4 +141,35 @@ class BookDetailsTest {
         assertEquals(listOf("Home|true|From Bo", "|false|", "Salt Road|false|"), l.map { "${it.title}|${it.later}|${it.note}" })
         assertEquals("2024-01-02", LibraryFiles.list("ASIN,Product Name,OrderDate\nB000000001,Home,2024-01-02T10:00:00Z", BookForm.KINDLE)?.single()?.gotOn)
     }
+
+    @Test fun coversFromYourKindlePage() {
+        val page = """<div><img id="cover-B000000001" draggable="false" class="x" src="Kindle_files/41ncU83DmmL._SY400__lxk1.avif" alt="Tom"><div id="title-B000000001"><p>Tom</p></div></div>
+            <div><img id="cover-B000000002" src="https://m.media-amazon.com/images/I/81a+b%2Bc.jpg"><div id="title-B000000002"><p>Reef</p></div></div>"""
+        val list = LibraryFiles.addKindle(listOf(ListedBook("Tom", "", BookForm.KINDLE, asin = "B000000001", gotOn = "2020-01-01")), AmazonPage.parse(page)!!)
+        assertEquals(listOf("41ncU83DmmL" to "2020-01-01", "81a+b%2Bc" to null), list.map { it.picture to it.gotOn })
+        val b = BookLibrary.build(LibrarySources(listed = list)).books.single { it.title == "Tom" }
+        assertEquals(listOf("https://m.media-amazon.com/images/I/41ncU83DmmL._SY600_.jpg", "https://m.media-amazon.com/images/P/B000000001.01._SCLZZZZZZZ_.jpg"), Covers.places(b).map { it.url })
+        assertEquals(listOf("0141439513", "043942089X", null, "0141439513"), listOf("9780141439518", "9780439420891", "9791034567890", "0141439513").map(Covers::isbn10))
+    }
+
+    @Test fun audiblesCatalogue() {
+        fun item(t: String, a: String, n: String) = """{"title":"$t","subtitle":"x","authors":[{"name":"$a"},{"name":"Cy Orr"}],"series":[{"title":"The World of It"},{"title":"Sea","sequence":"$n"}],"release_date":"2015-01-06","language":"${if (n == "7") "german" else "english"}","publisher_summary":"<p><b>One</b>, <i>two</i>.</p><p>Three.</p>",
+            "category_ladders":[{"ladder":[{"name":"Science Fiction & Fantasy"},{"name":"Fantasy"}]}],"product_images":{"500":"https://p.example/a.jpg"}}"""
+        val answer = """{"products":[${item("Red Sea Rising", "Ann Lee", "3")},${item("Red Sea", "Bo Ray", "9")},${item("Red Sea (Part 1 of 2) (Dramatized Adaptation)", "Ann Lee", "5")},${item("Red Sea", "Ann Lee", "7")},${item("Red Sea", "Ann Lee", "1")}]}"""
+        val b = assertNotNull(Catalogue.heard(LookFor("Red Sea", "Lee, Ann"), answer) ?: Catalogue.heard(LookFor("Red Sea", "Ann Lee"), answer))
+        assertEquals(listOf<Any?>("Ann Lee, Cy Orr", "Sea", "1", null, "https://p.example/a.jpg"), listOf(b.author, b.series, b.part, b.year, b.picture))
+        assertTrue("Fantasy" in b.genres, "${b.genres}")
+        assertNull(Catalogue.heard(LookFor("Red Sea", ""), answer)); assertNull(Catalogue.heard(LookFor("Blue Sea", "Ann Lee"), answer))
+        assertEquals("One, two.\n\nThree.", b.about)
+        assertEquals(listOf("Red Sea: A Tale", "Red Sea"), Catalogue.audible(LookFor("Red Sea: A Tale", "Ann Lee")).map { it["title"] })
+        // The first catalogue's own word goes first.
+        val both = FoundBookDetails("Red Sea", series = "Tides", part = null).plus(b)
+        assertEquals(listOf<Any?>("Tides", null, b.about), listOf(both.series, both.part, both.about))
+    }
+
+    @Test fun seriesWithoutANumber() {
+        assertEquals(ShopTitle("Tales", "Harbour Chronicles"), ShopTitle.of("Tales (The Harbour Chronicles)"))
+        assertEquals(ShopTitle("Tales", "Harbour"), ShopTitle.of("Tales (Harbour Series)"))
+        assertEquals(ShopTitle("Tales (Illustrated)"), ShopTitle.of("Tales (Illustrated)"))
+    }
 }
