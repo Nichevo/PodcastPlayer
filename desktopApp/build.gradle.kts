@@ -27,6 +27,8 @@ kotlin {
             implementation(libs.pdfbox)
             // Unpacks the voice that reads books aloud.
             implementation(libs.commons.compress)
+            // Opens Windows' own windows for choosing files and folders.
+            implementation(libs.jna)
         }
         jvmTest.dependencies {
             implementation(libs.kotlin.test)

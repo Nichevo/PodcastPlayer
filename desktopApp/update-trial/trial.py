@@ -3,7 +3,8 @@
 trial.py <update zip> <folder to work in>
 
 Three times: a normal update, one where the app takes 6 seconds to close, and one with a program
-that can't start, after which the version from before has to be back.
+that can't start, after which the version from before has to be back. Before that it opens Windows'
+own windows for a folder and for files from the app.
 """
 import base64, ctypes, hashlib, http.server, json, os, shutil, subprocess, sys, threading, time, zipfile
 
@@ -92,11 +93,11 @@ def start(press=True, slow=0):
     subprocess.Popen([os.path.join(APP, "PodcastPlayer.exe")], env=env, cwd=APP)
 
 
-def picture(name, click=None):
+def picture(name, click=None, front=True):
     """What's on the screen, for a person to look at."""
     u = ctypes.windll.user32
     w = u.FindWindowW(None, "PodcastPlayer")
-    if w:
+    if w and front:
         u.MoveWindow(w, 0, 0, 1000, 740, True); u.SetForegroundWindow(w); time.sleep(1.5)
         if click:
             u.SetCursorPos(*click); u.mouse_event(2, 0, 0, 0, 0); u.mouse_event(4, 0, 0, 0, 0); time.sleep(2)
@@ -104,6 +105,74 @@ def picture(name, click=None):
     subprocess.run(["powershell", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Drawing,System.Windows.Forms; $b=[Windows.Forms.SystemInformation]::VirtualScreen; $i=New-Object Drawing.Bitmap $b.Width,$b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size); $i.Save('" + os.path.join(out, name + ".jpg") + "', [Drawing.Imaging.ImageFormat]::Jpeg)"])
     # In the log too, for whoever can read that and not the artifact.
     print(f"SHOT {name} " + base64.b64encode(open(os.path.join(out, name + ".jpg"), "rb").read()).decode(), flush=True)
+
+
+user32 = ctypes.windll.user32
+user32.GetWindow.restype = user32.FindWindowW.restype = ctypes.c_void_p
+user32.GetWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+
+
+def click(x, y):
+    user32.SetCursorPos(x, y); user32.mouse_event(2, 0, 0, 0, 0); user32.mouse_event(4, 0, 0, 0, 0)
+
+
+def keys(text):
+    for c in text:
+        k = {"\r": 13, "\x1b": 27}.get(c) or user32.VkKeyScanW(ctypes.c_wchar(c)); shift = k & 0x100
+        if shift: user32.keybd_event(16, 0, 0, 0)
+        user32.keybd_event(k & 255, 0, 0, 0); user32.keybd_event(k & 255, 0, 2, 0)
+        if shift: user32.keybd_event(16, 0, 2, 0)
+        time.sleep(0.02)
+
+
+def big_button():
+    """The middle of the first wide button in the app's button colour, 5B52D6."""
+    path = os.path.join(WORK, "screen.bmp")
+    subprocess.run(["powershell", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Drawing,System.Windows.Forms; $b=[Windows.Forms.SystemInformation]::VirtualScreen; $i=New-Object Drawing.Bitmap $b.Width,$b.Height,([Drawing.Imaging.PixelFormat]::Format24bppRgb); [Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size); $i.Save('" + path + "', [Drawing.Imaging.ImageFormat]::Bmp)"])
+    b = open(path, "rb").read()
+    start, wide, high = (int.from_bytes(b[i:i + 4], "little") for i in (10, 18, 22))
+    line = (wide * 3 + 3) // 4 * 4
+    for y in range(high):
+        at = b[start + (high - 1 - y) * line:][:wide * 3].find(bytes((0xD6, 0x52, 0x5B)) * 60)
+        if at >= 0: return at // 3 + 30, y + 14
+    return None
+
+
+def window(title): return user32.FindWindowW("#32770", title)
+
+
+def answer(title, text, shot):
+    wait(f"the window \"{title}\"", lambda: window(title), 30)
+    time.sleep(2); picture(shot, front=False)
+    keys(text); time.sleep(1); keys("\r")
+    wait(f"the window \"{title}\" to close", lambda: not window(title), 20)
+
+
+def file_windows():
+    books = os.path.join(WORK, "Books here"); os.makedirs(books)
+    picture("library", click=(100, 293))
+    for go in ("\x1b", books):  # Esc first: the app has to go on as before.
+        at = big_button(); check("there is a button to add a folder", at is not None)
+        began = time.time(); click(*at)
+        while not window("Folder with books") and time.time() < began + 30: time.sleep(0.02)
+        print(f"The folder window took {time.time() - began:.2f} s")
+        w = window("Folder with books"); check("it's Windows' own window", w)
+        check("it stays in front of the app", user32.GetWindow(w, 4) == user32.FindWindowW(None, "PodcastPlayer"))
+        if go == "\x1b":
+            time.sleep(2); picture("folder-window", front=False); keys(go)
+            wait("the folder window to close", lambda: not window("Folder with books"), 20); time.sleep(1.5)
+        else: answer("Folder with books", books, "folder-typed")
+    settings = os.path.join(DATA, "player-settings.json")
+    wait("the folder to be in the app", lambda: os.path.exists(settings) and json.load(open(settings, encoding="utf-8")).get("bookFolders") == [books], 20)
+    check("the folder is in the app", True); picture("library-after")
+
+    opened, saved, out = (os.path.join(books, n) for n in ("a list.csv", "new", "answers.txt"))
+    open(opened, "w").write("Title\n")
+    subprocess.Popen([os.path.join(APP, "PodcastPlayer.exe"), "--file-window-trial", out])
+    answer("Trial: open", opened, "open-window"); answer("Trial: save", saved, "save-window")
+    wait("the answers", lambda: os.path.exists(out) and os.path.getsize(out), 20); time.sleep(0.5)
+    got = open(out, encoding="utf-8").read().split("\n"); print(got)
+    check("files are opened and saved through Windows' own windows", got == [opened, saved + ".csv", "null"])
 
 
 def has(name): return os.path.exists(os.path.join(APP, name))
@@ -130,6 +199,7 @@ start(press=False)
 wait("the app to look for versions", lambda: any("/repos/" in a for a in offer["asked"]), 90)
 time.sleep(4)
 picture("menu"); picture("settings", click=(100, 585))
+file_windows()
 stop()
 
 for name, slow in (("ONE", 0), ("TWO", 6000)):
