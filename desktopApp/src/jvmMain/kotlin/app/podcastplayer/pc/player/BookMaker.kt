@@ -57,17 +57,19 @@ class BookMaker(private val books: Books) {
 
     private fun end() { child?.let { p -> p.descendants().forEach { it.destroyForcibly() }; p.destroyForcibly() } }
 
-    private fun folder(key: String) = File(dir, key)
+    /** Not only by the book: a second try, with another voice, never finds chapters of the first. */
+    private fun folder(j: MakeJob) = File(dir, "${j.key}-${j.at}")
     private fun wake() = turn.withLock { more.signalAll() }
-    private fun save(j: MakeJob) = AppFiles.writeAtomic(File(folder(j.key).apply { mkdirs() }, "job.json"), SyncFiles.json.encodeToString(MakeJob.serializer(), j))
+    private fun save(j: MakeJob) = AppFiles.writeAtomic(File(folder(j).apply { mkdirs() }, "job.json"), SyncFiles.json.encodeToString(MakeJob.serializer(), j))
     private fun tell(key: String, block: (Making) -> Making) = _list.update { l -> l.map { if (it.job.key == key) block(it) else it } }
     private fun now(key: String) = _list.value.firstOrNull { it.job.key == key }
+    /** The one that's busy was paused or cancelled: this go at it ends, even if it's wanted again at once. */
+    @Volatile private var halted = false
     /** It's still wanted, now. */
-    private fun goes(key: String) = !closed && now(key)?.let { !it.job.paused && it.problem == null } == true
+    private fun goes(key: String) = !closed && !halted && now(key)?.let { !it.job.paused && it.problem == null } == true
 
     fun add(b: LibraryBook, reader: Reader, chapters: List<SpokenChapter>, cover: File?) {
         val job = MakeJob(b.id, b.title, b.author, b.year, b.about, reader, chapters, cover?.path, System.currentTimeMillis())
-        folder(job.key).deleteRecursively()
         save(job)
         _list.update { l -> l.filter { it.job.key != job.key } + Making(job, "Waiting") }
         wake()
@@ -75,13 +77,14 @@ class BookMaker(private val books: Books) {
 
     fun pause(key: String, on: Boolean) {
         tell(key) { m -> m.copy(job = m.job.copy(paused = on).also(::save), step = if (on) "Paused" else "Waiting", left = null, problem = null) }
-        if (on && busy == key) end()
+        if (on && busy == key) { halted = true; end() }
         wake()
     }
 
     fun drop(key: String) {
+        val job = now(key)?.job ?: return
         _list.update { l -> l.filter { it.job.key != key } }
-        if (busy == key) end() else folder(key).deleteRecursively()
+        if (busy == key) { halted = true; end() } else folder(job).deleteRecursively()
     }
 
     @Volatile private var busy: String? = null
@@ -90,23 +93,23 @@ class BookMaker(private val books: Books) {
         while (!closed) {
             val job = _list.value.firstOrNull { !it.job.paused && it.problem == null }?.job
             if (job == null) { turn.withLock { more.await(20, TimeUnit.SECONDS) }; continue }
-            busy = job.key
+            halted = false; busy = job.key
             try {
-                val made = make(job, folder(job.key), { goes(job.key) }, { p -> child = p; if (!goes(job.key)) end() }) { step, far, left -> tell(job.key) { if (it.job.paused) it else it.copy(step = step, far = far, left = left) } }
+                val made = make(job, folder(job), { goes(job.key) }, { p -> child = p; if (!goes(job.key)) end() }) { step, far, left -> tell(job.key) { if (it.job.paused) it else it.copy(step = step, far = far, left = left) } }
                 if (made != null) {
                     val home = home.apply { mkdirs() }
                     val name = listOf(job.author.substringBefore(','), job.title).filter { it.isNotBlank() }.joinToString(" - ").replace(Regex("""[\\/:*?"<>|\p{Cntrl}]+"""), " ").replace(Regex("""\s+"""), " ").trim().trimEnd('.').take(120)
                     val to = generateSequence(1) { it + 1 }.map { File(home, if (it == 1) "$name.m4b" else "$name ($it).m4b") }.first { !it.exists() }
                     made.copyTo(to)
                     finished.value = job.title
-                    _list.update { l -> l.filter { it.job.key != job.key } }
+                    _list.update { l -> l.filter { it.job.at != job.at } }
                     if (home.path in books.folders()) books.rescan() else books.addFolder(home)
                 }
             } catch (e: Exception) {
                 if (goes(job.key)) tell(job.key) { it.copy(step = "Stopped", left = null, problem = e.message ?: "Something went wrong") }
             } finally {
                 child = null; busy = null
-                if (now(job.key) == null) folder(job.key).deleteRecursively()
+                if (now(job.key)?.job?.at != job.at) folder(job).deleteRecursively()
             }
         }
     }
