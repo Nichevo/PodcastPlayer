@@ -11,7 +11,7 @@ data class SpokenChapter(val title: String, val text: List<String>, val read: Bo
 /** Makes a book ready for a computer voice: its chapters, and the words as they're said. */
 object Spoken {
     private val SKIP = Regex(
-        """^(the )?(half )?(front |back |inside )?(cover|title( ?page)?|copyright.*|table of contents|contents|index|(end|foot)?notes|bibliography|references|works cited|further reading|colophon|imprint|dedication|acknowledge?ments?|credits|permissions|newsletter.*|landmarks|nav.*|(list of )?(illustrations|figures|tables|maps)|(praise|acclaim) for .*|(also|other|more|books|titles)( books| titles)? (by|from) .*|about the (author|publisher|translator|illustrator)s?|(an? )?(sneak )?(excerpt|preview|teaser).*|discover more.*|.*project gutenberg.*|.*transcriber.*)$""",
+        """^(the )?(half )?(front |back |inside )?(cover|title( ?page)?|copyright.*|table of contents|contents|index|(end|foot)?notes|bibliography|references|works cited|further reading|colophon|imprint|dedication|acknowledge?ments?|credits|permissions|newsletter.*|landmarks|nav.*|(list of )?(illustrations|figures|tables|maps)|(praise|acclaim) for .*|(also|other|more|books|titles)( books| titles)? (by|from) .*|about the (author|publisher|translator|illustrator)s?|(an? )?(sneak )?(excerpt|preview|teaser).*|author biography|publisher|edition|about this (e-?)?(book|edition)|discover more.*|.*project gutenberg.*|.*transcriber.*)$""",
         RegexOption.IGNORE_CASE,
     )
     /** A chapter shorter than this, on average, is a section: then only the higher levels of the contents count. */
@@ -139,9 +139,12 @@ object Spoken {
         if ("://" in s || "www." in s) s = Regex("""\b(https?://)?(www\.)?([\w-]+(?:\.[\w-]+)+)(/\S*)?""").replace(s) { m -> if (m.groupValues[1].isEmpty() && m.groupValues[2].isEmpty()) m.value else m.groupValues[3].replace(".", " dot ") }
         if (s.any { it.isDigit() }) s = numbers(s)
         s = s.replace(Regex("""\s*(?:—|―|--+)\s*(?=[.,;:!?”’"')\]]|$)"""), "—").replace(Regex("""\s*(?:—|―|--+)\s*(?![\s.,;:!?”’"')\]]|$)|\s+[–-]\s+"""), " — ")
-        s = s.replace("&", " and ").replace("%", " percent").replace("+", " plus ").replace("=", " equals ").replace(Regex("""[*•§†‡|_~^#<>\\{}]"""), " ").replace('[', '(').replace(']', ')')
+        s = Regex("""(?<=\p{L})/(?=\p{L})""").replace(s, " ")
+        s = s.replace("&", " and ").replace("%", " percent").replace("+", " plus ").replace("=", " equals ").replace(Regex("""[*•§†‡|_~^#<>\\{}›‹⁄′″\p{So}\p{Sm}]"""), " ").replace('[', '(').replace(']', ')')
         return s.replace(Regex("""\s+"""), " ").replace(Regex("""\s+(?=[,.;:!?])"""), "").trim()
     }
+
+    private val NEW = Regex("""[.!?]["'”’)]*\s+$""")
 
     private fun numbers(text: String): String {
         var s = text
@@ -166,6 +169,8 @@ object Spoken {
         s = Regex("""(?<=\d)\s?[–-]\s?(?=\d)""").replace(s, " to ")
         s = Regex("""\b(\d+)/(\d+)\b""").replace(s) { m -> when (m.value) { "1/2" -> "a half"; "1/4" -> "a quarter"; "3/4" -> "three quarters"; "1/3" -> "a third"; "2/3" -> "two thirds"; else -> m.groupValues[1] + " over " + m.groupValues[2] } }
         for ((c, w) in listOf("½" to "a half", "¼" to "a quarter", "¾" to "three quarters", "⅓" to "a third", "⅔" to "two thirds")) s = s.replace(Regex("""(\d)\s?$c"""), "$1 and $w").replace(c, w)
+        // "Section 2.1.4".
+        s = Regex("""\b\d+(?:\.\d+){2,}""").replace(s) { it.value.replace(".", " point ") }
         s = Regex("""(\d)\s?°\s?([CF])?\b""").replace(s) { m -> m.groupValues[1] + " degrees" + when (m.groupValues[2]) { "C" -> " Celsius"; "F" -> " Fahrenheit"; else -> "" } }.replace("°", " degrees")
         return Regex("""($NUM)(?:\.(\d+))?""").replace(s) { m ->
             val whole = m.groupValues[1]; val after = m.groupValues[2]
@@ -177,7 +182,9 @@ object Spoken {
                 ',' !in whole && n in 1100..2099 -> year(n.toInt())
                 else -> number(n)
             }
-            (if (before?.isLetter() == true) " " else if (before == '-' && s.getOrNull(m.range.first - 2)?.isLetterOrDigit() != true) "" else "") + said + if (next?.isLetter() == true) " " else ""
+            // A sentence that starts with a number still starts with a capital.
+            val first = n != null && NEW.containsMatchIn(s.substring(maxOf(m.range.first - 6, 0), m.range.first))
+            (if (before?.isLetter() == true) " " else "") + (if (first) said.replaceFirstChar { it.uppercase() } else said) + if (next?.isLetter() == true) " " else ""
         }
     }
 

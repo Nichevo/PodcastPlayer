@@ -23,6 +23,7 @@ class SpokenTest {
         said("In the 1840s, the 1900s and the '60s", "In the eighteen forties, the nineteen hundreds and the sixties")
         said("The war of 1914–18", "The war of nineteen fourteen to eighteen")
         said("25% more, or 3.75 miles, at 20°C", "twenty-five percent more, or three point seven five miles, at twenty degrees Celsius")
+        said("It was over. 12 men left, see 2.1.4 and/or 3", "It was over. Twelve men left, see two point one point four and or three")
         said("Agent 007 took 1½ of them", "Agent zero zero seven took one and a half of them")
     }
 
