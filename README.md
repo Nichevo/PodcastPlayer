@@ -71,9 +71,10 @@ platforms can reuse the core later.
   each, and the ones on your Goodreads list that no copy is known of. *Do I already have this?*
   answers as you type a title, author, series or ISBN.
 - **Filters** with counts (status, form, series, length, stars, genre, shelf, author, year read,
-  folder), two sort orders, groups, covers or a table, and views you save by name.
+  folder), two sort orders, groups, a table, covers or big covers with details, and views you save by name.
 - **Read next**: one list in your order for books you have and books to buy. Add one by typing or by
   pasting a link, or load a whole list from a `.csv`. It stays when you buy it and leaves when you've read it.
+  Filters (to buy, form, length, series, genre, author, why it's a good bet), ten orders, and a right click for the rest.
 - **Missing details** (author, pages, year, genres, series, cover, what it's about) are looked up in Open
   Library. It asks when it isn't sure which book it is, and you can change anything by hand.
 - **Kindle**: Amazon has no way in for other apps, so you save your Kindle library or wish list as a web page and the app reads that.
@@ -91,7 +92,7 @@ One reader, the same on the PC and the phone (`readerUi`, with the parts that ne
   spacing, margins, justified lines, and white, cream, sepia or dark paper.
 - Contents, search in the whole book, bookmarks, highlights in four colours, notes, footnotes in
   place, words looked up in Wiktionary, pictures full size, and a way back after every jump.
-- Pages and time left in the chapter and the book, from how fast you read.
+- Pages and time left in the chapter and the book, from how fast you read. The slider below the page can be turned off.
 - On the phone: pinch for the size of the text, slide along the left edge for brightness, tap the top corner
   for a bookmark, volume keys, a choice of what a tap at each side does, a magnifier while you pick words, and
   picking on into the next page. A swipe from the very edge turns the page and doesn't close the book.

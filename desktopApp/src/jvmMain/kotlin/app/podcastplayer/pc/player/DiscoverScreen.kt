@@ -71,16 +71,8 @@ fun DiscoverPage(discover: Discover, lib: Library, scope: CoroutineScope, onOpen
 
     LazyColumn(Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Discover", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(16.dp))
-                OutlinedTextField(
-                    query, { query = it; if (it.isBlank()) results = null }, singleLine = true,
-                    placeholder = { Text("Search all podcasts") }, modifier = Modifier.width(320.dp).typing(),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { search() }),
-                )
+            PageTop("Discover", query, { query = it; if (it.isBlank()) results = null }, "Search all podcasts", onSearch = { search() }) {
                 TextButton(enabled = query.isNotBlank() && !searching, onClick = { search() }) { Text(if (searching) "Searching…" else "Search") }
-                Spacer(Modifier.weight(1f))
                 TextButton(enabled = !state.loading, onClick = { discover.load(scope, force = true) }) { Text(if (state.loading) "Loading…" else "Refresh") }
             }
             Text("Free sources only: shows your favourites recommend, and Apple's charts for what you listen to.", color = Quiet, fontSize = 13.sp)

@@ -106,7 +106,7 @@ private val AdText = Color(0xFF8A5A12)
 private val Good = Color(0xFF1E7A4F)
 private val Tiles = listOf(Color(0xFF7A6FF0), Color(0xFFE98E5B), Color(0xFF4FAE8C), Color(0xFF5B8DEF), Color(0xFFB57AE0), Color(0xFFE06A7E))
 
-private fun tile(key: String) = Tiles[(key.hashCode() and 0x7fffffff) % Tiles.size]
+internal fun tile(key: String) = Tiles[(key.hashCode() and 0x7fffffff) % Tiles.size]
 
 /** What a right-click on an episode can do; provided once by [PlayerApp] to every row. */
 class EpisodeActions(
@@ -276,6 +276,7 @@ fun PlayerApp(
         if (opened?.key == o.key) opened = o.copy(audioUrl = fe.audioUrl, artworkUrl = o.artworkUrl ?: fe.imageUrl)
     }
 
+    val podcastsDesk = remember { PodcastsDesk() }
     val shelfDesk = remember { ShelfDesk(desk.shelves, desk.room, desk.maker) }
     val actions = remember(lib, player, videos, videoServer, sync) {
         EpisodeActions(lib, player, videos, videoServer, sync, select = { select(it) },
@@ -300,12 +301,12 @@ fun PlayerApp(
                     Tab.NEW -> NewPage(newState, lib, now, statsState, videos, youtube, onSelect = { select(it) }, onPlay = { player.play(it) }, onRefresh = { news.refresh() }, sync = sync)
                     Tab.PODCASTS -> {
                         val p = podcast
-                        if (p == null) PodcastsPage(data.podcasts) { podcast = it }
+                        if (p == null) PodcastsPage(podcastsDesk, lib, newState, statsState, now, onRefresh = { news.refresh() }, onSelect = { select(it) }, onPlay = { player.play(it) }, sync = sync) { podcast = it }
                         else key(p.feedUrl) { PodcastPage(p, lib, now, onBack = { podcast = null }, onSelect = { select(it) }, onPlay = { player.play(it) }, sync = sync) }
                     }
                     Tab.AUDIOBOOKS -> BooksPage(desk, dropboxConnected)
                     Tab.LIBRARY, Tab.EBOOKS -> key(tab) { LibraryPage(desk.books, shelfDesk, ebooks = tab == Tab.EBOOKS) { desk.picked = it; tab = Tab.AUDIOBOOKS } }
-                    Tab.READ_NEXT -> ReadNextPage(shelfDesk) { b -> shelfDesk.picked = b.id; shelfDesk.query = ""; tab = Tab.LIBRARY }
+                    Tab.READ_NEXT -> ReadNextPage(shelfDesk, onListen = { desk.picked = it; tab = Tab.AUDIOBOOKS }) { b -> shelfDesk.picked = b.id; shelfDesk.query = ""; tab = Tab.LIBRARY }
                     Tab.STATS -> {
                         val y = recapYear
                         if (y != null) RecapScreen(statsState.stats, y, onBack = { recapYear = null }, onOpenEpisode = ::openFromStats)
@@ -617,11 +618,7 @@ private fun NewPage(state: NewState, lib: Library, now: NowPlaying, stats: Stats
         }
     }
     Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = 20.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("New", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(16.dp))
-            OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Search titles and shows") }, modifier = Modifier.width(260.dp).typing())
-            Spacer(Modifier.weight(1f))
+        PageTop("New", query, { query = it }, "Search titles and shows") {
             TextButton(enabled = !state.checking, onClick = onRefresh) { Text(if (state.checking) "Checking…" else "Check now") }
         }
         Text(
@@ -815,27 +812,6 @@ private fun VideosPage(videos: Videos, youtube: YouTube, now: NowPlaying, onSele
 }
 
 // ---------- Podcasts ----------
-
-@Composable
-private fun PodcastsPage(podcasts: List<SyncPodcast>, onOpen: (SyncPodcast) -> Unit) {
-    Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = 20.dp)) {
-        Text("Podcasts", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        Text(if (podcasts.isEmpty()) "Your subscriptions appear once the phone has synced." else "${podcasts.size} shows, from the phone", color = Quiet, fontSize = 13.sp)
-        Spacer(Modifier.height(12.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            items(podcasts, key = { it.feedUrl }) { p ->
-                Row(Modifier.fillMaxWidth().clickable { onOpen(p) }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ArtworkBox(p.artworkUrl, 44.dp, tile(p.feedUrl))
-                    Spacer(Modifier.width(12.dp))
-                    Column {
-                        Text(p.title, fontWeight = FontWeight.Medium)
-                        p.author?.let { Text(it, color = Quiet, fontSize = 12.sp, maxLines = 1) }
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun PodcastPage(p: SyncPodcast, lib: Library, now: NowPlaying, onBack: () -> Unit, onSelect: (SyncEpisode) -> Unit, onPlay: (SyncEpisode) -> Unit, sync: SyncLoop, back: String = "‹ Podcasts") {

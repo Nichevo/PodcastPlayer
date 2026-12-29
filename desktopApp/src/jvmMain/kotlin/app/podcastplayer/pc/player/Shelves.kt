@@ -4,6 +4,9 @@ import app.podcastplayer.core.books.AmazonPage
 import app.podcastplayer.core.books.BookForm
 import app.podcastplayer.core.books.BookLibrary
 import app.podcastplayer.core.books.BookLink
+import app.podcastplayer.core.books.BookPage
+import app.podcastplayer.core.books.SharedBook
+import app.podcastplayer.core.books.LibraryCheck
 import app.podcastplayer.core.books.BookName
 import app.podcastplayer.core.books.BookNotes
 import app.podcastplayer.core.books.BookText
@@ -519,6 +522,16 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         s.copy(next = s.next.map { if (it.at == at) other else if (it.at == other.at) me else it })
     }
 
+    /** Puts a book first in its group, or last. */
+    fun moveNextTo(at: Long, top: Boolean) = save { s ->
+        val shown = _data.value.next.map { it.first.at }.toSet()
+        val me = s.next.firstOrNull { it.at == at } ?: return@save s
+        val group = s.next.filter { it.at in shown && it.later == me.later && it.at != at }
+        val rest = s.next - me
+        val place = if (group.isEmpty()) return@save s else if (top) rest.indexOf(group.first()) else rest.indexOf(group.last()) + 1
+        s.copy(next = rest.take(place) + me + rest.drop(place))
+    }
+
     /** Your own books that fit what's typed: asked nobody. */
     fun known(query: String): List<FoundBook> = if (query.isBlank()) emptyList() else
         _data.value.books.filter { app.podcastplayer.core.books.LibraryShelf.matches(it, query) }.sortedByDescending { it.have }.take(4).map { FoundBook(it.title, it.author, it.year, it.isbn, it) }
@@ -537,8 +550,19 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         }.distinctBy { BookLibrary.key(it.title, it.author) }.take(5)
     }
 
-    /** What to look for when a link is pasted: its ISBN, or the title in it. Null if it says neither. */
-    fun fromLink(link: String): String? = BookLink.parse(link).let { it.isbn ?: it.title }
+    /** The book a page [s] is about, with your own copy of it if there is one. */
+    fun said(s: SharedBook): FoundBook {
+        val mine = _data.value.books
+        val book = LibraryCheck.find(s.title.orEmpty(), mine, s.author.orEmpty()).found.firstOrNull() ?: s.isbn?.let { n -> mine.firstOrNull { it.isbn == n } }
+        return FoundBook(s.title.orEmpty(), s.author.orEmpty(), isbn = s.isbn, book = book)
+    }
+
+    /** What Audible's catalogue has for the words in a [link], for a shop that doesn't show its page to the app (Amazon often doesn't). */
+    fun heard(link: String): List<FoundBook> = BookPage.question(link)?.let { q -> BookPage.heard(get(SeriesFinder.API + "?" + words(q)), link).map(::said) }.orEmpty()
+
+    /** Opens a pasted link and reads which book its page is about; without the page, what the link's own words say. */
+    fun fromLink(link: String): SharedBook = runCatching { BookPage.read(get(BookPage.address(link)), link, link) }.getOrNull()?.takeIf { it.title != null }
+        ?: BookLink.parse(link).let { SharedBook(it.title, it.isbn, link) }
 
     // ---------- The books app on the phone ----------
 

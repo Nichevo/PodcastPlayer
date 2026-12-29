@@ -246,8 +246,22 @@ object LibraryCheck {
 }
 
 /** What another app hands over when you share a book from it: a link, some words, or both. */
-data class SharedBook(val title: String?, val isbn: String?, val link: String?) {
+data class SharedBook(val title: String?, val isbn: String?, val link: String?, /** Only when its page said so. */ val author: String? = null) {
+    /** Whether a catalogue's [title] is about this book: a catalogue always answers something, also when it doesn't know the book. */
+    fun fits(title: String, by: String = ""): Boolean {
+        val mine = this.title ?: return true
+        fun words(s: String) = BookText.plain(ShopTitle.of(s).title.substringBefore(": ")).split(' ').filter { it.length > 2 && it !in SMALL }.toSet()
+        val want = words(mine); val got = words(title)
+        if (want.isEmpty() || got.isEmpty()) return BookText.plain(mine) == BookText.plain(title)
+        val names = BookText.authors(author.orEmpty()).map(BookText::surname).filter { it.isNotEmpty() }
+        if (names.isNotEmpty() && by.isNotBlank() && BookText.authors(by).none { BookText.surname(it) in names }) return false
+        // The words of a link may have the author and series in them too.
+        return got.count { it in want } * 3 >= got.size * 2
+    }
+
+
     companion object {
+        private val SMALL = setOf("the", "and", "for", "from", "with", "book", "novel", "volume")
         private val LINK = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
         private val QUOTED = Regex("""["“«]([^"”»]{2,})["”»]""")
         /** What the shops and reading sites put around the title. */

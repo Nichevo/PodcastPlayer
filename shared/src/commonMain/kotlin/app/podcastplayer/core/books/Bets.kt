@@ -25,6 +25,11 @@ class Bets(books: List<LibraryBook>) {
 
     private fun all(n: Int) = if (n == 2) "both books" else "all $n"
 
+    /** What you gave the other books in its series on average; null if you gave none any stars. */
+    fun series(b: LibraryBook): Double? = b.series?.let { bySeries[BookText.series(it)] }?.filter { it.id != b.id }?.rated()?.ifEmpty { null }?.average()
+    /** The same for its author. */
+    fun author(b: LibraryBook): Double? = BookText.authors(b.author).take(2).firstNotNullOfOrNull { a -> byAuthor[name(a)]?.filter { it.id != b.id }?.rated()?.ifEmpty { null }?.average() }
+
     fun of(b: LibraryBook): Bet {
         val good = ArrayList<BetReason>()
         val first = ArrayList<BetReason>()

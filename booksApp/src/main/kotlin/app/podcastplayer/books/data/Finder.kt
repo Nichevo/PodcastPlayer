@@ -1,12 +1,12 @@
 package app.podcastplayer.books.data
 
 import app.podcastplayer.core.books.BookLibrary
+import app.podcastplayer.core.books.BookPage
 import app.podcastplayer.core.books.BookText
 import app.podcastplayer.core.books.Catalogue
 import app.podcastplayer.core.books.FoundBookDetails
 import app.podcastplayer.core.books.Goodreads
 import app.podcastplayer.core.books.SharedBook
-import app.podcastplayer.core.export.HtmlText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -31,28 +31,24 @@ object Finder {
         Catalogue.hits(answer).map { it.book }.sortedByDescending { b -> val t = BookText.plain(b.title + " " + b.author).split(' ').toSet(); said.count { it in t } }.distinctBy { BookLibrary.key(it.title, it.author) }.take(5)
     }
 
-    private val TITLE = listOf(Regex("""(?is)<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']{2,300})["']"""), Regex("""(?is)<title[^>]*>(.{2,300}?)</title>"""))
+    /** Goodreads' pages are close to a megabyte. */
+    private const val MOST = 2_000_000L
 
-    private val ISBN = Regex("""(?<!\d)97[89]\d{10}(?!\d)""")
-    /** Pages that came instead of the book's own. */
-    private val WALL = Regex("""(?i)^(verify\b.*|just a moment.*|robot check|access denied.*|attention required.*|(sorry|page not found|not found|error|404)\b.*|amazon(\.\w+)*|sign in.*|reddit.*)$""")
-
-    /** The book in the name of a shop's page: "Dune: Herbert, Frank: 9780441172719: Amazon.com: Books". */
-    internal fun page(name: String, to: String, link: String): SharedBook {
-        val bare = name.trim().replace(Regex("""(?i)^amazon[\w.]*:\s+"""), "").split(Regex("""(?i)\s+e?book\s*:|\s+:\s""")).first()
-        val s = SharedBook.parse(if (WALL.matches(bare)) to else "$bare $to")
-        return s.copy(isbn = s.isbn ?: ISBN.find(name)?.value, link = link)
-    }
-
-    /** Opens a link that doesn't say which book it is, and reads the name of the page. */
+    /** Opens a link and reads which book the page is about. Null if it can't be opened. */
     suspend fun open(link: String): SharedBook? = withContext(Dispatchers.IO) {
         runCatching {
-            Http.client.newCall(Request.Builder().url(link).header("Accept", "text/html").build()).execute().use { r ->
+            Http.client.newCall(Request.Builder().url(BookPage.address(link)).header("Accept", "text/html").build()).execute().use { r ->
                 val to = r.request.url.toString()
-                val page = if (r.isSuccessful && r.body.contentType()?.subtype == "html") r.body.source().let { s -> s.request(400_000); s.buffer.snapshot(minOf(s.buffer.size, 400_000).toInt()).utf8() } else ""
-                val name = TITLE.firstNotNullOfOrNull { it.find(page)?.groupValues?.get(1) }?.let { HtmlText.toMarkdown(it) }
-                page(name.orEmpty(), to, link)
+                val page = if (r.isSuccessful && r.body.contentType()?.subtype == "html") r.body.source().let { s -> s.request(MOST); s.buffer.snapshot(minOf(s.buffer.size, MOST).toInt()).utf8() } else ""
+                BookPage.read(page, to, link)
             }
-        }.getOrNull()
+        }.getOrNull().let { b -> if (b?.author.isNullOrBlank()) runCatching { heard(link) }.getOrNull() ?: b else b }
+    }
+
+    /** Some shops don't show their pages to apps: then Audible's catalogue is asked for the words in the link. */
+    private fun heard(link: String): SharedBook? {
+        val q = BookPage.question(link) ?: return null
+        val url = "https://api.audible.com/1.0/catalog/products".toHttpUrl().newBuilder().apply { q.forEach { (k, v) -> addQueryParameter(k, v) } }.build().toString()
+        return BookPage.heard(get(url), link).firstOrNull()
     }
 }

@@ -25,6 +25,10 @@ data class NewState(
     val checking: Boolean = false,
     /** Shows whose feed couldn't be read last time. */
     val failed: Int = 0,
+    /** Every show's newest episodes, however old, by feed (the Podcasts page). */
+    val shows: Map<String, List<SyncEpisode>> = emptyMap(),
+    /** The feeds behind [failed]. */
+    val notLoaded: Set<String> = emptySet(),
 )
 
 /**
@@ -54,7 +58,8 @@ class NewEpisodes(private val lib: Library) {
             if (shows.isNotEmpty()) {
                 asked = false
                 if (all) readAt = System.currentTimeMillis()
-                read(if (all) shows else shows.filter { it.feedUrl !in byShow && it.feedUrl !in notLoaded })
+                // In parts, so that with many shows the first ones are on the page within seconds.
+                (if (all) shows else shows.filter { it.feedUrl !in byShow && it.feedUrl !in notLoaded }).chunked(PART).forEach { read(it); show(shows, checking = true) }
                 show(shows)
             }
             withTimeoutOrNull((readAt + REFRESH_MS - System.currentTimeMillis()).coerceAtLeast(30_000)) { wake.receive() }
@@ -62,7 +67,6 @@ class NewEpisodes(private val lib: Library) {
     }
 
     private suspend fun read(shows: List<SyncPodcast>) {
-        if (shows.isEmpty()) return
         _state.update { it.copy(checking = true) }
         val gate = Semaphore(PARALLEL)
         val found = coroutineScope {
@@ -80,7 +84,7 @@ class NewEpisodes(private val lib: Library) {
             .take(PER_SHOW)
             .map { lib.fromFeed(p, it) }
 
-    private fun show(shows: List<SyncPodcast>) {
+    private fun show(shows: List<SyncPodcast>, checking: Boolean = false) {
         val since = System.currentTimeMillis() - Prefs.value.newDays * 24 * 60 * 60_000L
         val feeds = shows.map { it.feedUrl }.toSet()
         byShow.keys.retainAll(feeds)
@@ -88,7 +92,10 @@ class NewEpisodes(private val lib: Library) {
         _state.value = NewState(
             episodes = byShow.values.flatten().filter { it.publishedAt >= since }.distinctBy { it.key }.sortedByDescending { it.publishedAt },
             checkedAt = readAt,
+            checking = checking,
             failed = notLoaded.size,
+            shows = HashMap(byShow),
+            notLoaded = notLoaded.toSet(),
         )
     }
 
@@ -96,5 +103,6 @@ class NewEpisodes(private val lib: Library) {
         private const val REFRESH_MS = 3 * 60 * 60_000L
         private const val PER_SHOW = 8
         private const val PARALLEL = 4
+        private const val PART = 16
     }
 }

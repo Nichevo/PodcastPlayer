@@ -167,6 +167,10 @@ class ShelvesTest {
             assertEquals(listOf("Cold Station", "Nine Winters"), d.next.map { it.first.title })
             s.moveNext(d.next[1].first.at, -1)
             s.until("moved") { it.next.first().first.title == "Nine Winters" }
+            s.moveNextTo(d.next[1].first.at, top = false)
+            s.until("moved to the end") { it.next.last().first.title == "Nine Winters" }
+            s.moveNextTo(d.next[1].first.at, top = true)
+            s.until("moved to the top") { it.next.first().first.title == "Nine Winters" }
             s.setForm(listOf(book("Nine Winters")), BookForm.KINDLE, true)
             assertEquals(2, s.until("bought, and still there") { it.next.first().second?.have == true }.next.size)
 
