@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.podcastplayer.books.data.About
 import app.podcastplayer.books.data.LibraryStore
+import app.podcastplayer.books.data.PhoneBooks
 import app.podcastplayer.core.books.BookText
 import app.podcastplayer.core.books.LibraryBook
 import app.podcastplayer.core.books.LibraryCheck
@@ -64,6 +65,7 @@ fun BookPage(store: LibraryStore, shelf: PhoneShelf, b: LibraryBook, onOpen: (Li
                 }
             }
         }
+        b.readable?.let { e -> item { OnPhone(store, b, e) } }
         item {
             Heading("Have it as")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.Center) {

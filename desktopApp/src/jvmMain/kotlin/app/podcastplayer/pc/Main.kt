@@ -70,6 +70,8 @@ import app.podcastplayer.pc.player.BookDesk
 import app.podcastplayer.pc.player.BookPlayer
 import app.podcastplayer.pc.player.BookServer
 import app.podcastplayer.pc.player.Books
+import app.podcastplayer.pc.player.ReaderWindow
+import app.podcastplayer.pc.player.ReadingRoom
 import app.podcastplayer.pc.player.Shelves
 import app.podcastplayer.pc.player.Discover
 import app.podcastplayer.pc.player.Library
@@ -147,11 +149,11 @@ private fun runApp() = application {
         books.rescan { syncRef[0]?.soon() }
         books.watchSeries()
         books.watchFolders()
-        BookDesk(books, shelves, BookPlayer(books, scope, turn, { library.data.value.phone?.defaultSpeed ?: 1f }) { syncRef[0]?.soon() }, server, turn) { syncRef[0]?.soon() }
+        BookDesk(books, shelves, ReadingRoom(shelves, server) { syncRef[0]?.soon() }.also { it.start(scope) }, BookPlayer(books, scope, turn, { library.data.value.phone?.defaultSpeed ?: 1f }) { syncRef[0]?.soon() }, server, turn) { syncRef[0]?.soon() }
     }
     val statsData = remember { StatsData() }
     val sync = remember {
-        SyncLoop(library, { engine.ui.value.config }, { player.playingKey }, statsData, books = { d -> desk.books.sync(d); desk.shelves.sync(d) }).also { syncRef[0] = it; it.start(scope) }
+        SyncLoop(library, { engine.ui.value.config }, { player.playingKey }, statsData, books = { d -> desk.books.sync(d); desk.shelves.sync(d); desk.room.sync(d) }).also { syncRef[0] = it; it.start(scope) }
     }
     val news = remember { NewEpisodes(library).also { it.start(scope) } }
     val videos = remember { Videos(library).also { it.start(scope) } }
@@ -239,6 +241,7 @@ private fun runApp() = application {
             player.close()
             desk.player.close()
             desk.server.stop()
+            desk.room.close()
             launch { engine.stopAll() }
             // Where you got to, for the phone.
             sync.last(5_000)
@@ -261,6 +264,7 @@ private fun runApp() = application {
             Item("Quit", onClick = { quitting = true })
         },
     )
+    ReaderWindow(desk.room, icon)
     // Closing the window keeps processing (and any playing episode) going: it minimises to the
     // taskbar, or hides to the tray if that's chosen. Quit from the tray menu ends the app.
     Window(

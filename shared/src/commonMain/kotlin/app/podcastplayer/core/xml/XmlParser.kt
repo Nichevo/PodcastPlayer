@@ -164,6 +164,17 @@ object XmlParser {
         "egrave" to "è", "aacute" to "á", "agrave" to "à", "uuml" to "ü",
         "ouml" to "ö", "auml" to "ä", "ccedil" to "ç", "bull" to "•",
         "middot" to "·", "times" to "×", "euro" to "€", "pound" to "£",
+        // The rest that books use.
+        "shy" to "\u00AD", "ensp" to "\u2002", "emsp" to "\u2003", "thinsp" to "\u2009", "zwnj" to "\u200C", "zwj" to "\u200D",
+        "sbquo" to "‚", "bdquo" to "„", "laquo" to "«", "raquo" to "»", "lsaquo" to "‹", "rsaquo" to "›", "dagger" to "†", "Dagger" to "‡",
+        "sect" to "§", "para" to "¶", "deg" to "°", "plusmn" to "±", "frac12" to "½", "frac14" to "¼", "frac34" to "¾", "minus" to "−", "divide" to "÷",
+        "sup1" to "¹", "sup2" to "²", "sup3" to "³", "ordm" to "º", "ordf" to "ª", "micro" to "µ", "iexcl" to "¡", "iquest" to "¿", "cent" to "¢", "yen" to "¥",
+        "larr" to "←", "uarr" to "↑", "rarr" to "→", "darr" to "↓", "harr" to "↔", "infin" to "∞", "asymp" to "≈", "ne" to "≠", "le" to "≤", "ge" to "≥", "prime" to "′", "Prime" to "″",
+        "Agrave" to "À", "Aacute" to "Á", "Acirc" to "Â", "Atilde" to "Ã", "Auml" to "Ä", "Aring" to "Å", "AElig" to "Æ", "Ccedil" to "Ç", "Egrave" to "È", "Eacute" to "É", "Ecirc" to "Ê", "Euml" to "Ë",
+        "Igrave" to "Ì", "Iacute" to "Í", "Icirc" to "Î", "Iuml" to "Ï", "ETH" to "Ð", "Ntilde" to "Ñ", "Ograve" to "Ò", "Oacute" to "Ó", "Ocirc" to "Ô", "Otilde" to "Õ", "Ouml" to "Ö", "Oslash" to "Ø",
+        "Ugrave" to "Ù", "Uacute" to "Ú", "Ucirc" to "Û", "Uuml" to "Ü", "Yacute" to "Ý", "THORN" to "Þ", "szlig" to "ß", "acirc" to "â", "atilde" to "ã", "aring" to "å", "aelig" to "æ", "ecirc" to "ê", "euml" to "ë",
+        "igrave" to "ì", "iacute" to "í", "icirc" to "î", "iuml" to "ï", "eth" to "ð", "ntilde" to "ñ", "ograve" to "ò", "oacute" to "ó", "ocirc" to "ô", "otilde" to "õ", "oslash" to "ø",
+        "ugrave" to "ù", "uacute" to "ú", "ucirc" to "û", "yacute" to "ý", "thorn" to "þ", "yuml" to "ÿ", "OElig" to "Œ", "oelig" to "œ", "Scaron" to "Š", "scaron" to "š",
     )
 
     fun decodeEntities(s: String): String {

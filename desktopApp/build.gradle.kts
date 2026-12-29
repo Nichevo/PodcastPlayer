@@ -15,12 +15,16 @@ kotlin {
         compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
     }
     sourceSets {
+        // The ebook reader is the same code as in the books app.
+        jvmMain { kotlin.srcDir(rootDir.resolve("readerUi/src")); resources.srcDir(rootDir.resolve("readerUi/assets")) }
         jvmMain.dependencies {
             implementation(project(":shared"))
             implementation(compose.desktop.currentOs)
             implementation(libs.compose.mp.material3)
             implementation(libs.kotlinx.coroutines.swing)
             implementation(libs.onnxruntime)
+            // Draws the pages of PDFs. The phone has its own way.
+            implementation(libs.pdfbox)
         }
         jvmTest.dependencies {
             implementation(libs.kotlin.test)

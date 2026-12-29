@@ -147,6 +147,8 @@ data class LibraryBook(
 
     /** It can be opened here: a file that isn't locked. */
     val opens: Ebook? get() = ebooks.filter { !it.locked }.minByOrNull { it.form }
+    /** The file that can be read in the app, on the PC and the phone. */
+    val readable: Ebook? get() = opens?.takeIf { it.form == BookForm.EPUB || it.form == BookForm.PDF }
 }
 
 /** Two books that may be one. The keys name the question, so the answer is remembered. */
@@ -358,7 +360,8 @@ object BookLibrary {
             pages = (notes.pages ?: pages ?: more?.pages)?.takeIf { it > 0 },
             genres = genres.ifEmpty { more?.genres.orEmpty() },
             shelves = reads.flatMap { it.shelves }.distinct(),
-            about = about ?: more?.about,
+            // The catalogue's readers write **bold** and __underlined__.
+            about = (about ?: more?.about)?.replace(Regex("""\*{2,3}|__"""), ""),
             isbn = pick { it.isbn }, asin = pick { it.asin },
             forms = forms, ebooks = ebooks, audio = audio, goodreads = goodreads, status = status, reads = sorted,
             timesRead = if (status == ReadStatus.UNREAD) 0 else maxOf(done, reads.maxOf0 { it.timesRead }, if (status == ReadStatus.READ) 1 else 0),

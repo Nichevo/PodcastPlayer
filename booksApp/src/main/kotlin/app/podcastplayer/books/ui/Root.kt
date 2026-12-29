@@ -109,7 +109,7 @@ fun BooksRoot(store: LibraryStore, start: Start?, onStarted: () -> Unit) {
                         when {
                             s == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                             !store.hasLibrary && tab == Tab.LIBRARY && s.books.isEmpty() -> Welcome(store)
-                            tab == Tab.LIBRARY -> LibraryScreen(store, s, search, { search = it }, book?.id.takeIf { wide }, list, open)
+                            tab == Tab.LIBRARY -> Column { ReadOn(store, s); LibraryScreen(store, s, search, { search = it }, book?.id.takeIf { wide }, list, open) }
                             tab == Tab.CHECK -> CheckScreen(store, s, check, { check = it }, scan, { scan = false }, open, ::say)
                             else -> NextScreen(store, s, { adding = true }, open)
                         }

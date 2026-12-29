@@ -161,7 +161,7 @@ class EpisodeActions(
 val LocalEpisodeActions = staticCompositionLocalOf<EpisodeActions?> { null }
 
 /** Puts [text] on the clipboard; false when another program is holding it. */
-private fun copyText(text: String): Boolean =
+internal fun copyText(text: String): Boolean =
     runCatching { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null) }.isSuccess
 
 /** Which text box has the keyboard, if any: the player keys (Space, arrows) leave typing alone. */
@@ -276,7 +276,7 @@ fun PlayerApp(
         if (opened?.key == o.key) opened = o.copy(audioUrl = fe.audioUrl, artworkUrl = o.artworkUrl ?: fe.imageUrl)
     }
 
-    val shelfDesk = remember { ShelfDesk(desk.shelves) }
+    val shelfDesk = remember { ShelfDesk(desk.shelves, desk.room) }
     val actions = remember(lib, player, videos, videoServer, sync) {
         EpisodeActions(lib, player, videos, videoServer, sync, select = { select(it) },
             openShow = { feed -> lib.data.value.podcasts.firstOrNull { it.feedUrl == feed }?.let { podcast = it; tab = Tab.PODCASTS } })

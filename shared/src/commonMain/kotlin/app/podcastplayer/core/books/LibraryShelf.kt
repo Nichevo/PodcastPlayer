@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 /** What the library can be narrowed down by. */
 @Serializable
 enum class Facet(val label: String) {
-    COPY("Copy"), STATUS("Status"), FORM("Form"), SERIES("Series"), LENGTH("Length"), STARS("Your stars"),
+    COPY("Copy"), STATUS("Status"), FORM("Form"), PHONE("Phone"), SERIES("Series"), LENGTH("Length"), STARS("Your stars"),
     GENRE("Genre"), SHELF("Goodreads shelf"), AUTHOR("Author"), YEAR_READ("Year read"), FOLDER("Folder"),
     MISSING("Details missing"),
 }
@@ -51,14 +51,18 @@ object LibraryShelf {
     const val NEXT = "next"
     const val STARTED = "started"
     const val ALONE = "alone"
+    const val THERE = "there"
+    const val COMING = "coming"
+    const val READY = "ready"
 
     private val COPY = mapOf(HAVE to "I have it", UNKNOWN to "No copy known")
     private val PLACE = mapOf(NEXT to "Next one to read", STARTED to "Series I've started", ALONE to "Not in a series")
+    private val PHONE = linkedMapOf(THERE to "On the phone", COMING to "On its way there", READY to "Not sent yet")
     private val MISSING = linkedMapOf("author" to "No author", "pages" to "No page count", "year" to "No year", "genre" to "No genre")
     private val LENGTH = linkedMapOf("s" to "Under 300 pages", "m" to "300 to 500", "l" to "Over 500", "" to "Not known")
 
-    /** The options of [f] that [b] falls under. [folders] gives the folders its files are in. */
-    fun values(b: LibraryBook, f: Facet, folders: (LibraryBook) -> Set<String>): Set<String> = when (f) {
+    /** The options of [f] that [b] falls under. [folders] gives the folders its files are in, [phone] if it's on the phone. */
+    fun values(b: LibraryBook, f: Facet, folders: (LibraryBook) -> Set<String>, phone: (LibraryBook) -> String? = { null }): Set<String> = when (f) {
         Facet.COPY -> setOf(if (b.have) HAVE else UNKNOWN)
         Facet.STATUS -> setOf(b.status.name)
         Facet.FORM -> b.forms.map { it.name }.toSet()
@@ -70,6 +74,7 @@ object LibraryShelf {
         Facet.AUTHOR -> BookText.authors(b.author).toSet()
         Facet.YEAR_READ -> b.reads.mapNotNull { it.finishedOn?.take(4) }.toSet().ifEmpty { if (b.status == ReadStatus.READ) setOf("") else emptySet() }
         Facet.FOLDER -> folders(b)
+        Facet.PHONE -> setOfNotNull(phone(b))
         // An audiobook has no pages to miss.
         Facet.MISSING -> setOfNotNull(
             "author".takeIf { b.author.isBlank() }, "pages".takeIf { b.pages == null && b.forms != setOf(BookForm.AUDIO) }, "year".takeIf { b.year == null }, "genre".takeIf { b.genres.isEmpty() },
@@ -83,6 +88,7 @@ object LibraryShelf {
         Facet.SERIES -> PLACE[key]
         Facet.LENGTH -> LENGTH[key]
         Facet.MISSING -> MISSING[key]
+        Facet.PHONE -> PHONE[key]
         Facet.STARS -> if (key == "0") "None given" else "★".repeat(key.toIntOrNull() ?: 0)
         Facet.GENRE -> genres[key]
         Facet.FOLDER -> key.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { key }
@@ -100,6 +106,7 @@ object LibraryShelf {
         Facet.FORM -> compareBy { o -> BookForm.entries.indexOfFirst { it.name == o.key } }
         Facet.SERIES -> compareBy { PLACE.keys.indexOf(it.key) }
         Facet.LENGTH -> compareBy { LENGTH.keys.indexOf(it.key) }
+        Facet.PHONE -> compareBy { PHONE.keys.indexOf(it.key) }
         Facet.MISSING -> compareBy { MISSING.keys.indexOf(it.key) }
         Facet.STARS, Facet.YEAR_READ -> compareByDescending { it.key }
         else -> compareBy<FacetOption> { it.key.isEmpty() }.thenByDescending { it.count }.thenBy { it.label.lowercase() }
@@ -114,13 +121,13 @@ object LibraryShelf {
         return words.all { it in text }
     }
 
-    fun page(books: List<LibraryBook>, view: LibraryView, query: String = "", folders: (LibraryBook) -> Set<String> = { emptySet() }): LibraryPageData {
+    fun page(books: List<LibraryBook>, view: LibraryView, query: String = "", folders: (LibraryBook) -> Set<String> = { emptySet() }, phone: (LibraryBook) -> String? = { null }): LibraryPageData {
         val counts = Facet.entries.associateWith { HashMap<String, Int>() }
         val shown = ArrayList<LibraryBook>()
         val active = view.picked.filterValues { it.isNotEmpty() }
         for (b in books) {
             if (!matches(b, query)) continue
-            val values = Facet.entries.associateWith { values(b, it, folders) }
+            val values = Facet.entries.associateWith { values(b, it, folders, phone) }
             val fails = active.filter { (f, keys) -> values.getValue(f).none { it in keys } }.keys
             if (fails.isEmpty()) shown += b
             // An option's number is what you'd see by ticking it: the other filters count, its own list doesn't.

@@ -48,6 +48,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -106,7 +107,7 @@ private val AmberSoft = Color(0xFFFFF1DA)
 fun isEbook(b: LibraryBook): Boolean = b.forms.any { it == BookForm.EPUB || it == BookForm.PDF || it == BookForm.KINDLE }
 
 /** The Library, Ebooks and Read next pages as they were left. */
-class ShelfDesk(val shelves: Shelves) {
+class ShelfDesk(val shelves: Shelves, val room: ReadingRoom) {
     var query by mutableStateOf("")
     var picked by mutableStateOf<String?>(null)
     /** Books picked to do something with together; null when that's not going on. */
@@ -117,22 +118,33 @@ class ShelfDesk(val shelves: Shelves) {
     var adding by mutableStateOf("")
     /** Read next with the best bets on top, instead of your own order. */
     var bestFirst by mutableStateOf(false)
+    /** Which books are on the phone, by their id: see [LibraryShelf.THERE]. */
+    var phone by mutableStateOf<Map<String, String>>(emptyMap())
     val list = LazyListState()
     val grid = LazyGridState()
 
     fun choose(id: String) { chosen = chosen.orEmpty().let { if (id in it) it - id else it + id } }
 
-    fun open(b: LibraryBook): String? {
+    /** Opens a book: here when it's an EPUB or a PDF, otherwise, or with [elsewhere], in the program Windows has for it. */
+    fun open(b: LibraryBook, elsewhere: Boolean = false): String? {
         val e = b.opens ?: return "There's no file of it that opens here."
         val f = shelves.file(e)?.takeIf { it.exists() } ?: return "Its file isn't there now."
+        if (b.readable != null && !elsewhere) { room.read(b, e, f); return null }
         return runCatching { java.awt.Desktop.getDesktop().open(f) }.exceptionOrNull()?.let { "Windows has no program for .${f.extension} files yet." }
     }
 
     fun openFolder(b: LibraryBook) { shelves.files(b).firstOrNull { it.exists() }?.parentFile?.let { runCatching { java.awt.Desktop.getDesktop().open(it) } } }
 
     fun menu(b: LibraryBook): List<ContextMenuItem> = buildList {
-        if (b.opens != null) add(ContextMenuItem("Open") { open(b) })
+        if (b.opens != null) add(ContextMenuItem(openWord(b)) { open(b) })
+        if (b.readable != null) add(ContextMenuItem("Open in another program") { open(b, elsewhere = true) })
         add(ContextMenuItem("Put on Read next") { shelves.addNext(listOf(FoundBook(b.title, b.author, book = b)), later = false) })
+        if (b.readable != null) b.readable!!.id.let { id ->
+            val mine = room.store.saved.value.reading
+            if (id in mine.send) add(ContextMenuItem("Don't send to the phone") { room.unsend(listOf(b)) })
+            else if (id in room.store.other.value.have && id !in mine.take) add(ContextMenuItem("Take off the phone") { room.unsend(listOf(b)) })
+            else add(ContextMenuItem("Send to the phone") { room.send(listOf(b)) })
+        }
         ReadStatus.entries.filter { it != b.status }.forEach { s -> add(ContextMenuItem(action(s)) { shelves.setStatus(listOf(b), s) }) }
         add(ContextMenuItem(if (BookForm.PAPER in b.forms) "I don't have it on paper" else "I have it on paper") { shelves.setForm(listOf(b), BookForm.PAPER, BookForm.PAPER !in b.forms) })
         if (b.ebooks.none { it.form == BookForm.KINDLE }) add(ContextMenuItem(if (BookForm.KINDLE in b.forms) "I don't have it on Kindle" else "I have it on Kindle") { shelves.setForm(listOf(b), BookForm.KINDLE, BookForm.KINDLE !in b.forms) })
@@ -141,6 +153,8 @@ class ShelfDesk(val shelves: Shelves) {
         if (b.ebooks.isNotEmpty() || b.audio.isNotEmpty()) add(ContextMenuItem("Open its folder") { openFolder(b) })
     }
 }
+
+private fun openWord(b: LibraryBook) = if (b.readable != null) "Read" else "Open"
 
 private fun action(s: ReadStatus) = when (s) { ReadStatus.UNREAD -> "Mark as not read"; ReadStatus.READING -> "I'm reading it now"; ReadStatus.READ -> "Mark as read" }
 
@@ -156,9 +170,10 @@ private fun Chip(text: String, ink: Color = Quiet, paper: Color = Color(0xFFF0EE
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Forms(b: LibraryBook) = FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+private fun Forms(b: LibraryBook, phone: String? = null) = FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
     if (!b.have) Chip("No copy known", Amber, AmberSoft)
     b.forms.sorted().forEach { f -> if (f == BookForm.KINDLE || f == BookForm.PAPER) Chip(f.label, Amber, AmberSoft) else if (f == BookForm.AUDIO) Chip(f.label, Accent, Soft) else Chip(f.label) }
+    if (phone == LibraryShelf.THERE) Chip("On the phone", Green, GreenSoft) else if (phone == LibraryShelf.COMING) Chip("Going to the phone", Green, GreenSoft)
 }
 
 @Composable
@@ -176,6 +191,18 @@ private fun ShelfCover(shelves: Shelves, b: LibraryBook, made: Int, modifier: Mo
 
 private val TINTS = listOf(0xFF2E2A6B, 0xFF24466B, 0xFF1F5F54, 0xFF7A2F3B, 0xFF5C6B2E, 0xFF8A4B78, 0xFF4A4E8C, 0xFF6B5B3E).map { Color(it) }
 
+/** Which books are on the phone, for the lists. */
+@Composable
+private fun onPhone(books: Books, desk: ShelfDesk): Map<String, String> {
+    val d by desk.shelves.data.collectAsState()
+    val audio by books.data.collectAsState()
+    val mine by desk.room.store.saved.collectAsState()
+    val phone by desk.room.store.other.collectAsState()
+    val now = remember(d.books, audio.onPhone, audio.wishes, mine.reading.send, phone) { d.books.mapNotNull { b -> desk.room.onPhone(b, mine.reading, phone, audio)?.let { b.id to it } }.toMap() }
+    SideEffect { desk.phone = now }
+    return now
+}
+
 /** Every book you have in any form, or only the ebooks. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -188,7 +215,8 @@ fun LibraryPage(books: Books, desk: ShelfDesk, ebooks: Boolean, onListen: (Strin
     fun change(v: LibraryView) = Prefs.change { if (ebooks) it.copy(ebooksView = v) else it.copy(libraryView = v) }
     val all = remember(d.books, ebooks) { if (ebooks) d.books.filter(::isEbook) else d.books }
     val query = desk.query
-    val page = remember(all, view, query, d.where) { LibraryShelf.page(all, view, query) { d.where[it.id].orEmpty() } }
+    val phone = onPhone(books, desk)
+    val page = remember(all, view, query, d.where, phone) { LibraryShelf.page(all, view, query, { d.where[it.id].orEmpty() }) { phone[it.id] } }
     val scope = rememberCoroutineScope()
     var folders by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
@@ -323,7 +351,7 @@ private fun Asks(desk: ShelfDesk, d: ShelvesData) = LazyColumn(Modifier.padding(
                     Column {
                         Text(b.title, fontWeight = FontWeight.Medium, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(listOfNotNull(b.author.ifBlank { "Author not known" }, b.seriesLabel, b.year).joinToString(" · "), color = Quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Forms(b)
+                        Forms(b, desk.phone[b.id])
                     }
                 }
             }
@@ -468,6 +496,10 @@ private fun Chosen(desk: ShelfDesk, d: ShelvesData, chosen: Set<String>, page: L
             OutlinedButton(onClick = { then { desk.shelves.setStatus(list, ReadStatus.UNREAD) } }) { Text("Not read") }
             OutlinedButton(onClick = { then { desk.shelves.setForm(list, BookForm.PAPER, true) } }) { Text("I have them on paper") }
             OutlinedButton(onClick = { then { desk.shelves.setForm(list, BookForm.KINDLE, true) } }) { Text("On Kindle") }
+            val files = list.filter { it.readable != null }
+            val (there, gone) = files.partition { b -> b.readable!!.id.let { it in desk.room.store.saved.value.reading.send || it in desk.room.store.other.value.have && it !in desk.room.store.saved.value.reading.take } }
+            if (gone.isNotEmpty()) OutlinedButton(onClick = { then { desk.room.send(gone) } }) { Text("Send ${gone.size} to the phone") }
+            if (there.isNotEmpty()) OutlinedButton(onClick = { then { desk.room.unsend(there) } }) { Text("Take ${there.size} off the phone") }
         }
         if (!chosen.containsAll(shown)) TextButton(onClick = { desk.chosen = chosen + shown }) { Text("Pick all ${shown.size} shown") }
         if (list.isNotEmpty()) TextButton(onClick = { desk.chosen = emptySet() }) { Text("Pick none") }
@@ -522,7 +554,7 @@ private fun ColumnScope.Table(desk: ShelfDesk, d: ShelvesData, page: LibraryPage
                                 Text(b.title, fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(listOfNotNull(b.author.ifBlank { null }, b.seriesLabel.takeIf { Col.SERIES !in cols }).joinToString(" · "), fontSize = 12.sp, lineHeight = 16.sp, color = Quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            Box(Modifier.width(118.dp)) { Forms(b) }
+                            Box(Modifier.width(118.dp)) { Forms(b, desk.phone[b.id]) }
                             cols.forEach { c -> Text(cell(b, c), fontSize = 12.sp, lineHeight = 16.sp, color = if (c == Col.STARS) Amber else Quiet, maxLines = if (c == Col.SERIES || c == Col.READ) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = if (right(c)) TextAlign.End else TextAlign.Start, modifier = Modifier.width(c.width)) }
                         }
                     }
@@ -547,7 +579,7 @@ private fun ColumnScope.Covers(desk: ShelfDesk, d: ShelvesData, page: LibraryPag
                     Text(b.title, fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
                     Text(b.author, color = Quiet, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(statusText(b), color = Quiet, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 4.dp))
-                    Forms(b)
+                    Forms(b, desk.phone[b.id])
                 }
             }
         }
@@ -574,16 +606,17 @@ private fun Pane(desk: ShelfDesk, b: LibraryBook, d: ShelvesData, onListen: (Str
                 else Text(b.author, fontSize = 13.sp, color = Accent, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { desk.query = b.author.substringBefore(',') })
                 b.seriesLabel?.let { Text(it, color = Quiet, fontSize = 12.sp, modifier = Modifier.clickable { desk.query = b.series.orEmpty() }) }
                 Text(listOfNotNull(b.year, b.pages?.let { "$it pages" }).joinToString(" · "), color = Quiet, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
-                Forms(b)
+                Forms(b, desk.phone[b.id])
             }
             Text("✕", color = Quiet, modifier = Modifier.clickable { desk.picked = null }.padding(4.dp))
         }
         FlowRow(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (b.opens != null) Button(onClick = { problem = desk.open(b) }) { Text("Open") }
+            if (b.opens != null) Button(onClick = { problem = desk.open(b) }) { Text(openWord(b)) }
             b.audio.firstOrNull()?.let { a -> OutlinedButton(onClick = { onListen(a.id) }) { Text("Audiobook") } }
             if (d.next.none { it.second?.id == b.id }) OutlinedButton(onClick = { shelves.addNext(listOf(FoundBook(b.title, b.author, book = b)), later = false) }) { Text("Read next") }
         }
         problem?.let { Text(it, color = Red, fontSize = 12.sp) }
+        b.readable?.let { e -> OnPhone(desk.room, b, e.id) }
         if (b.opens == null && BookForm.KINDLE in b.forms) Text(if (b.ebooks.any { it.locked }) "Its file is copy-protected: read it on the Kindle." else "Read it on the Kindle.", color = Amber, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
 
         if (fixing) Fix(shelves, b) { fixing = false }
@@ -591,6 +624,10 @@ private fun Pane(desk: ShelfDesk, b: LibraryBook, d: ShelvesData, onListen: (Str
 
         title("Reading")
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { ReadStatus.entries.forEach { s -> Pill(s.label, s == b.status) { if (s != b.status) shelves.setStatus(listOf(b), s) } } }
+        val reading by desk.room.store.saved.collectAsState()
+        desk.room.far(b, reading.reading)?.let { r ->
+            Text(listOfNotNull("You're at ${(r.far * 100).toInt()}%", r.on.ifEmpty { null }?.let { "last read on the $it" }, r.shown.size.takeIf { it > 0 }?.let { if (it == 1) "1 bookmark or highlight" else "$it bookmarks and highlights" }).joinToString(", "), color = Quiet, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+        }
         Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             (1..5).forEach { n -> Text(if (n <= b.stars) "★" else "☆", color = if (n <= b.stars) Color(0xFFC98A1B) else Quiet, fontSize = 24.sp, modifier = Modifier.clickable { shelves.setStars(b, if (n == b.stars) 0 else n) }.padding(horizontal = 2.dp)) }
             b.average?.let { Text("Goodreads $it", color = Quiet, fontSize = 12.sp, modifier = Modifier.padding(start = 10.dp)) }
@@ -803,7 +840,7 @@ private fun OtherLine(desk: ShelfDesk, d: ShelvesData, b: LibraryBook, bet: Bet,
             Text(listOfNotNull(b.author.ifBlank { null }, b.seriesLabel, b.pages?.let { "$it pages" }).joinToString(" · "), color = Quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Why(bet)
         }
-        if (b.have) Forms(b) else Chip("No copy known", Quiet)
+        if (b.have) Forms(b, desk.phone[b.id]) else Chip("No copy known", Quiet)
         listOf(false, true).forEach { later -> Pill(if (later) "Later" else "Next", !later) { desk.shelves.addNext(listOf(FoundBook(b.title, b.author, book = b)), later) } }
     }
     Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
@@ -830,9 +867,9 @@ private fun NextLine(desk: ShelfDesk, d: ShelvesData, n: NextBook, l: LibraryBoo
             } else if (n.note.isNotBlank()) Text(n.note, color = Indigo, fontSize = 12.sp, maxLines = 2)
             problem?.let { Text(it, color = Red, fontSize = 12.sp) }
         }
-        if (have) Forms(l!!) else Chip("To buy", Amber, AmberSoft)
+        if (have) Forms(l!!, desk.phone[l.id]) else Chip("To buy", Amber, AmberSoft)
         if (l?.status == ReadStatus.READING) Chip("Reading", Accent, Soft)
-        else if (have && l!!.opens != null) Pill("Open", true) { problem = desk.open(l) }
+        else if (have && l!!.opens != null) Pill(openWord(l), true) { problem = desk.open(l) }
         else if (have && BookForm.KINDLE in l!!.forms) Chip("Read on Kindle", Amber, AmberSoft)
         n.link?.let { url -> if (!have) Pill("Open link", false) { browse(url) } }
         Picker("⋯", buildList {

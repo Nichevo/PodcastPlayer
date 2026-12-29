@@ -304,7 +304,7 @@ EPUB, PDF and Kindle books. Audio files are played from Audiobooks.
   drive works like any other. *Check all now* looks for new files; the app also does that when it
   starts and every six hours. A folder that isn't there for now keeps its books. The files are only read.
 - Title, author, series, genres and cover come from the file, or from Calibre's `metadata.opf` and
-  `cover.jpg` beside it. A PDF goes by its name: `Author - Title.pdf` or the other way round.
+  `cover.jpg` beside it. A PDF's cover is its first page. It goes by its name: `Author - Title.pdf` or the other way round.
   Copy-protected files are listed, but have to be read on the Kindle or in the shop's own app.
 - **Missing details** are looked up in [Open Library](https://openlibrary.org), in the background: author, pages,
   year, genres, series, cover and what the book is about. What it doesn't know, mostly series and descriptions,
@@ -353,3 +353,38 @@ The PC keeps the library; the phone has a copy and sends what you change there. 
 The PC sends nothing until the books app has written its file for the first time. It looks every minute
 while PodcastPlayer is open there; until then the phone shows its own changes and keeps them. While
 the PC is looking up missing details it sends the library every ten minutes, not at every book.
+
+### Reading, and sending books to the phone
+
+**Read** on an EPUB or a PDF opens it in a window of its own; other files open in the program Windows has for them.
+Copy-protected files can't be opened.
+
+| Key | Does |
+|---|---|
+| → ↓ Page Down Space, or the wheel | Next page |
+| ← ↑ Page Up Shift+Space | Page before |
+| Ctrl+F | Search in the book |
+| Ctrl+D | Bookmark on or off |
+| Ctrl + and Ctrl -, or Ctrl + wheel in a PDF | Larger or smaller text; closer to a PDF's page or further away |
+| Ctrl+0 | A PDF's page whole again |
+| Ctrl+C | Copy the marked text |
+| Backspace | Back to where you jumped from |
+| F11 | Full screen; Esc ends it |
+
+A click in the middle shows or hides the bars, at the sides it turns the page. Drag over text, or
+right click a word, to highlight it, add a note, copy it or look it up. *Look up* sends that word to
+[Wiktionary](https://en.wiktionary.org); nothing else about the book leaves your devices but what's below.
+
+- **Send to the phone** on the PC, or **Get it from the PC** in the books app, asks for one book; nothing goes by
+  itself. The phone fetches the file straight from the PC on your home network, through the same door as the
+  audiobooks (port 47812 or the next free one), with the same signed requests. It's open only once a book is to go
+  over; Windows may then ask about its firewall: allow private networks. PodcastPlayer has to be running on
+  the PC. The book stays on the phone until you take it off, there or on the PC, and reads without a
+  connection; your place and marks stay either way. Books on the phone are marked in the lists, and the filter *Phone* shows only those.
+- Place and marks go through Dropbox. For each book the newest place wins, and marks are merged one by
+  one, so both devices can add some while apart.
+
+| File | Written by | What it holds |
+|---|---|---|
+| `sync/reading-pc.json` | PC | Title, author, place, bookmarks, highlights and notes of each book you opened, which books go to the phone, the contents of those that are PDFs, and how it reaches the PC at home |
+| `sync/reading-phone.json` | phone | The same from the phone's side, which books it wants and which it has |

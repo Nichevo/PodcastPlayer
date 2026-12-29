@@ -93,7 +93,7 @@ private val Border = Color(0xFFE6E3F5)
 private val Red = Color(0xFFB3261E)
 
 /** What the audiobook screens work with. */
-class BookDesk(val books: Books, val shelves: Shelves, val player: BookPlayer, val server: BookServer, val turn: Turn, val syncSoon: () -> Unit) {
+class BookDesk(val books: Books, val shelves: Shelves, val room: ReadingRoom, val player: BookPlayer, val server: BookServer, val turn: Turn, val syncSoon: () -> Unit) {
     /** The keys, the tray and the player bar belong to a loaded book until a podcast is started. */
     val inFront: Boolean get() = player.now.value.book != null && turn.holder != Turn.Who.PODCAST
 

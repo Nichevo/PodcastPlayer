@@ -67,6 +67,12 @@ android {
         buildConfig = true
     }
 
+    // The reader is the same on the PC.
+    sourceSets["main"].kotlin.srcDir("../readerUi/src")
+    sourceSets["main"].assets.srcDir("../readerUi/assets")
+
+    testOptions { unitTests.isReturnDefaultValues = true }
+
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }

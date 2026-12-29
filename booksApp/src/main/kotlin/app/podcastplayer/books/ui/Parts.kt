@@ -18,9 +18,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.MobileFriendly
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,8 +43,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -113,6 +116,22 @@ fun BookLine(store: LibraryStore, b: LibraryBook, picture: String?, modifier: Mo
                 style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
+        PhoneMark(store, b)
+    }
+}
+
+/** Beside a book that's on the phone, or on its way. */
+@Composable
+private fun RowScope.PhoneMark(store: LibraryStore, b: LibraryBook) {
+    val have by store.books.have.collectAsState()
+    val coming by store.books.coming.collectAsState()
+    val c = b.ebooks.firstNotNullOfOrNull { coming[it.id] }
+    val modifier = Modifier.align(Alignment.CenterVertically).size(20.dp)
+    when {
+        b.ebooks.any { it.id in have } -> Icon(Icons.Outlined.MobileFriendly, "On the phone", modifier, tint = MaterialTheme.colorScheme.primary)
+        c == null -> {}
+        c.waits != null -> Icon(Icons.Outlined.Schedule, "Waiting to come from the PC", modifier, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        else -> CircularProgressIndicator({ c.fraction }, modifier, strokeWidth = 2.5.dp)
     }
 }
 
