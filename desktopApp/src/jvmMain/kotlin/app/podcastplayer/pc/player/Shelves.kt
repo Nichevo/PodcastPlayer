@@ -23,9 +23,19 @@ import app.podcastplayer.core.books.Reading
 import app.podcastplayer.core.books.SameBook
 import app.podcastplayer.core.books.SavedView
 import app.podcastplayer.core.books.Series
+import app.podcastplayer.core.books.LibraryPc
+import app.podcastplayer.core.books.LibraryPcHead
+import app.podcastplayer.core.books.LibraryPhone
+import app.podcastplayer.core.books.LibrarySync
+import app.podcastplayer.core.books.LibrarySyncFiles
+import app.podcastplayer.core.books.PhoneBook
+import app.podcastplayer.core.books.PhoneChange
+import app.podcastplayer.core.books.PhoneNext
+import app.podcastplayer.core.export.ExportManifest
 import app.podcastplayer.core.sync.SyncFiles
 import app.podcastplayer.core.util.ZoneOffsets
 import app.podcastplayer.pc.AppFiles
+import app.podcastplayer.pc.Dropbox
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -103,6 +113,8 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         val views: List<SavedView> = emptyList(),
         /** Files found after this are "new". */
         val lookedAt: Long = 0,
+        /** Changes from the phone that are in here, for as long as the phone still sends them. */
+        val applied: Set<String> = emptySet(),
     )
 
     @Serializable private data class DetailsFile(val books: Map<String, LookedUp> = emptyMap())
@@ -129,6 +141,9 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         }
         saved = MutableStateFlow(read)
     }
+
+    /** The notes that [data] was made from, so the phone is never told of a change it can't see yet. */
+    @Volatile private var shownNotes: Saved? = null
 
     /** The parts of the audiobooks that matter here: not the place in a book, which changes all the time. */
     private data class AudioSide(val books: List<app.podcastplayer.core.books.Book>, val status: Map<String, Any>, val paper: Any, val notes: Any, val first: Map<String, String>)
@@ -172,6 +187,7 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         _data.update { d ->
             d.copy(unsure = unsure, books = r.books, asks = r.asks, next = next, views = s.views, folders = counts, where = where, ready = true, goodreads = goodreads.size)
         }
+        shownNotes = s
     }
 
     fun files(b: LibraryBook): List<File> {
@@ -475,6 +491,95 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
 
     /** What to look for when a link is pasted: its ISBN, or the title in it. Null if it says neither. */
     fun fromLink(link: String): String? = BookLink.parse(link).let { it.isbn ?: it.title }
+
+    // ---------- The books app on the phone ----------
+
+    /** What the phone's app was last given, so only what changed is sent. */
+    @Serializable private data class Sent(val library: String = "", val at: Long = 0, val covers: Map<Int, String> = emptyMap())
+
+    private val sentFile get() = File(AppFiles.dir, "library-sent.json")
+    private var sent = runCatching { SyncFiles.json.decodeFromString(Sent.serializer(), sentFile.readText()) }.getOrDefault(Sent())
+    private var head: LibraryPcHead? = null
+
+    private fun sent(now: Sent) { sent = now; AppFiles.writeAtomic(sentFile, SyncFiles.json.encodeToString(Sent.serializer(), now)) }
+
+    /** Takes over what you changed in the books app, and gives it the library. Nothing is sent before that app has been there. */
+    fun sync(dropbox: Dropbox) = sync(dropbox::readText, dropbox::write)
+
+    internal fun sync(read: (String) -> String?, write: (String, ByteArray) -> Unit, now: Long = System.currentTimeMillis()) {
+        if (!data.value.ready) return
+        val phone = LibraryPhone.parse(read(LibrarySyncFiles.PHONE)) ?: return
+        val new = apply(phone.changes)
+        // The page is put together in the background: what was just changed has to be on it before it's sent.
+        val until = System.nanoTime() + 20_000_000_000
+        while (shownNotes !== saved.value) { if (System.nanoTime() > until) return; Thread.sleep(25) }
+        val d = data.value
+        // Half a library mustn't replace a whole one on the phone while the folders are being read.
+        if (d.scanning != null || books.data.value.scanning != null) return
+        val done = saved.value.applied
+        val shown = d.books.map { it.id }.toSet()
+        val pictures = (d.books + d.next.mapNotNull { it.second }).distinctBy { it.id }.mapNotNull { b -> covers(b, small = true).firstOrNull { it.exists() }?.let { b.id to it } }.toMap()
+        fun one(b: LibraryBook) = PhoneBook.of(b, pictures[b.id]?.name?.removeSuffix("-s.jpg"))
+        val text = LibraryPc(d.books.map(::one), d.next.mapNotNull { it.second }.filter { it.id !in shown }.distinctBy { it.id }.map(::one), d.next.map { (n, b) -> PhoneNext(n, b?.id) }).toJson()
+        val hash = ExportManifest.hash(text)
+        // While details are being looked up there's something new every few seconds: that can wait a while.
+        if (hash != sent.library && (d.looking == null || new || now - sent.at > 10 * 60_000)) {
+            write(LibrarySyncFiles.LIBRARY, text.toByteArray())
+            sent(sent.copy(library = hash, at = now))
+        }
+        if (d.looking == null) for ((n, files) in pictures.values.distinct().sortedBy { it.name }.groupBy { LibrarySyncFiles.bundle(it.name.removeSuffix("-s.jpg")) }) {
+            val h = ExportManifest.hash(files.joinToString { "${it.name}:${it.length()}" })
+            if (h == sent.covers[n]) continue
+            write(LibrarySyncFiles.covers(n), Books.zip(files))
+            sent(sent.copy(covers = sent.covers + (n to h)))
+        }
+        // A change that isn't in the library that was sent isn't done yet.
+        val out = LibraryPcHead(sent.library, sent.covers, if (hash == sent.library) done else head?.done.orEmpty())
+        if (out == head) return
+        write(LibrarySyncFiles.PC, out.copy(writtenAt = now).toJson().toByteArray())
+        head = out
+    }
+
+    /** True if there was anything new among them. Each is taken over once, and forgotten when the phone no longer sends it. */
+    private fun apply(changes: List<PhoneChange>): Boolean {
+        val all = changes.map { it.id }.toSet()
+        if (saved.value.applied.any { it !in all }) save { it.copy(applied = it.applied intersect all) }
+        val todo = changes.filter { it.kind != PhoneChange.Kind.UNKNOWN && it.id !in saved.value.applied }.sortedBy { it.at }
+        // The books as they are after each change: the page only follows later.
+        val now = HashMap<String, LibraryBook>()
+        val known = _data.value.let { d -> d.books + d.next.mapNotNull { it.second } }
+        // Lines that are gone because the book was read: that one may be put on again.
+        val on = _data.value.next.map { it.first.at }.toSet()
+        val finished = saved.value.next.map { it.at }.filter { it !in on }.toSet()
+        for (c in todo) {
+            val key = if (c.title.isBlank()) null else BookLibrary.key(c.title, c.author)
+            val b = (listOfNotNull(c.book, key).firstNotNullOfOrNull { k -> now[k] ?: known.firstOrNull { it.id == k } ?: known.firstOrNull { k in it.keys } })
+                ?: key?.let { LibraryBook(it, setOf(it), c.title, c.author, isbn = c.isbn) }
+            if (b != null) { apply(c, b, finished); LibrarySync.with(b, c).let { l -> l.keys.forEach { now[it] = l } } } else if (c.next != null) save { s -> s.copy(next = LibrarySync.lines(s.next, c)) }
+            save { it.copy(applied = it.applied + c.id) }
+        }
+        return todo.isNotEmpty()
+    }
+
+    private fun apply(c: PhoneChange, b: LibraryBook, finished: Set<Long>) {
+        when (c.kind) {
+            PhoneChange.Kind.STATUS -> c.status?.let { st -> note(listOf(b)) { x, n -> BookLibrary.with(n, x, st, c.at, c.day) } }
+            PhoneChange.Kind.STARS -> note(listOf(b)) { _, n -> n.copy(stars = c.stars.coerceIn(0, 5)) }
+            PhoneChange.Kind.REVIEW -> note(listOf(b)) { _, n -> n.copy(review = c.text.trim()) }
+            PhoneChange.Kind.FORM -> c.form?.let { f ->
+                // A copy you just got is a line on the list of what you have, with the day.
+                if (c.on && f !in b.forms) save { it.copy(listed = LibraryFiles.add(it.listed, listOf(ListedBook(b.title, b.author, f, c.isbn ?: b.isbn, gotOn = c.day)))) }
+                note(listOf(b)) { _, n -> n.copy(forms = n.forms + (f to c.on)) }
+            }
+            PhoneChange.Kind.ADD -> c.next?.let { line ->
+                save { s ->
+                    if (s.next.any { !it.off && it.at !in finished && LibrarySync.same(it, line) }) s
+                    else s.copy(next = s.next + line.copy(at = generateSequence(line.at) { it + 1 }.first { at -> s.next.none { it.at == at } }))
+                }
+            }
+            else -> save { s -> s.copy(next = LibrarySync.lines(s.next, c)) }
+        }
+    }
 
     private companion object { const val AGAIN = 90L * 24 * 3600 * 1000 }
 }

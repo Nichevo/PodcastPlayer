@@ -46,20 +46,20 @@ jobs:
       - name: Shared tests and PC helper tests
         run: ./gradlew :shared:jvmTest :desktopApp:jvmTest --stacktrace
 
-      - name: Android unit tests and debug build
+      - name: Android unit tests and debug builds
         env:
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-        run: ./gradlew :androidApp:testDebugUnitTest :androidApp:assembleDebug --stacktrace
+        run: ./gradlew :androidApp:testDebugUnitTest :androidApp:assembleDebug :booksApp:testDebugUnitTest :booksApp:assembleDebug --stacktrace
 
-      - name: Signed release build
+      - name: Signed release builds
         if: steps.signing.outputs.available == 'true'
         env:
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-        run: ./gradlew :androidApp:assembleRelease --stacktrace
+        run: ./gradlew :androidApp:assembleRelease :booksApp:assembleRelease --stacktrace
 
       - name: Upload release APK
         if: steps.signing.outputs.available == 'true'
@@ -70,11 +70,22 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Upload books app
+        if: steps.signing.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: books-release-apk
+          path: booksApp/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
           name: podcastplayer-debug-apk
-          path: androidApp/build/outputs/apk/debug/*.apk
+          path: |
+            androidApp/build/outputs/apk/debug/*.apk
+            booksApp/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
 

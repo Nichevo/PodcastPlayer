@@ -3,6 +3,13 @@ package app.podcastplayer.pc.player
 import app.podcastplayer.core.books.BookForm
 import app.podcastplayer.core.books.Goodreads
 import app.podcastplayer.core.books.ReadStatus
+import app.podcastplayer.core.books.LibraryPc
+import app.podcastplayer.core.books.LibraryPcHead
+import app.podcastplayer.core.books.LibraryPhone
+import app.podcastplayer.core.books.LibrarySyncFiles
+import app.podcastplayer.core.books.NextBook
+import app.podcastplayer.core.books.PhoneChange
+import app.podcastplayer.core.export.ExportManifest
 import app.podcastplayer.pc.AppFiles
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -274,5 +281,73 @@ class ShelvesTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test fun thePhoneGetsTheLibraryAndSendsChanges() {
+        AppFiles.dir.deleteRecursively()
+        AppFiles.dir.mkdirs()
+        val one = File(dir, "phone")
+        epub("phone/a.epub", "<dc:title>The Salt Road</dc:title><dc:creator>Mara Ellison</dc:creator>", cover = true)
+        Prefs.change { it.copy(bookFolders = listOf(one.path)) }
+        val books = Books()
+        books.keepGoodreads(Goodreads.parse("Title,Author,Exclusive Shelf,My Rating,Date Read\nNine Winters,J. K. Arden,to-read,0,\n")!!)
+        val scope = CoroutineScope(Dispatchers.Default)
+        val box = HashMap<String, ByteArray>()
+        val written = ArrayList<String>()
+        fun put(vararg c: PhoneChange) { box[LibrarySyncFiles.PHONE] = LibraryPhone(c.toList()).toJson().toByteArray() }
+        fun library() = LibraryPc.parse(box[LibrarySyncFiles.LIBRARY]?.decodeToString())!!
+        fun head() = LibraryPcHead.parse(box[LibrarySyncFiles.PC]?.decodeToString())!!
+        try {
+            var s = Shelves(books, { "{}" }, today = { LocalDate.of(2026, 12, 29) }).also { it.start(scope) }
+            fun sync() { written.clear(); s.sync({ box[it]?.decodeToString() }, { p, b -> written += p; box[p] = b }) }
+            fun until(ok: () -> Boolean) { repeat(200) { if (ok()) return; Thread.sleep(25) }; throw AssertionError("${s.data.value}") }
+            s.scan()
+            until { s.data.value.books.size == 2 && s.data.value.scanning != null }
+            // Without the books app there's nobody to send to.
+            sync()
+            assertTrue(box.isEmpty())
+            s.rescan()
+            until { s.data.value.scanning == null }
+            put()
+            sync()
+            assertEquals(3, written.size)
+            val salt = library().books.first { it.title == "The Salt Road" }
+            val nine = library().books.first { it.title == "Nine Winters" }
+            assertEquals(ExportManifest.hash(box.getValue(LibrarySyncFiles.LIBRARY).decodeToString()), head().library)
+            val zip = java.util.zip.ZipInputStream(box.getValue(LibrarySyncFiles.covers(LibrarySyncFiles.bundle(salt.picture!!))).inputStream())
+            assertEquals(salt.picture + ".jpg", zip.nextEntry.name)
+            sync()
+            assertEquals(emptyList(), written)
+
+            val add = PhoneChange("a", 100, "2027-01-02", PhoneChange.Kind.ADD, nine.id, next = NextBook(100, nine.title, nine.author, note = "from Sam", addedOn = "2027-01-02"))
+            val new = PhoneChange("b", 101, "2027-01-02", PhoneChange.Kind.ADD, title = "Glass Harbour", author = "Tom Harrow", next = NextBook(101, "Glass Harbour", "Tom Harrow"))
+            val move = PhoneChange("c", 102, "2027-01-02", PhoneChange.Kind.MOVE, next = NextBook(101, ""), before = 100)
+            val got = PhoneChange("d", 103, "2027-01-03", PhoneChange.Kind.FORM, title = "Glass Harbour", author = "Tom Harrow", form = BookForm.PAPER)
+            val start = PhoneChange("e", 104, "2027-01-03", PhoneChange.Kind.STATUS, salt.id, status = ReadStatus.READING)
+            val end = PhoneChange("f", 105, "2027-01-09", PhoneChange.Kind.STATUS, salt.id, status = ReadStatus.READ)
+            val stars = PhoneChange("g", 106, "2027-01-09", PhoneChange.Kind.STARS, salt.id, stars = 5)
+            val odd = PhoneChange("h", 107, "2027-01-09", PhoneChange.Kind.UNKNOWN)
+            put(add, new, move, got, start, end, stars, odd)
+            sync()
+            assertEquals(setOf("a", "b", "c", "d", "e", "f", "g"), head().done)
+            assertEquals(listOf("Glass Harbour", "Nine Winters"), library().next.map { it.next.title })
+            assertEquals("from Sam", library().next[1].next.note)
+            library().books.first { it.title == "Glass Harbour" }.let { assertEquals(setOf(BookForm.PAPER), it.forms); assertEquals("2027-01-03", it.addedOn) }
+            library().books.first { it.id == salt.id }.let { assertEquals(listOf(5, 1), listOf(it.stars, it.timesRead)); assertEquals("2027-01-03 2027-01-09", it.reads.single().run { "$startedOn $finishedOn" }) }
+
+            // Sent again, also after a restart: nothing happens twice. Forgotten once the phone is done with them.
+            s = Shelves(books, { "{}" }, today = { LocalDate.of(2026, 12, 29) }).also { it.start(scope) }
+            until { s.data.value.ready }
+            sync()
+            assertEquals(listOf(LibrarySyncFiles.PC), written)
+            assertEquals(2, library().next.size)
+            put(PhoneChange("i", 200, "2027-01-10", PhoneChange.Kind.OFF, next = NextBook(101, "")))
+            sync()
+            assertEquals(setOf("i"), head().done)
+            assertEquals(listOf("Nine Winters"), library().next.map { it.next.title })
+            put(PhoneChange("j", 201, "2027-01-10", PhoneChange.Kind.ADD, title = "Glass Harbour", author = "Tom Harrow", next = NextBook(201, "Glass Harbour", "Tom Harrow")))
+            sync()
+            assertEquals(2, library().next.size)
+        } finally { scope.cancel() }
     }
 }

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An open book in the podcast app's colours. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#2E2A6B" android:pathData="M54,42 C47,35.5 38,34 29,35 L29,70 C38,69 47,70.5 54,76 Z" />
+    <path android:fillColor="#8F86FF" android:pathData="M54,42 C61,35.5 70,34 79,35 L79,70 C70,69 61,70.5 54,76 Z" />
+</vector>

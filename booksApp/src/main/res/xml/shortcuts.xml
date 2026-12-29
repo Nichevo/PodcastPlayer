@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="scan"
+        android:shortcutShortLabel="@string/shortcut_scan">
+        <intent
+            android:action="app.podcastplayer.books.SCAN"
+            android:targetClass="app.podcastplayer.books.MainActivity"
+            android:targetPackage="app.podcastplayer.books" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="check"
+        android:shortcutShortLabel="@string/shortcut_check">
+        <intent
+            android:action="app.podcastplayer.books.CHECK"
+            android:targetClass="app.podcastplayer.books.MainActivity"
+            android:targetPackage="app.podcastplayer.books" />
+    </shortcut>
+</shortcuts>
