@@ -179,7 +179,46 @@ object EbookScan {
         )
     }
 
+    // ---------- For a book without an author ----------
+
+    /** What else can tell which book a file is: the numbers printed in it, and names in its folders and pages. */
+    class Hints(val isbns: List<String>, val words: String)
+
+    private val ISBN = Regex("""97[89][-\s]?(?:\d[-\s]?){9}\d""")
+
+    fun hints(f: File): Hints {
+        val folders = generateSequence(f.parentFile) { it.parentFile }.take(3).joinToString(" / ") { it.name } + " / " + f.nameWithoutExtension
+        val text = runCatching { when (form(f)) { BookForm.EPUB -> pages(f); BookForm.PDF -> pdf(f); else -> "" } }.getOrDefault("")
+        return Hints(ISBN.findAll(folders + "\n" + text).mapNotNull { Goodreads.isbn(it.value) }.filter(::checks).distinct().take(3).toList(), folders + "\n" + text.take(20_000))
+    }
+
+    /** The last digit of an ISBN follows from the others: a phone number that looks like one doesn't pass. */
+    private fun checks(isbn: String): Boolean = isbn.length == 13 && isbn.mapIndexed { i, c -> (c - '0') * if (i % 2 == 0) 1 else 3 }.sum() % 10 == 0
+
+    /** The first pages, where the title page and the copyright notice are. */
+    private fun pages(f: File): String = ZipFile(f).use { zip ->
+        zip.entries().asSequence().filter { Regex("""\.x?html?$""", RegexOption.IGNORE_CASE).containsMatchIn(it.name) }.sortedBy { it.name }.take(8)
+            .mapNotNull { zip.text(it.name)?.take(60_000) }.joinToString("\n") { it.replace(Regex("""(?s)<head.*?</head>|<[^>]+>"""), " ").take(6_000) }
+    }
+
+    /** A PDF's own notes on author and title, where they aren't packed away. */
+    private fun pdf(f: File): String = RandomAccessFile(f, "r").use { r ->
+        fun part(at: Long) = ByteArray(minOf(1_000_000L, r.length() - at).toInt()).also { r.seek(at); r.readFully(it) }.toString(Charsets.ISO_8859_1)
+        val text = part(0) + if (r.length() > 1_000_000) part(maxOf(1_000_000L, r.length() - 1_000_000)) else ""
+        val said = Regex("""/(?:Author|Title|Subject|Keywords)\s*\(((?:[^()\\]|\\.){2,200})\)""").findAll(text).map { it.groupValues[1] }.map { s ->
+            if (s.startsWith("\u00FE\u00FF")) s.drop(2).toByteArray(Charsets.ISO_8859_1).toString(Charsets.UTF_16BE) else s
+        }
+        val more = Regex("""(?s)<(?:dc:creator|dc:title|dc:identifier|prism:isbn)>(.{2,400}?)</""").findAll(text).map { it.groupValues[1].replace(Regex("<[^>]+>"), " ") }
+        (said + more).take(20).joinToString("\n")
+    }
+
     // ---------- Covers ----------
+
+    /** Keeps a downloaded picture as a cover. False if it isn't a picture. */
+    fun cover(picture: ByteArray, big: File, small: File): Boolean {
+        val img = runCatching { ImageIO.read(picture.inputStream()) }.getOrNull()?.takeIf { it.width > 20 && it.height > 20 } ?: return false
+        return runCatching { save(img, 600, big); save(img, 240, small); true }.getOrDefault(false)
+    }
 
     /** Makes [big] and [small] from the picture in an EPUB, or the one Calibre keeps beside a book. */
     fun cover(f: File, big: File, small: File): Boolean {

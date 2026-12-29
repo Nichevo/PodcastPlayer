@@ -184,17 +184,19 @@ fun LibraryPage(books: Books, desk: ShelfDesk, ebooks: Boolean, onListen: (Strin
     val scope = rememberCoroutineScope()
     var folders by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    var amazon by remember { mutableStateOf(false) }
     var said by remember { mutableStateOf<String?>(null) }
     var problem by remember { mutableStateOf(shelves.problem) }
     var asking by remember { mutableStateOf(false) }
+    var naming by remember { mutableStateOf(false) }
     // Another search or order starts at the top; coming back to the page doesn't.
     var last by remember { mutableStateOf(view to query) }
     LaunchedEffect(view, query) { if (last != view to query) { last = view to query; desk.list.scrollToItem(0); desk.grid.scrollToItem(0) } }
     val picked = desk.picked?.let { id -> d.books.firstOrNull { it.id == id || id in it.keys } }
 
-    fun bring(title: String, take: (String) -> String?, wrong: String) {
+    fun bring(title: String, take: (String) -> String?, wrong: String, files: String = "*.csv") {
         said = null; problem = null
-        val file = pickCsv(title) ?: return
+        val file = pickCsv(title, files) ?: return
         scope.launch {
             val done = withContext(Dispatchers.IO) { runCatching { take(file.readText()) }.getOrNull() }
             if (done == null) problem = wrong else said = done
@@ -205,6 +207,8 @@ fun LibraryPage(books: Books, desk: ShelfDesk, ebooks: Boolean, onListen: (Strin
     }, "That isn't a Goodreads export. On goodreads.com: My Books, Import and export, Export Library.")
     fun list(form: BookForm, name: String) = bring("List of $name books (.csv)", { t -> shelves.addList(t, form)?.let { "$it books read from the list." } }, "That list has no \"Title\" column. It should be a .csv with Title and Author, and Bought and ISBN if you have them.")
 
+    fun amazonPage() = bring("Saved Amazon page (.html)", shelves::addAmazon, "No books found on that page. Scroll to its end before saving it, and save it as a complete web page (.html).", "*.html;*.htm")
+
     Row(Modifier.fillMaxSize()) {
         if (prefs.libraryFilters) Filters(desk, page, view, ebooks, ::change)
         Column(Modifier.weight(1f).fillMaxHeight().padding(start = 20.dp, end = 16.dp, top = 20.dp)) {
@@ -213,9 +217,9 @@ fun LibraryPage(books: Books, desk: ShelfDesk, ebooks: Boolean, onListen: (Strin
                     Text(if (ebooks) "Ebooks" else "Library", fontSize = 24.sp, fontWeight = FontWeight.Bold)
                     val others = d.books.size - d.have
                     Text(
-                        d.scanning ?: audio.scanning ?: if (!d.ready) "Putting your books together"
+                        d.scanning ?: audio.scanning ?: ((if (!d.ready) "Putting your books together"
                         else if (ebooks) BookForm.entries.take(3).map { f -> "${all.count { f in it.forms }} ${f.label}" }.joinToString(" · ")
-                        else "${d.have} books you have" + if (others > 0) " · $others more on Goodreads with no copy known" else "",
+                        else "${d.have} books you have" + if (others > 0) " · $others more on Goodreads with no copy known" else "")) + d.looking?.let { " · looking up details, $it" }.orEmpty(),
                         color = Quiet, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -226,6 +230,7 @@ fun LibraryPage(books: Books, desk: ShelfDesk, ebooks: Boolean, onListen: (Strin
                         @Composable fun item(t: String, go: () -> Unit) = DropdownMenuItem(text = { Text(t) }, onClick = { menu = false; go() })
                         item("Book folders") { folders = !folders }
                         item("Goodreads, from its export file") { goodreads() }
+                        item("Kindle library or wish list, from a saved Amazon page") { amazon = true }
                         item("Kindle books, from a list (.csv)") { list(BookForm.KINDLE, "Kindle") }
                         item("Paper books, from a list (.csv)") { list(BookForm.PAPER, "paper") }
                         item("Save the library as a spreadsheet") {
@@ -238,6 +243,7 @@ fun LibraryPage(books: Books, desk: ShelfDesk, ebooks: Boolean, onListen: (Strin
             }
             problem?.let { Text(it, color = Red, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
             said?.let { Text(it, color = Indigo, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp).clickable { said = null }) }
+            if (amazon) AmazonHelp({ amazon = false }) { amazon = false; amazonPage() }
             if (folders || (d.ready && books.folders().isEmpty() && d.books.isEmpty())) BookFolders(books, shelves, audio) { folders = false }
 
             OutlinedTextField(
@@ -248,7 +254,9 @@ fun LibraryPage(books: Books, desk: ShelfDesk, ebooks: Boolean, onListen: (Strin
             if (query.trim().length > 2) Check(desk, d, query, page.shown) { change(view.copy(picked = emptyMap())) }
             if (d.fresh > 0) Notice("${d.fresh} new ebook ${if (d.fresh == 1) "file" else "files"} in your folders since you last looked", "Show them", { change(view.copy(sort = LibrarySort.ADDED, down = true, group = LibraryGroup.NONE)); shelves.looked() }, "OK", { shelves.looked() })
             if (d.asks.isNotEmpty()) Notice("${d.asks.size} ${if (d.asks.size == 1) "book may be" else "books may be"} the same as another one here", if (asking) "Later" else "Have a look", { asking = !asking })
+            if (d.unsure.isNotEmpty()) Notice("${d.unsure.size} ${if (d.unsure.size == 1) "book" else "books"} without an author may be found: say which ${if (d.unsure.size == 1) "it is" else "they are"}", if (naming) "Later" else "Have a look", { naming = !naming })
             if (asking && d.asks.isNotEmpty()) Asks(desk, d)
+            else if (naming && d.unsure.isNotEmpty()) Unsure(desk, d)
             else {
                 Bar(desk, d, page, view, all, ebooks, prefs.libraryFilters, ::change)
                 desk.chosen?.let { Chosen(desk, d, it, page) }
@@ -316,6 +324,54 @@ private fun Asks(desk: ShelfDesk, d: ShelvesData) = LazyColumn(Modifier.padding(
         }
     }
 }
+
+/** Books without an author, with what the catalogue has under that title. */
+@Composable
+private fun Unsure(desk: ShelfDesk, d: ShelvesData) = LazyColumn(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    items(d.unsure, key = { it.first.id }) { (b, maybe) ->
+        Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(12.dp)).border(1.dp, Line, RoundedCornerShape(12.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.clickable { desk.picked = b.id }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ShelfCover(desk.shelves, b, d.coversMade, Modifier.size(30.dp, 44.dp), letters = 6)
+                Column(Modifier.weight(1f)) {
+                    Text(b.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val file = remember(b) { desk.shelves.files(b).firstOrNull()?.path }
+                    Text(file ?: "Author not known", color = Quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                TextButton(onClick = { desk.shelves.noneOfThese(b) }) { Text(if (maybe.size == 1) "Not this one" else "None of these") }
+            }
+            maybe.forEach { f ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(f.author, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(listOfNotNull(f.title, f.year, f.pages?.let { "$it pages" }, f.genres.firstOrNull()).joinToString(" · "), color = Quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(onClick = { desk.shelves.take(b, f) }) { Text("It's this one", maxLines = 1, softWrap = false) }
+                }
+            }
+        }
+    }
+}
+
+/** How to save a page that has your books on it. Amazon lets no other program read them. */
+@Composable
+private fun AmazonHelp(onClose: () -> Unit, onPick: () -> Unit) = Column(
+    Modifier.fillMaxWidth().padding(top = 12.dp).background(Color.White, RoundedCornerShape(12.dp)).border(1.dp, Line, RoundedCornerShape(12.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+) {
+    Text("From a saved Amazon page", fontWeight = FontWeight.SemiBold, color = Indigo)
+    Text("Amazon lets no other app read your lists, but a page you save yourself has them on it. Nothing is sent anywhere.", color = Quiet, fontSize = 13.sp)
+    Text("1.  Open the page in your browser, signed in: your Kindle library, or a wish list.", fontSize = 13.sp)
+    Text("2.  Scroll to the very end, so every book is on it.", fontSize = 13.sp)
+    Text("3.  Press Ctrl+S and save it as \"Webpage, Complete\". \"HTML only\" leaves the books out.", fontSize = 13.sp)
+    Text("Kindle books go in the library as \"Kindle\". Books on a wish list go on Read next, under Next.", color = Quiet, fontSize = 13.sp)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = onPick) { Text("Choose the saved page") }
+        OutlinedButton(onClick = { browse("https://read.amazon.com/kindle-library") }) { Text("Open Kindle library") }
+        OutlinedButton(onClick = { browse("https://www.amazon.com/hz/wishlist/ls") }) { Text("Open wish lists") }
+        TextButton(onClick = onClose) { Text("Close") }
+    }
+}
+
+private fun browse(url: String) { runCatching { java.awt.Desktop.getDesktop().browse(URI(url)) } }
 
 // ---------- Filters and order ----------
 
@@ -498,6 +554,7 @@ private fun ColumnScope.Covers(desk: ShelfDesk, d: ShelvesData, page: LibraryPag
 private fun Pane(desk: ShelfDesk, b: LibraryBook, d: ShelvesData, onListen: (String) -> Unit) {
     val shelves = desk.shelves
     var problem by remember { mutableStateOf<String?>(null) }
+    var fixing by remember { mutableStateOf(false) }
     @Composable fun title(t: String) = Text(t, color = Indigo, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(top = 16.dp, bottom = 6.dp))
     Column(Modifier.width(350.dp).fillMaxHeight().background(Color.White).verticalScroll(rememberScrollState()).padding(16.dp)) {
         Row {
@@ -505,7 +562,8 @@ private fun Pane(desk: ShelfDesk, b: LibraryBook, d: ShelvesData, onListen: (Str
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(b.title, fontWeight = FontWeight.Bold, fontSize = 17.sp, lineHeight = 22.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                Text(b.author, fontSize = 13.sp, color = Accent, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { desk.query = b.author.substringBefore(',') })
+                if (b.author.isBlank()) Text("Author not known", color = Amber, fontSize = 13.sp)
+                else Text(b.author, fontSize = 13.sp, color = Accent, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { desk.query = b.author.substringBefore(',') })
                 b.seriesLabel?.let { Text(it, color = Quiet, fontSize = 12.sp, modifier = Modifier.clickable { desk.query = b.series.orEmpty() }) }
                 Text(listOfNotNull(b.year, b.pages?.let { "$it pages" }).joinToString(" · "), color = Quiet, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
                 Forms(b)
@@ -519,6 +577,9 @@ private fun Pane(desk: ShelfDesk, b: LibraryBook, d: ShelvesData, onListen: (Str
         }
         problem?.let { Text(it, color = Red, fontSize = 12.sp) }
         if (b.opens == null && BookForm.KINDLE in b.forms) Text(if (b.ebooks.any { it.locked }) "Its file is copy-protected: read it on the Kindle." else "Read it on the Kindle.", color = Amber, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+
+        if (fixing) Fix(shelves, b) { fixing = false }
+        else Text("Change title, author, series, year or pages", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.clickable { fixing = true }.padding(top = 10.dp))
 
         title("Reading")
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { ReadStatus.entries.forEach { s -> Pill(s.label, s == b.status) { if (s != b.status) shelves.setStatus(listOf(b), s) } } }
@@ -550,6 +611,30 @@ private fun Pane(desk: ShelfDesk, b: LibraryBook, d: ShelvesData, onListen: (Str
         }
         if (b.genres.isNotEmpty()) { title("Genres"); Text(b.genres.joinToString(", "), fontSize = 12.sp) }
         b.about?.let { title("About"); Text(it, fontSize = 13.sp, lineHeight = 19.sp) }
+        if (b.filledIn) Text("What your files and Goodreads don't say was filled in from Open Library.", color = Quiet, fontSize = 11.sp, lineHeight = 15.sp, modifier = Modifier.padding(top = 14.dp))
+    }
+}
+
+/** Puts a book's facts right. What you write goes before what its file, Goodreads and the catalogue say. */
+@Composable
+private fun Fix(shelves: Shelves, b: LibraryBook, onDone: () -> Unit) {
+    var name by remember { mutableStateOf(b.title) }
+    var author by remember { mutableStateOf(b.author) }
+    var series by remember { mutableStateOf(b.series.orEmpty()) }
+    var part by remember { mutableStateOf(b.seriesPart.orEmpty()) }
+    var year by remember { mutableStateOf(b.year.orEmpty()) }
+    var pages by remember { mutableStateOf(b.pages?.toString().orEmpty()) }
+    @Composable fun field(label: String, value: String, modifier: Modifier, set: (String) -> Unit) = OutlinedTextField(value, set, singleLine = true, label = { Text(label, fontSize = 11.sp) }, modifier = modifier.typing())
+    Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        field("Title", name, Modifier.fillMaxWidth()) { name = it }
+        field("Author", author, Modifier.fillMaxWidth()) { author = it }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { field("Series", series, Modifier.weight(2f)) { series = it }; field("Number", part, Modifier.weight(1f)) { part = it } }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { field("Year", year, Modifier.weight(1f)) { year = it.filter(Char::isDigit).take(4) }; field("Pages", pages, Modifier.weight(1f)) { pages = it.filter(Char::isDigit).take(5) } }
+        Text("Only here in the app: your files stay as they are.", color = Quiet, fontSize = 11.sp)
+        Row {
+            TextButton(enabled = name.isNotBlank(), onClick = { shelves.fix(b, name, author, series, part, year, pages); onDone() }) { Text("Save") }
+            TextButton(onClick = onDone) { Text("Cancel") }
+        }
     }
 }
 
@@ -593,6 +678,7 @@ fun ReadNextPage(desk: ShelfDesk, onOpen: (LibraryBook) -> Unit) {
     val shelves = desk.shelves
     val d by shelves.data.collectAsState()
     var filter by remember { mutableStateOf(NextFilter.ALL) }
+    var said by remember { mutableStateOf<String?>(null) }
     fun fits(l: LibraryBook?) = when (filter) { NextFilter.ALL -> true; NextFilter.HAVE -> l?.have == true; NextFilter.BUY -> l?.have != true }
     val wanted = remember(d.books, d.next) { val on = d.next.mapNotNull { it.second?.id }.toSet(); d.books.filter { it.wanted && it.id !in on } }
     Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 20.dp, top = 20.dp)) {
@@ -602,8 +688,16 @@ fun ReadNextPage(desk: ShelfDesk, onOpen: (LibraryBook) -> Unit) {
         Row(Modifier.padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             NextFilter.entries.forEach { f -> Pill("${f.label} ${d.next.count { (_, l) -> f == NextFilter.ALL || (l?.have == true) == (f == NextFilter.HAVE) }}", f == filter) { filter = f } }
             Spacer(Modifier.weight(1f))
+            Pill("Add a list (.csv)", false) {
+                said = null
+                pickCsv("List of books to read (.csv)")?.let { f ->
+                    said = runCatching { app.podcastplayer.core.books.LibraryFiles.wanted(f.readText()) }.getOrNull()?.let { l -> "${l.size} books in the list, ${shelves.addWanted(l)} new here. Ones you've read are left off." }
+                        ?: "That list has no \"Title\" column. It should be a .csv with Title and Author, and Note, Link and When (Next or Later) if you have them."
+                }
+            }
             if (wanted.isNotEmpty()) Picker("Goodreads \"want to read\": ${wanted.size}", listOf(true to "Add all ${wanted.size} under Later")) { shelves.addNext(wanted.map { FoundBook(it.title, it.author, book = it) }, later = true) }
         }
+        said?.let { Text(it, color = Indigo, fontSize = 13.sp, modifier = Modifier.clickable { said = null }) }
         val shown = d.next.filter { fits(it.second) }
         if (shown.isEmpty()) Text(if (d.next.isEmpty()) "Nothing on it yet. Add a book above, or right-click one in the Library." else "None of these.", color = Quiet, modifier = Modifier.padding(top = 16.dp))
         LazyColumn(Modifier.weight(1f)) {
@@ -658,7 +752,17 @@ private fun AddBook(desk: ShelfDesk, d: ShelvesData) {
         }
         note?.let { Text(it, color = Quiet, fontSize = 12.sp, modifier = Modifier.padding(6.dp)) }
         if (words != null && Goodreads.isbn(words) == null) Text("Add \"$words\" just as it is", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.clickable { add(FoundBook(words, ""), false) }.padding(6.dp))
-        if (typed.isBlank()) Text("Titles are looked up in Open Library, a free catalogue. It gets what you type, nothing else.", color = Quiet, fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp, top = 4.dp))
+        if (typed.isBlank()) Text("Titles are looked up in Open Library, a free catalogue. A title, author or ISBN is all it gets.", color = Quiet, fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp, top = 4.dp))
+    }
+}
+
+/** A line that came as a link only: open it, and type which book it is. */
+@Composable
+private fun NameIt(shelves: Shelves, n: NextBook) {
+    var typed by remember { mutableStateOf("") }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(typed, { typed = it }, singleLine = true, placeholder = { Text("Only a link. Which book is it?", fontSize = 13.sp) }, modifier = Modifier.width(360.dp).typing())
+        if (typed.isNotBlank()) TextButton(onClick = { shelves.nameNext(n.at, typed) }) { Text("Save") }
     }
 }
 
@@ -672,7 +776,8 @@ private fun NextLine(desk: ShelfDesk, d: ShelvesData, n: NextBook, l: LibraryBoo
         Column { Text("▲", color = Quiet, fontSize = 11.sp, modifier = Modifier.clickable { shelves.moveNext(n.at, -1) }.padding(4.dp)); Text("▼", color = Quiet, fontSize = 11.sp, modifier = Modifier.clickable { shelves.moveNext(n.at, 1) }.padding(4.dp)) }
         if (l != null) ShelfCover(shelves, l, d.coversMade, Modifier.size(38.dp, 55.dp), letters = 7)
         Column(Modifier.weight(1f).then(if (l != null && d.books.any { it.id == l.id }) Modifier.clickable { onOpen(l) } else Modifier)) {
-            Text(l?.title ?: n.title, fontWeight = FontWeight.Medium, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (n.title.isBlank()) NameIt(shelves, n)
+            else Text(l?.title ?: n.title, fontWeight = FontWeight.Medium, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(listOfNotNull((l?.author ?: n.author).ifBlank { null }, l?.seriesLabel, l?.pages?.let { "$it pages" }).joinToString(" · "), color = Quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val text = noting
             if (text != null) Row(verticalAlignment = Alignment.CenterVertically) {
@@ -685,7 +790,7 @@ private fun NextLine(desk: ShelfDesk, d: ShelvesData, n: NextBook, l: LibraryBoo
         if (l?.status == ReadStatus.READING) Chip("Reading", Accent, Soft)
         else if (have && l!!.opens != null) Pill("Open", true) { problem = desk.open(l) }
         else if (have && BookForm.KINDLE in l!!.forms) Chip("Read on Kindle", Amber, AmberSoft)
-        n.link?.let { url -> if (!have) Pill("Open link", false) { runCatching { java.awt.Desktop.getDesktop().browse(URI(url)) } } }
+        n.link?.let { url -> if (!have) Pill("Open link", false) { browse(url) } }
         Picker("⋯", buildList {
             add(0 to if (n.later) "Move to Next" else "Move to Later")
             add(1 to if (n.note.isBlank()) "Add a note" else "Change the note")

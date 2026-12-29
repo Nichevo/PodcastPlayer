@@ -7,6 +7,7 @@ import kotlinx.serialization.Serializable
 enum class Facet(val label: String) {
     COPY("Copy"), STATUS("Status"), FORM("Form"), SERIES("Series"), LENGTH("Length"), STARS("Your stars"),
     GENRE("Genre"), SHELF("Goodreads shelf"), AUTHOR("Author"), YEAR_READ("Year read"), FOLDER("Folder"),
+    MISSING("Details missing"),
 }
 
 @Serializable
@@ -53,6 +54,7 @@ object LibraryShelf {
 
     private val COPY = mapOf(HAVE to "I have it", UNKNOWN to "No copy known")
     private val PLACE = mapOf(NEXT to "Next one to read", STARTED to "Series I've started", ALONE to "Not in a series")
+    private val MISSING = linkedMapOf("author" to "No author", "pages" to "No page count", "year" to "No year", "genre" to "No genre")
     private val LENGTH = linkedMapOf("s" to "Under 300 pages", "m" to "300 to 500", "l" to "Over 500", "" to "Not known")
 
     /** The options of [f] that [b] falls under. [folders] gives the folders its files are in. */
@@ -68,6 +70,10 @@ object LibraryShelf {
         Facet.AUTHOR -> BookText.authors(b.author).toSet()
         Facet.YEAR_READ -> b.reads.mapNotNull { it.finishedOn?.take(4) }.toSet().ifEmpty { if (b.status == ReadStatus.READ) setOf("") else emptySet() }
         Facet.FOLDER -> folders(b)
+        // An audiobook has no pages to miss.
+        Facet.MISSING -> setOfNotNull(
+            "author".takeIf { b.author.isBlank() }, "pages".takeIf { b.pages == null && b.forms != setOf(BookForm.AUDIO) }, "year".takeIf { b.year == null }, "genre".takeIf { b.genres.isEmpty() },
+        )
     }
 
     private fun label(f: Facet, key: String, genres: Map<String, String>): String = when (f) {
@@ -76,6 +82,7 @@ object LibraryShelf {
         Facet.FORM -> BookForm.entries.firstOrNull { it.name == key }?.label
         Facet.SERIES -> PLACE[key]
         Facet.LENGTH -> LENGTH[key]
+        Facet.MISSING -> MISSING[key]
         Facet.STARS -> if (key == "0") "None given" else "★".repeat(key.toIntOrNull() ?: 0)
         Facet.GENRE -> genres[key]
         Facet.FOLDER -> key.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { key }
@@ -93,6 +100,7 @@ object LibraryShelf {
         Facet.FORM -> compareBy { o -> BookForm.entries.indexOfFirst { it.name == o.key } }
         Facet.SERIES -> compareBy { PLACE.keys.indexOf(it.key) }
         Facet.LENGTH -> compareBy { LENGTH.keys.indexOf(it.key) }
+        Facet.MISSING -> compareBy { MISSING.keys.indexOf(it.key) }
         Facet.STARS, Facet.YEAR_READ -> compareByDescending { it.key }
         else -> compareBy<FacetOption> { it.key.isEmpty() }.thenByDescending { it.count }.thenBy { it.label.lowercase() }
     }
@@ -211,22 +219,49 @@ object LibraryFiles {
         return if (d in 1..longest && y in 1000..9999) "$y-${m.toString().padStart(2, '0')}-${d.toString().padStart(2, '0')}" else null
     }
 
+    /** The rows of a list by the names of its columns, however those are written: "Order Date", "OrderDate". */
+    private class Table(private val head: List<String>, val rows: List<List<String>>) {
+        fun col(vararg names: String) = names.firstNotNullOfOrNull { n -> head.indexOf(n).takeIf { it >= 0 } } ?: -1
+    }
+
+    private fun table(csv: String): Table? {
+        val rows = Goodreads.rows(csv.removePrefix("\uFEFF"))
+        return Table(rows.firstOrNull()?.map { h -> h.lowercase().filter { it.isLetterOrDigit() } } ?: return null, rows.drop(1))
+    }
+
+    private fun List<String>.at(i: Int) = getOrNull(i)?.trim()?.ifEmpty { null }
+
     /** A list with a "Title" column. [form] is what the books are when the list doesn't say. Null if it isn't such a list. */
     fun list(csv: String, form: BookForm): List<ListedBook>? {
-        val rows = Goodreads.rows(csv.removePrefix("\uFEFF"))
-        val head = rows.firstOrNull()?.map { it.trim().lowercase() } ?: return null
-        fun col(vararg names: String) = names.firstNotNullOfOrNull { n -> head.indexOf(n).takeIf { it >= 0 } } ?: -1
-        val title = col("title", "book", "book title", "name")
+        val t = table(csv) ?: return null
+        val title = t.col("title", "book", "booktitle", "name", "productname")
         if (title < 0) return null
-        val author = col("author", "authors", "writer")
-        val kind = col("form", "format", "type", "binding")
-        val got = col("bought", "purchased", "date bought", "purchase date", "order date", "date")
-        val isbn = col("isbn13", "isbn")
-        val asin = col("asin")
-        return rows.drop(1).mapNotNull { r ->
-            fun at(i: Int) = r.getOrNull(i)?.trim()?.ifEmpty { null }
-            ListedBook(at(title) ?: return@mapNotNull null, at(author).orEmpty(), at(kind)?.let(::form) ?: form, Goodreads.isbn(at(isbn)), at(asin), day(at(got)))
+        val author = t.col("author", "authors", "writer")
+        val kind = t.col("form", "format", "type", "binding")
+        val got = t.col("bought", "purchased", "datebought", "purchasedate", "orderdate", "date")
+        val isbn = t.col("isbn13", "isbn")
+        val asin = t.col("asin")
+        return t.rows.mapNotNull { r ->
+            ListedBook(r.at(title) ?: return@mapNotNull null, r.at(author).orEmpty(), r.at(kind)?.let(::form) ?: form, Goodreads.isbn(r.at(isbn)), r.at(asin), day(r.at(got)))
         }.distinct()
+    }
+
+    /** A list of books to read. One line may be only a link: its title stays empty, for you to fill in. Null if it isn't such a list. */
+    fun wanted(csv: String): List<NextBook>? {
+        val t = table(csv) ?: return null
+        val title = t.col("title", "book", "booktitle", "name")
+        if (title < 0) return null
+        val author = t.col("author", "authors", "writer")
+        val later = t.col("when", "list", "priority")
+        val note = t.col("note", "notes", "why")
+        val isbn = t.col("isbn13", "isbn")
+        val link = t.col("link", "url")
+        return t.rows.mapNotNull { r ->
+            val url = r.at(link)?.takeIf { BookLink.isLink(it) }
+            val name = r.at(title) ?: url?.let { BookLink.parse(it).title }.orEmpty()
+            if (name.isEmpty() && url == null) null
+            else NextBook(0, name, r.at(author).orEmpty(), r.at(later)?.lowercase() in setOf("later", "maybe", "someday", "consider"), Goodreads.isbn(r.at(isbn)) ?: url?.let { BookLink.parse(it).isbn }, url, r.at(note).orEmpty())
+        }
     }
 
     /** Adds a list to the ones before: a book that's in both is kept once, with the newer word on it. */
