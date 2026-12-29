@@ -106,7 +106,7 @@ class BooksTest {
         val there = Goodreads.parse("Title,Author,Exclusive Shelf\nTwo,${books[1].author},read\n")!!
         assertEquals(listOf("1"), Goodreads.missing(books, states, there).map { it.id }); assertEquals(listOf("1", "2"), Goodreads.missing(books, states, emptyList()).map { it.id })
         val back = Goodreads.parse(Goodreads.export(books.take(1), states) { "2026/01/02" })!!.single()
-        assertEquals(GoodreadsBook("The \"One\", Again", listOf("Ann Lee", "Bo Ray"), "read", "2026/01/02", "Audiobook"), back)
+        assertEquals(GoodreadsBook("The \"One\", Again", listOf("Ann Lee", "Bo Ray"), "read", "2026/01/02", "Audiobook", year = "2010"), back)
     }
 
     @Test fun shelf() {

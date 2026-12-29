@@ -93,7 +93,7 @@ private val Border = Color(0xFFE6E3F5)
 private val Red = Color(0xFFB3261E)
 
 /** What the audiobook screens work with. */
-class BookDesk(val books: Books, val player: BookPlayer, val server: BookServer, val turn: Turn, val syncSoon: () -> Unit) {
+class BookDesk(val books: Books, val shelves: Shelves, val player: BookPlayer, val server: BookServer, val turn: Turn, val syncSoon: () -> Unit) {
     /** The keys, the tray and the player bar belong to a loaded book until a podcast is started. */
     val inFront: Boolean get() = player.now.value.book != null && turn.holder != Turn.Who.PODCAST
 
@@ -143,7 +143,7 @@ class BookDesk(val books: Books, val player: BookPlayer, val server: BookServer,
     }
 }
 
-private object BookCovers {
+internal object BookCovers {
     private val recent = object : LinkedHashMap<String, ImageBitmap>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>) = size > 300
     }
@@ -184,7 +184,7 @@ private fun size(bytes: Long): String =
     if (bytes >= 1_000_000_000) String.format(Locale.ROOT, "%.1f GB", bytes / 1e9) else "${bytes / 1_000_000} MB"
 
 @Composable
-private fun Pill(text: String, on: Boolean, onClick: () -> Unit) {
+internal fun Pill(text: String, on: Boolean, onClick: () -> Unit) {
     Text(
         text, fontSize = 13.sp, color = if (on) Color.White else Indigo, maxLines = 1, softWrap = false,
         modifier = Modifier.clip(CircleShape).background(if (on) Indigo else Soft).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 6.dp),
@@ -259,7 +259,7 @@ fun BooksPage(desk: BookDesk, dropbox: Boolean) {
             }
             problem?.let { Text(it, color = Red, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
             said?.let { Text(it, color = Indigo, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
-            if (folders || (d.books.isEmpty() && d.scanning == null)) Folders(books, d) { folders = false }
+            if (folders || (d.books.isEmpty() && d.scanning == null)) BookFolders(books, desk.shelves, d) { folders = false }
             val matches = goodreads
             if (matches != null) {
                 GoodreadsList(matches, d, onCancel = { goodreads = null }) { chosen ->
@@ -367,20 +367,32 @@ private fun ChosenBar(desk: BookDesk, d: BooksData, chosen: Set<String>, shown: 
 }
 
 @Composable
-private fun Folders(books: Books, d: BooksData, onClose: () -> Unit) {
+internal fun BookFolders(books: Books, shelves: Shelves, d: BooksData, onClose: () -> Unit) {
+    val shelf by shelves.data.collectAsState()
     Column(
         Modifier.fillMaxWidth().padding(top = 12.dp).background(Color.White, RoundedCornerShape(12.dp)).border(1.dp, Border, RoundedCornerShape(12.dp)).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text("Book folders", fontWeight = FontWeight.SemiBold, color = Indigo)
         Text(
-            "Books are found in these folders and the ones inside them. An .m4b is one book; a folder of .mp3 or other files is one book too. The files are only read, never changed.",
+            "One list for audiobooks and ebooks: each folder gives whatever is in it and in the folders inside it. An .m4b is one book; a folder of .mp3 or other files is one book too. The files are only read, never changed.",
             color = Quiet, fontSize = 13.sp,
         )
         books.folders().forEach { f ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(f, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (f in d.missing) Text("not there now", color = Red, fontSize = 12.sp)
+                val n = shelf.folders[f] ?: FolderCount()
+                Column(Modifier.weight(1f)) {
+                    Text(f, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        listOfNotNull(
+                            "${n.ebooks} ${if (n.ebooks == 1) "ebook" else "ebooks"}", "${n.audio} ${if (n.audio == 1) "audiobook" else "audiobooks"}",
+                            n.checkedAt.takeIf { it > 0 }?.let { "checked ${ago(it)}" },
+                        ).joinToString(" · "),
+                        color = Quiet, fontSize = 12.sp, maxLines = 1,
+                    )
+                }
+                if (n.fresh > 0) Text("+${n.fresh} new", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(end = 6.dp))
+                if (f in d.missing) Text("not there now, its books stay listed", color = Red, fontSize = 12.sp)
                 TextButton(onClick = { books.removeFolder(f) }) { Text("Remove") }
             }
         }
@@ -392,24 +404,24 @@ private fun Folders(books: Books, d: BooksData, onClose: () -> Unit) {
         if (d.locked > 0) Text("${d.locked} Audible ${if (d.locked == 1) "file is" else "files are"} still locked (.aax, .aaxc) and can't be played here.", color = Quiet, fontSize = 12.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { pickFolder()?.let { books.addFolder(it) } }) { Text("Add a folder") }
-            OutlinedButton(onClick = { books.rescan() }) { Text("Look again") }
-            if (d.books.isNotEmpty()) TextButton(onClick = onClose) { Text("Close") }
+            OutlinedButton(onClick = { books.rescan() }) { Text("Check all now") }
+            if (books.folders().isNotEmpty()) TextButton(onClick = onClose) { Text("Close") }
         }
     }
 }
 
 private fun pickFolder(): File? {
-    val c = JFileChooser().apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY; dialogTitle = "Folder with audiobooks" }
+    val c = JFileChooser().apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY; dialogTitle = "Folder with books" }
     return if (c.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) c.selectedFile else null
 }
 
-private fun pickCsv(): File? {
-    val f = FileDialog(null as Frame?, "Goodreads export (.csv)", FileDialog.LOAD).apply { file = "*.csv"; isVisible = true }
+internal fun pickCsv(title: String = "Goodreads export (.csv)"): File? {
+    val f = FileDialog(null as Frame?, title, FileDialog.LOAD).apply { file = "*.csv"; isVisible = true }
     return f.file?.let { File(f.directory, it) }
 }
 
-private fun saveCsv(): File? {
-    val f = FileDialog(null as Frame?, "Save the file for Goodreads", FileDialog.SAVE).apply { file = "books-for-goodreads.csv"; isVisible = true }
+internal fun saveCsv(title: String = "Save the file for Goodreads", name: String = "books-for-goodreads.csv"): File? {
+    val f = FileDialog(null as Frame?, title, FileDialog.SAVE).apply { file = name; isVisible = true }
     return f.file?.let { File(f.directory, if (it.lowercase().endsWith(".csv")) it else "$it.csv") }
 }
 

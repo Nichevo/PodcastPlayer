@@ -113,7 +113,14 @@ class Books(private val finder: SeriesFinder = SeriesFinder()) {
     private val cacheFile get() = File(AppFiles.dir, "books-files.json")
     private val savedFile get() = File(AppFiles.dir, "books.json")
     private val goodreadsFile get() = File(AppFiles.dir, "goodreads.json")
-    private var goodreads: List<GoodreadsBook> = emptyList()
+    private val _goodreads = MutableStateFlow<List<GoodreadsBook>>(emptyList())
+    /** The Goodreads list, as it was last loaded. */
+    val goodreadsList: StateFlow<List<GoodreadsBook>> = _goodreads
+    private var goodreads: List<GoodreadsBook>
+        get() = _goodreads.value
+        set(v) { _goodreads.value = v }
+    /** Looks for ebooks in the same folders (see [Shelves]). */
+    var alsoLook: () -> Unit = {}
     /** The books as their files describe them, before the shop's word on their series. */
     @Volatile private var plain: List<Book> = emptyList()
     private var cache: Map<String, Cached> = emptyMap()
@@ -168,11 +175,20 @@ class Books(private val finder: SeriesFinder = SeriesFinder()) {
     /** Looks through the folders again, in the background. A second call while it runs starts it over. */
     fun rescan(done: () -> Unit = {}) {
         val mine = synchronized(this) { ++scanAsked }
+        alsoLook()
         thread(isDaemon = true, name = "book-scan") {
             synchronized(scanTurn) { if (mine == scanAsked) runCatching { scan(mine) } }
             _data.update { it.copy(scanning = if (mine == scanAsked) null else it.scanning) }
             done()
             if (mine == scanAsked) lookUpSeries()
+        }
+    }
+
+    /** Looks through the folders now and then. Not often: it can wake up a network drive. */
+    fun watchFolders() = thread(isDaemon = true, name = "book-folders") {
+        while (true) {
+            Thread.sleep(6 * 3_600_000L)
+            rescan()
         }
     }
 

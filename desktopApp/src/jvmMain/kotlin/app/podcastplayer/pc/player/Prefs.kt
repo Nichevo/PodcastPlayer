@@ -2,6 +2,7 @@ package app.podcastplayer.pc.player
 
 import app.podcastplayer.core.books.BookFilter
 import app.podcastplayer.core.books.BookSort
+import app.podcastplayer.core.books.LibraryView
 import app.podcastplayer.core.sync.SyncFiles
 import app.podcastplayer.pc.AppFiles
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,6 +59,11 @@ data class PlayerPrefs(
     val booksBySeries: Boolean = false,
     /** Ask Audible's public catalogue which series the books belong to, and what's new in them. */
     val bookSeries: Boolean = true,
+    /** The Library and Ebooks pages as they were left. */
+    val libraryView: LibraryView = LibraryView(),
+    val ebooksView: LibraryView = LibraryView(picked = emptyMap()),
+    val libraryTable: Boolean = true,
+    val libraryFilters: Boolean = true,
 ) {
     /** How many Up Next episodes get an offline copy (and so their sound and voices measured). */
     val upNextKept: Int get() = keepUpNext ?: if (offlineKeep < 5) offlineKeep else ALL

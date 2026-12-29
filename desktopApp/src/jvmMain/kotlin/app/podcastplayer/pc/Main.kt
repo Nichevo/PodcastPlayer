@@ -70,6 +70,7 @@ import app.podcastplayer.pc.player.BookDesk
 import app.podcastplayer.pc.player.BookPlayer
 import app.podcastplayer.pc.player.BookServer
 import app.podcastplayer.pc.player.Books
+import app.podcastplayer.pc.player.Shelves
 import app.podcastplayer.pc.player.Discover
 import app.podcastplayer.pc.player.Library
 import app.podcastplayer.pc.player.Picker
@@ -141,9 +142,12 @@ private fun runApp() = application {
         val books = Books()
         val server = BookServer(books)
         books.server = server::info
+        val shelves = Shelves(books).also { it.start(scope) }
+        books.alsoLook = shelves::rescan
         books.rescan { syncRef[0]?.soon() }
         books.watchSeries()
-        BookDesk(books, BookPlayer(books, scope, turn, { library.data.value.phone?.defaultSpeed ?: 1f }) { syncRef[0]?.soon() }, server, turn) { syncRef[0]?.soon() }
+        books.watchFolders()
+        BookDesk(books, shelves, BookPlayer(books, scope, turn, { library.data.value.phone?.defaultSpeed ?: 1f }) { syncRef[0]?.soon() }, server, turn) { syncRef[0]?.soon() }
     }
     val statsData = remember { StatsData() }
     val sync = remember {

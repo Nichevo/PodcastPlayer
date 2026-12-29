@@ -257,8 +257,8 @@ seconds after a pause or an Up Next change. Either works alone when the other is
 
 ## Audiobooks
 
-The Audiobooks page finds books in any number of folders (**Book folders**). A Libation library in
-its usual place is found by itself. The files are only read, never changed.
+The Audiobooks page finds books in any number of folders (**Book folders**), the same ones as the
+Ebooks page. A Libation library in its usual place is found by itself. The files are only read, never changed.
 
 - An `.m4b` is one book. Other files (`.mp3`, `.m4a`, `.flac`, `.ogg`, `.opus`) in one folder, with
   its `CD 1`, `CD 2` folders, are one book in parts, unless their album names differ. Loose files at
@@ -293,3 +293,31 @@ its usual place is found by itself. The files are only read, never changed.
   from both sides are kept.
 - Podcasts, audiobooks and videos don't play at the same time. While a book is loaded the player bar
   and the keys are the book's; ✕ puts it away.
+
+## Library, Ebooks and Read next
+
+**Library** shows every book in any form, one line per book. **Ebooks** is the same page with only
+EPUB, PDF and Kindle books. Audio files are played from Audiobooks.
+
+- **Book folders** is one list for audiobooks and ebooks: each folder gives what's in it and in the
+  folders inside it, and says how many ebooks and audiobooks that is. A Dropbox folder or a network
+  drive works like any other. *Check all now* looks for new files; the app also does that when it
+  starts and every six hours. A folder that isn't there for now keeps its books. The files are only read.
+- Title, author, series, genres and cover come from the file, or from Calibre's `metadata.opf` and
+  `cover.jpg` beside it. A PDF goes by its name: `Author - Title.pdf` or the other way round.
+  Copy-protected files are listed, but have to be read on the Kindle or in the shop's own app.
+- **Bring in books** takes the file from Goodreads (My Books › Import and export › Export Library) and
+  lists of Kindle or paper books: a `.csv` with a `Title` column, and `Author`, `Form`, `Bought` and
+  `ISBN` if it has them. *Save the library as a spreadsheet* writes everything to one.
+- From Goodreads come status, stars, review, shelves, dates, pages, edition and private notes. What you change
+  here goes first, and stays when you load a newer file. Goodreads' file has no starting dates.
+- Books with the same title and author are one. When it's likely but not sure, the page asks once.
+  No file is ever moved or deleted.
+- *Do I already have this?* looks through all books, whatever the filters are. "Not found" isn't a no
+  for paper books, which are only known if you put them in.
+- A book's pane has its status, when you started and finished it for each time you read it, stars,
+  review, copies and files. A right click does the common things, **Pick several** for many books.
+- **Read next** keeps a book until you've read it or take it off, also after you buy it. A book you'd read
+  before leaves after the next time. A pasted link is read for its ISBN or title. Typed titles are looked up in
+  [Open Library](https://openlibrary.org), which is sent what you type and nothing else.
+- All of this stays on the PC, in `library-books.json` and `ebook-files.json`.

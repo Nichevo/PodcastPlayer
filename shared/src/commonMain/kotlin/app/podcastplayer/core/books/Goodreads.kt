@@ -2,7 +2,7 @@ package app.podcastplayer.core.books
 
 import kotlinx.serialization.Serializable
 
-/** One line of a Goodreads library export. */
+/** One line of a Goodreads library export, with everything it says. */
 @Serializable
 data class GoodreadsBook(
     val title: String,
@@ -15,9 +15,35 @@ data class GoodreadsBook(
     val binding: String? = null,
     /** How many copies the reader says they own. */
     val owned: Int = 0,
+    /** Goodreads' own number for the edition. */
+    val id: String = "",
+    /** The long number if there is one, else the short one. */
+    val isbn: String? = null,
+    /** Your stars, 1 to 5; 0 if you gave none. */
+    val stars: Int = 0,
+    /** Everyone's stars. */
+    val average: Double? = null,
+    val publisher: String? = null,
+    val pages: Int? = null,
+    /** When this edition came out, and the book itself. */
+    val year: String? = null,
+    val firstYear: String? = null,
+    val dateAdded: String? = null,
+    /** Your own shelves, without the one every book is on. */
+    val shelves: List<String> = emptyList(),
+    val review: String? = null,
+    val privateNotes: String? = null,
+    /** How many times you've read it. */
+    val timesRead: Int = 0,
 ) {
+    /** "The Way of Kings (The Stormlight Archive, #1)": the series and the place in it are in the title. */
+    val inSeries: Pair<String, String?>? get() = IN_SERIES.find(title)?.let { it.groupValues[1].trim().trimEnd(',').trim() to it.groupValues[2].ifEmpty { null } }?.takeIf { it.first.isNotEmpty() }
+    val bareTitle: String get() = title.replace(IN_SERIES, "").trim().ifEmpty { title }
+
     val onPaper: Boolean get() = binding.orEmpty().let { b -> listOf("hardcover", "paperback", "board book").any { it in b.lowercase() } }
 }
+
+private val IN_SERIES = Regex("""\s*\(([^()]*?),?\s*#(\d+(?:\.\d+)?)?[^()]*\)\s*$""")
 
 data class GoodreadsMatch(val book: Book, val read: GoodreadsBook, /** Title and author agree, and nothing else in the library fits as well. */ val sure: Boolean)
 
@@ -36,6 +62,8 @@ object Goodreads {
         val date = col("date read")
         val binding = col("binding")
         val owned = col("owned copies")
+        val exclusive = setOf("read", "currently-reading", "to-read")
+        fun List<String>.text(name: String): String? = getOrNull(col(name))?.trim()?.ifEmpty { null }
         return rows.drop(1).mapNotNull { r ->
             val t = r.getOrNull(title)?.trim().orEmpty()
             if (t.isEmpty()) return@mapNotNull null
@@ -46,8 +74,33 @@ object Goodreads {
                 dateRead = r.getOrNull(date)?.trim()?.ifEmpty { null },
                 binding = r.getOrNull(binding)?.trim()?.ifEmpty { null },
                 owned = r.getOrNull(owned)?.trim()?.toIntOrNull() ?: 0,
+                id = r.text("book id").orEmpty(),
+                isbn = isbn(r.text("isbn13")) ?: isbn(r.text("isbn")),
+                stars = r.text("my rating")?.toIntOrNull() ?: 0,
+                average = r.text("average rating")?.toDoubleOrNull()?.takeIf { it > 0 },
+                publisher = r.text("publisher"),
+                pages = r.text("number of pages")?.toIntOrNull()?.takeIf { it > 0 },
+                year = r.text("year published"),
+                firstYear = r.text("original publication year"),
+                dateAdded = r.text("date added"),
+                shelves = r.text("bookshelves").orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() && it !in exclusive },
+                review = r.text("my review")?.replace(Regex("<br\\s*/?>"), "\n"),
+                privateNotes = r.text("private notes"),
+                timesRead = r.text("read count")?.toIntOrNull() ?: 0,
             )
         }
+    }
+
+    /** The digits of an ISBN, however it's written (Goodreads writes ="0441172717"); null if it isn't one. */
+    fun isbn(s: String?): String? = s?.uppercase()?.filter { it.isDigit() || it == 'X' }?.takeIf { it.length == 13 || it.length == 10 }?.let(::isbn13)
+
+    /** The short and the long number of one edition are the same but for the front and the check digit. */
+    private fun isbn13(s: String): String {
+        if (s.length == 13) return s
+        val core = "978" + s.take(9)
+        if (!core.all { it.isDigit() }) return s
+        val sum = core.mapIndexed { i, c -> (c - '0') * if (i % 2 == 0) 1 else 3 }.sum()
+        return core + (10 - sum % 10) % 10
     }
 
     /**
@@ -102,7 +155,7 @@ object Goodreads {
      * "The Way of Kings (The Stormlight Archive, #1)" taken apart. Shops write the same book in
      * several ways: "Saga: The Second Tale, Volume 2", "The Second Tale", "Saga 2", "Saga, Book 2".
      */
-    private class Title(raw: String) {
+    internal class Title(raw: String) {
         private val bare = raw.replace(BRACKETS, "").ifBlank { raw }
         private val number = VOLUME.find(bare)?.groupValues?.get(1)
         private val named = bare.replace(VOLUME, "").ifBlank { bare }
@@ -119,7 +172,7 @@ object Goodreads {
     private fun alike(a: String, b: String) = a == b || a.startsWith("$b ") || b.startsWith("$a ")
 
     /** How well they fit: 4 the same with its own subtitle, 3 the same title, 2 the same but for a series name or subtitle, 1 maybe, 0 another book. */
-    private fun fit(mine: Title, subtitle: String, theirs: Title): Int = when {
+    internal fun fit(mine: Title, subtitle: String, theirs: Title): Int = when {
         mine.names.any { it in theirs.names } -> 3
         // "Saga: The Second Tale" and "The Second Tale", either way round.
         mine.rest.isNotEmpty() && theirs.rest.isEmpty() && mine.rest == theirs.main -> 2
