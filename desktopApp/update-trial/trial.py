@@ -144,7 +144,10 @@ def window(title): return user32.FindWindowW("#32770", title)
 def answer(title, text, shot):
     wait(f"the window \"{title}\"", lambda: window(title), 30)
     time.sleep(2); picture(shot, front=False)
-    keys(text); time.sleep(1); keys("\r")
+    user32.SetForegroundWindow(ctypes.c_void_p(window(title))); time.sleep(0.5)
+    keys(text); time.sleep(1)
+    for _ in range(3):  # For a folder the first Enter goes into it, the next one takes it.
+        if window(title): keys("\r"); time.sleep(2)
     wait(f"the window \"{title}\" to close", lambda: not window(title), 20)
 
 
