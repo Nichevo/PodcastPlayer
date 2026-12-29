@@ -57,16 +57,51 @@ data class ShopTitle(val title: String, val series: String? = null, val part: St
         private val SERIES = Regex("""\s*\((?:the\s+)?([^()#]+?),?\s+(?:(?:series|saga|trilogy|collection)[,:]?\s+)?(?:(?:book|volume|vol\.?|no\.?|number)\s*#?\s*|#\s*)?(\d{1,3}(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten)\)\s*$""", RegexOption.IGNORE_CASE)
         private val WORDS = listOf("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
 
+        private const val N = """(\d{1,3}(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten)"""
+        private val AFTER = Regex("""(?i)^(.+?):\s+([^:]{2,60}?),?\s+(?:[-–—]\s+)?(?:book|volume|vol\.?)\s*#?\s*$N$""")
+        private val BEFORE = Regex("""(?i)^(.+?):\s+(?:book|volume|vol\.?)\s*#?\s*$N(?:\s+(?:of|in)|:)\s+(?:the\s+)?([^:]{2,60})$""")
+        private val FIRST = Regex("""(?i)^(.+?):\s+(?:book|volume)\s+(?:1|one)$""")
+        private val EDITION = Regex("""(?i):?\s+(?:\d+th\s+)?(?:anniversary|revised|definitive|expanded|special)\s+edition$""")
+        private val KIND = Regex("""(?i)\s+(?:series|saga|trilogy)$""")
+        /** "Salt (Sea, Book 2): A Story" */
+        private val INSIDE = Regex("""(?i)^([^:()]+?)\s*(\([^()]*\bbook\s+\d+\)):\s+([^()]+)$""")
+        private val TAIL = Regex("""\s*\([^()]*\)\s*$""")
+        private val PRAISE = Regex("""(?i)\b(?:best-?sell\w*|award|unputdownable|explosive|gripping|thrilling|captivating|breath-?taking|page-turner|must-read|phenomenons?|perfect for fans|winner of|twisty|book club pick|don't want to put|will not want to|soar on|return to the)\b""")
+
         fun of(raw: String): ShopTitle {
+            val t = brackets(raw.replace(INSIDE, "$1: $3 $2"))
+            val s = subtitle(t.title)
+            val title = s.title.replace(EDITION, "").ifBlank { s.title }
+            // "Golden Son: the unputdownable second book": what the shop says about it isn't its name.
+            val plain = title.substringBefore(": ").takeIf { it != title && PRAISE.containsMatchIn(title.substringAfter(": ")) } ?: title
+            return ShopTitle(plain, t.series ?: s.series, if (t.series != null) t.part else s.part)
+        }
+
+        /** "The Second Tale: Saga Book 2" and "The Second Tale: Book Two of the Saga". */
+        private fun subtitle(raw: String): ShopTitle {
+            val bare = raw.replace(TAIL, "").ifBlank { raw }
+            val (title, name, n) = AFTER.find(bare)?.groupValues?.let { Triple(it[1], it[2], it[3]) }
+                ?: BEFORE.find(bare)?.groupValues?.let { Triple(it[1], it[3], it[2]) }
+                ?: FIRST.find(bare)?.groupValues?.let { Triple(it[1], raw.drop(bare.length).trim(' ', '(', ')').ifEmpty { it[1] }, "1") } ?: return ShopTitle(raw)
+            val series = name.trim().trimEnd(',', '-', '–', '—').trim().replace(KIND, "").replace(Regex("^(?i)the "), "")
+            if (BookText.plain(series).let { it.isEmpty() || it in NOT_SERIES }) return ShopTitle(raw)
+            return ShopTitle(title.trim(), series, number(n))
+        }
+
+        private fun number(s: String): String? = s.lowercase().let { n -> WORDS.indexOf(n).takeIf { it >= 0 }?.let { "${it + 1}" } ?: n.toDoubleOrNull()?.let { if (it % 1.0 == 0.0) "${it.toInt()}" else n } }
+
+        private fun brackets(raw: String): ShopTitle {
             val m = SERIES.find(raw) ?: return ShopTitle(raw)
             // "(Part of 2)" and "(Books 1-3)" name no place in a series.
             val name = m.groupValues[1].trim().trimEnd(',', ':', '-').trim()
             val title = raw.substring(0, m.range.first).trim().trimEnd(':').trim()
             if (title.isEmpty() || BookText.plain(name) in NOT_SERIES || Regex("""(?i)\bbooks\b|\d\s*[-–]$""").containsMatchIn(name)) return ShopTitle(raw)
-            val n = m.groupValues[2].lowercase()
-            return ShopTitle(title, name, WORDS.indexOf(n).takeIf { it >= 0 }?.let { "${it + 1}" } ?: n.toDoubleOrNull()?.let { if (it % 1.0 == 0.0) "${it.toInt()}" else n })
+            // A publisher's own row of old books isn't a series.
+            if (BookText.plain(name) in IMPRINTS) return ShopTitle(title)
+            return ShopTitle(title, name, number(m.groupValues[2]))
         }
 
+        private val IMPRINTS = setOf("gateway essentials", "sf masterworks", "s f masterworks", "fantasy masterworks", "penguin classics")
         private val NOT_SERIES = setOf("book", "part", "volume", "vol", "edition", "version", "of", "from", "since", "in")
     }
 }

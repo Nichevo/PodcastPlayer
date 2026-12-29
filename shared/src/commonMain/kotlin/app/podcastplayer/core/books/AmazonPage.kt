@@ -6,7 +6,7 @@ import app.podcastplayer.core.xml.XmlParser
 data class AmazonBook(val title: String, val author: String, val asin: String?, val link: String?)
 
 /** The books on a saved page: everything on your Kindle, or a wish list. */
-data class AmazonList(val kindle: Boolean, val books: List<AmazonBook>, /** Things on a wish list that aren't books. */ val others: Int = 0)
+data class AmazonList(val kindle: Boolean, val books: List<AmazonBook>, /** Things on a wish list that aren't books. */ val others: Int = 0, /** The numbers of samples on a Kindle: you don't have those books. */ val samples: Set<String> = emptySet())
 
 /**
  * Amazon has no way in for other programs, so this reads a page you saved from your own browser:
@@ -14,6 +14,7 @@ data class AmazonList(val kindle: Boolean, val books: List<AmazonBook>, /** Thin
  */
 object AmazonPage {
     private val TITLE = Regex("""id="(?:content-)?title-([A-Z0-9]{10})"[^>]*>""")
+    private val SAMPLE = Regex("""id="(?:sample-cover|library-item-option-sample[a-z-]*)-([A-Z0-9]{10})"""")
     private val WISH = Regex("""<[a-z]+\s[^>]*id="itemName_([^"]+)"[^>]*>""")
     private val CODE = Regex("""/(?:dp|gp/product)/([A-Z0-9]{10})""")
     private val FORMATS = listOf("kindle", "paperback", "hardcover", "audible", "audio cd", "mass market", "library binding", "board book", "spiral")
@@ -27,13 +28,16 @@ object AmazonPage {
             val by = Regex("""id="(?:content-)?author-$asin"[^>]*>""").find(page, m.range.last)?.let { text(page, it.range.last + 1) }
             AmazonBook(title, names(by.orEmpty()), asin, null)
         }.distinctBy { it.asin }.toList()
-        if (kindle.isNotEmpty()) return AmazonList(true, kindle)
+        if (kindle.isNotEmpty()) {
+            val samples = SAMPLE.findAll(page).map { it.groupValues[1] }.toSet()
+            return AmazonList(true, kindle.filter { it.asin !in samples }, samples = samples)
+        }
         val wishes = WISH.findAll(page).mapNotNull { m ->
             val title = (attribute(m.value, "title") ?: text(page, m.range.last + 1))?.ifBlank { null } ?: return@mapNotNull null
             val by = Regex("""id="item-byline-${Regex.escape(m.groupValues[1])}"[^>]*>""").find(page, m.range.last)?.let { text(page, it.range.last + 1) }.orEmpty()
             val asin = attribute(m.value, "href")?.let { CODE.find(it)?.groupValues?.get(1) }
             val format = Regex("""\(([^()]*)\)\s*$""").find(by)?.groupValues?.get(1).orEmpty().lowercase()
-            (FORMATS.any { it in format }) to AmazonBook(title, names(by.replace(Regex("""\s*\([^()]*\)\s*$"""), "").removePrefix("by ").trim()), asin, asin?.let { "https://www.amazon.com/dp/$it" })
+            (FORMATS.any { it in format }) to AmazonBook(title, by.replace(Regex("""\s*\([^()]*\)\s*$"""), "").removePrefix("by ").trim().trimEnd(','), asin, asin?.let { "https://www.amazon.com/dp/$it" })
         }.distinctBy { it.second.asin ?: it.second.title }.toList()
         if (wishes.isEmpty()) return null
         return AmazonList(false, wishes.filter { it.first }.map { it.second }, wishes.count { !it.first })
@@ -54,7 +58,9 @@ object AmazonPage {
         return null
     }
 
-    /** "Lee, Ann:Ray, Bo:" is how the Kindle library may write "Ann Lee, Bo Ray". */
-    private fun names(s: String): String =
-        if (':' !in s) s.trim().trimEnd(',') else s.split(':').map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ") { n -> n.split(',').map { it.trim() }.let { p -> if (p.size == 2) "${p[1]} ${p[0]}" else n } }
+    /** The Kindle library writes "Lee, Ann; Ray, Bo", often with everyone twice, and sometimes "Lee, Ann:Ray, Bo:". */
+    private fun names(s: String): String = s.split(';', ':').map { it.trim().trimEnd(',') }.filter { it.isNotEmpty() }.map { n ->
+        val p = n.split(',').map { it.trim() }
+        if (p.size == 2) "${p[1]} ${p[0]}" else n
+    }.distinct().joinToString(", ")
 }

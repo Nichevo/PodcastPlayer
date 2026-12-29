@@ -408,8 +408,8 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         val page = AmazonPage.parse(html) ?: return null
         fun n(i: Int) = if (i == 1) "1 book" else "$i books"
         if (page.kindle) {
-            save { s -> s.copy(listed = LibraryFiles.add(s.listed, page.books.map { ListedBook(it.title, it.author, BookForm.KINDLE, asin = it.asin) })) }
-            return "${n(page.books.size)} read from your Kindle library."
+            save { s -> s.copy(listed = LibraryFiles.addKindle(s.listed, page)) }
+            return "${n(page.books.size)} read from your Kindle library." + if (page.samples.isNotEmpty()) " ${page.samples.size} samples were left out." else ""
         }
         val new = addWanted(page.books.map { NextBook(0, it.title, it.author, isbn = it.link?.let { l -> BookLink.parse(l).isbn }, link = it.link) })
         return "${n(page.books.size)} on the wish list, $new new on Read next." + if (page.others > 0) " ${page.others} other things on it were left out." else ""

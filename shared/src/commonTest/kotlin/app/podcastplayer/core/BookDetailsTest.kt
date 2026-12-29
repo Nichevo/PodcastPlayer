@@ -89,6 +89,30 @@ class BookDetailsTest {
         assertEquals(listOf("No author" to 1, "No page count" to 1, "No year" to 1, "No genre" to 1), page.facets.getValue(Facet.MISSING).map { it.label to it.count })
     }
 
+    @Test fun titlesOnAKindle() {
+        fun t(s: String) = ShopTitle.of(s).let { "${it.title}|${it.series}|${it.part}" }
+        assertEquals("Salt|Sea|7", t("Salt: Sea Book 7"))
+        assertEquals("Salt|Sea|3", t("Salt: Sea Book 3 (Sea Series)"))
+        assertEquals("Salt|Sea|2", t("Salt: Book Two of the Sea Trilogy"))
+        assertEquals("Salt|Sea Files|1", t("Salt: Book 1 in The Sea Files"))
+        assertEquals("Salt|Sea|1", t("Salt: Book One: Sea Series"))
+        assertEquals("Salt|Fleet Command|1", t("Salt: The Fleet Command Saga – Book 1"))
+        assertEquals("Salt|Salt|1", t("Salt: Book 1"))
+        assertEquals("Salt|Red Sea|1", t("Salt: Book 1 (Red Sea)"))
+        assertEquals("Salt: A Story|Sea|2", t("Salt (Sea, Book 2): A Story"))
+        assertEquals("Salt|null|null", t("Salt (Gateway Essentials Book 217)"))
+        assertEquals("Salt: Book 2|null|null", t("Salt: Book 2"))
+        assertEquals("Salt|null|null", t("Salt: 10th Anniversary Edition"))
+        assertEquals("Salt|Sea|2", t("Salt: the unputdownable second book in the bestselling series SEA (Sea Series 2)"))
+        assertEquals("Salt: A History of the World|null|null", t("Salt: A History of the World"))
+        // A series is named after its first book: the others aren't that book.
+        val list = listOf("Salt: Book 1", "Reef: Salt Book 2", "Tide: Salt Book 3 (Salt Series)").map { ListedBook(it, "Ann Lee", BookForm.KINDLE) }
+        assertEquals(listOf("Salt 1", "Reef 2", "Tide 3"), BookLibrary.build(LibrarySources(listed = list)).books.map { "${it.title} ${it.seriesPart}" })
+        // A receipt without an author tells when the book on the page was bought.
+        val one = LibraryFiles.add(listOf(ListedBook("Salt", form = BookForm.KINDLE, gotOn = "2025-01-02"), ListedBook("Dune", form = BookForm.KINDLE)), listOf(ListedBook("Salt: Sea Book 1", "Ann Lee", BookForm.KINDLE)))
+        assertEquals(listOf("Dune||null", "Salt: Sea Book 1|Ann Lee|2025-01-02"), one.map { "${it.title}|${it.author}|${it.gotOn}" })
+    }
+
     @Test fun savedAmazonPages() {
         val kindle = """<html><body><ul><li><div id="library-item-B000000001"><div id="title-B000000001" class="x"><p>
             Tom &amp; Ann (Sea Book 2)</p></div><div id="author-B000000001"><p>Lee, Ann:Ray, Bo:</p></div></div></li>
@@ -96,6 +120,13 @@ class BookDetailsTest {
         val k = assertNotNull(AmazonPage.parse(kindle))
         assertTrue(k.kindle)
         assertEquals(listOf(AmazonBook("Tom & Ann (Sea Book 2)", "Ann Lee, Bo Ray", "B000000001", null), AmazonBook("Home", "", "B000000002", null)), k.books)
+        // The page as it is in December 2026: one name is back to front too, and samples stand among the books.
+        fun item(asin: String, title: String, by: String, sample: Boolean = false) = """<li id="library-item-option-${if (sample) "sample-main-" else ""}$asin"><div id="${if (sample) "sample-cover" else "coverContainer"}-$asin"><div aria-hidden="true">$title</div></div><div id="title-$asin"><p>$title</p></div><div id="author-$asin"><p>$by</p></div></li>"""
+        val now = assertNotNull(AmazonPage.parse(item("B000000001", "Tom", "Lee, Ann") + item("B000000004", "Reef", "Ray, Bo; Ray, Bo") + item("B000000005", "Two", "Ray, Bo; Lee, Ann; Ray, Bo; Lee, Ann") + item("B000000006", "Taste", "Oh, Cy", true) + item("B000000007", "Old", "C. S. Oak")))
+        assertEquals(listOf("Tom|Ann Lee", "Reef|Bo Ray", "Two|Bo Ray, Ann Lee", "Old|C. S. Oak"), now.books.map { "${it.title}|${it.author}" })
+        assertEquals(setOf("B000000006"), now.samples)
+        val had = listOf(ListedBook("Tom", "Lee, Ann", BookForm.KINDLE, asin = "B000000001"), ListedBook("Taste", "Oh, Cy", BookForm.KINDLE, asin = "B000000006"), ListedBook("Reef", "Bo Ray", BookForm.KINDLE, gotOn = "2025-01-02"), ListedBook("Tom", "Ann Lee", BookForm.PAPER))
+        assertEquals(listOf("Tom|PAPER|null", "Tom|KINDLE|null", "Reef|KINDLE|2025-01-02", "Two|KINDLE|null", "Old|KINDLE|null"), LibraryFiles.addKindle(had, now).map { "${it.title}|${it.form}|${it.gotOn}" })
         val wish = """<h2><a class="a-link-normal" id="itemName_I1" title="The Salt Road" href="/dp/B000000003/?coliid=I1">The Salt R…</a></h2><span id="item-byline-I1" class="a-size-base"> by Ann Lee (Kindle Edition) </span>
             <h2><span id="itemName_I2">Garden Hose</span></h2><span id="item-byline-I2"> by Hoses Ltd </span>
             <h2><a id="itemName_I3" title="Home" href="https://www.amazon.com/dp/0000000019?x=1">Home</a></h2><span id="item-byline-I3">by Bo Ray (Paperback)</span>"""

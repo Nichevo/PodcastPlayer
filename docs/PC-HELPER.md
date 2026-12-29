@@ -315,7 +315,8 @@ EPUB, PDF and Kindle books. Audio files are played from Audiobooks.
   series, year or pages* in a book's pane puts it right by hand. The files aren't changed.
 - **Kindle library or wish list, from a saved Amazon page**: Amazon lets no other app read them. Open the
   page in your browser, scroll to the end, save it as "Webpage, Complete" and choose that file. Kindle
-  books go in the library, wish list books on Read next. The page is read on the PC and sent nowhere.
+  books go in the library without the samples, wish list books on Read next. Loading a newer page brings
+  it up to date. The page is read on the PC and sent nowhere.
 - **Bring in books** also takes the file from Goodreads (My Books › Import and export › Export Library) and
   lists of Kindle or paper books: a `.csv` with a `Title` column, and `Author`, `Form`, `Bought` and
   `ISBN` if it has them. *Save the library as a spreadsheet* writes everything to one.

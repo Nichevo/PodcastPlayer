@@ -24,6 +24,9 @@ object BookText {
     /** For sorting: without "The", "A" or "An" in front. */
     fun sortKey(s: String): String = plain(s).let { p -> Regex("^(the|a|an) (?=.)").replace(p, "") }
 
+    /** "The Red Sea Saga" and "Red Sea Trilogy" are one series. */
+    fun series(s: String): String = sortKey(s).let { it.replace(Regex(" (series|saga|trilogy|cycle|duology|quartet)$"), "") }
+
     /** The authors of a book as separate names, without translators and the like: "Ann Lee, Bo Ray". */
     fun authors(author: String): List<String> {
         val out = ArrayList<String>()
