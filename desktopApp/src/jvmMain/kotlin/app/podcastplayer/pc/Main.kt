@@ -151,7 +151,7 @@ private fun runApp() = application {
     }
     val statsData = remember { StatsData() }
     val sync = remember {
-        SyncLoop(library, { engine.ui.value.config }, { player.playingKey }, statsData, books = desk.books::sync).also { syncRef[0] = it; it.start(scope) }
+        SyncLoop(library, { engine.ui.value.config }, { player.playingKey }, statsData, books = { d -> desk.books.sync(d); desk.shelves.sync(d) }).also { syncRef[0] = it; it.start(scope) }
     }
     val news = remember { NewEpisodes(library).also { it.start(scope) } }
     val videos = remember { Videos(library).also { it.start(scope) } }

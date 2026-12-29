@@ -81,6 +81,20 @@ platforms can reuse the core later.
   files. They open in the program Windows has for them. See
   [docs/PC-HELPER.md](docs/PC-HELPER.md#library-ebooks-and-read-next).
 
+## The books app (Android, on its own)
+
+A second, separate app, **Books**, has the same library on the phone, and works without a connection.
+
+- **Check a book** before you buy it: type a title, or scan the barcode on the back. It says *You have
+  it* and in which form, or *Not found* and what the book is, with what else you have by its author.
+- **Share a book to it** from a shop, Reddit or a web page: a sheet says if you have it and puts it on Read next, with a note.
+- **Read next** is the PC's list: add, hold and drag to reorder, say you've bought, started or read a book.
+- **Library** with the filters, sorting and groups of the PC app, and a page for each book with its
+  status, readings, stars, review and the rest of its series.
+- It connects through the PodcastPlayer app on the same phone (Dropbox, under Backup & export), or by itself.
+
+Both apps are made by the same build: `books-release-apk` is this one. Reading books in it isn't there yet.
+
 ## Guests and episode details
 
 - **Find a guest**: search a person's name to find episodes with them in every podcast, not only

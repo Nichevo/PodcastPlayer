@@ -332,4 +332,19 @@ EPUB, PDF and Kindle books. Audio files are played from Audiobooks.
   before leaves after the next time. *Add a list* loads a `.csv` with a `Title` column, and `Author`, `When` (Next or
   Later), `Note`, `ISBN` and `Link` if it has them; a line with only a link asks which book it is. A pasted link is read for its ISBN or title. Typed titles are looked up in
   [Open Library](https://openlibrary.org), which is sent what you type.
-- All of this stays on the PC, in `library-books.json`, `ebook-files.json` and `book-details.json`.
+- All of this is kept on the PC, in `library-books.json`, `ebook-files.json` and `book-details.json`.
+
+### The books app on the phone
+
+The PC keeps the library; the phone has a copy and sends what you change there. They use the same Dropbox app folder:
+
+| File | Written by | What it holds |
+|---|---|---|
+| `sync/library-phone.json` | phone | What you changed there and the PC hasn't taken over yet |
+| `sync/library.json` | PC | Every book, and Read next in your order |
+| `sync/library-pc.json` | PC | Small: whether the library or covers changed, and which of the phone's changes are in it |
+| `sync/library-covers/0.zip` to `f.zip` | PC | Small covers, in sixteen parts so a new book doesn't send them all again |
+
+The PC sends nothing until the books app has written its file for the first time. It looks every minute
+while PodcastPlayer is open there; until then the phone shows its own changes and keeps them. While
+the PC is looking up missing details it sends the library every ten minutes, not at every book.

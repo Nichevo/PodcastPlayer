@@ -379,6 +379,8 @@ object BookLibrary {
     }
 
     /** Which books are the next of a series you've started, and which stand alone. */
+    internal fun placed(books: List<LibraryBook>): List<LibraryBook> = places(books).let { p -> books.map { p.getValue(it.id) } }
+
     private fun places(books: List<LibraryBook>): Map<String, LibraryBook> {
         val out = HashMap<String, LibraryBook>()
         books.filter { it.series == null }.forEach { out[it.id] = it.copy(place = setOf(LibraryShelf.ALONE)) }

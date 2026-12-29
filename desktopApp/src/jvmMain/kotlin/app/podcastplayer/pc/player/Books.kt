@@ -436,16 +436,18 @@ class Books(private val finder: SeriesFinder = SeriesFinder()) {
         lastSent = out
     }
 
-    private fun zip(files: List<File>): ByteArray {
-        val bytes = ByteArrayOutputStream()
-        ZipOutputStream(bytes).use { z ->
-            z.setLevel(0) // They're JPEGs: packed already.
-            for (f in files) {
-                z.putNextEntry(ZipEntry(f.name.replace("-s.jpg", ".jpg")))
-                z.write(f.readBytes())
-                z.closeEntry()
+    companion object {
+        internal fun zip(files: List<File>): ByteArray {
+            val bytes = ByteArrayOutputStream()
+            ZipOutputStream(bytes).use { z ->
+                z.setLevel(0) // They're JPEGs: packed already.
+                for (f in files) {
+                    z.putNextEntry(ZipEntry(f.name.replace("-s.jpg", ".jpg")))
+                    z.write(f.readBytes())
+                    z.closeEntry()
+                }
             }
+            return bytes.toByteArray()
         }
-        return bytes.toByteArray()
     }
 }

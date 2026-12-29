@@ -133,6 +133,12 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- The books app asks here for the Dropbox connection. It checks who's asking: see BooksAppLink. -->
+        <provider
+            android:name=".export.BooksAppLink"
+            android:authorities="${applicationId}.link"
+            android:exported="true" />
+
         <!-- Android Auto -->
         <meta-data
             android:name="com.google.android.gms.car.application"

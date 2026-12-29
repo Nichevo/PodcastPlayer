@@ -32,4 +32,5 @@ dependencyResolutionManagement {
 
 include(":shared")
 include(":androidApp")
+include(":booksApp")
 include(":desktopApp")
