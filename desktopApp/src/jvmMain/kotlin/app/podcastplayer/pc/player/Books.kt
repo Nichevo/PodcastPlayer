@@ -3,11 +3,14 @@ package app.podcastplayer.pc.player
 import app.podcastplayer.core.books.Book
 import app.podcastplayer.core.books.BookBuilder
 import app.podcastplayer.core.books.BookCatalogue
+import app.podcastplayer.core.books.BookDay
+import app.podcastplayer.core.books.BookDays
 import app.podcastplayer.core.books.BookFiles
 import app.podcastplayer.core.books.BookServerInfo
 import app.podcastplayer.core.books.BookState
 import app.podcastplayer.core.books.BookStatus
 import app.podcastplayer.core.books.BookSync
+import app.podcastplayer.core.books.BookText
 import app.podcastplayer.core.books.BookWish
 import app.podcastplayer.core.books.BooksPc
 import app.podcastplayer.core.books.BooksPhone
@@ -20,6 +23,8 @@ import app.podcastplayer.core.books.GoodreadsBook
 import app.podcastplayer.core.books.PaperMark
 import app.podcastplayer.core.books.ProbedFile
 import app.podcastplayer.core.books.ReadNote
+import app.podcastplayer.core.books.Series
+import app.podcastplayer.core.books.SeriesRow
 import app.podcastplayer.core.export.ExportManifest
 import app.podcastplayer.core.sync.SyncFiles
 import app.podcastplayer.pc.AppFiles
@@ -39,6 +44,9 @@ import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.concurrent.thread
+
+/** An author's books, and what Goodreads says about the ones that aren't here. */
+data class AuthorBooks(val author: String, val rows: List<SeriesRow>, val notes: Map<String, ReadNote>, val asked: Boolean)
 
 /** What the Audiobooks page shows. */
 data class BooksData(
@@ -60,6 +68,9 @@ data class BooksData(
     val notes: Map<String, ReadNote> = emptyMap(),
     /** "Looking up series, 3 of 40". */
     val looking: String? = null,
+    /** Listening here, and on the phone. */
+    val days: List<BookDay> = emptyList(),
+    val phoneDays: List<BookDay> = emptyList(),
     /** Goes up when a cover is made, so pictures load again. */
     val coversMade: Int = 0,
 ) {
@@ -92,6 +103,8 @@ class Books(private val finder: SeriesFinder = SeriesFinder()) {
         val phoneAt: Long = 0,
         val paper: Map<String, PaperMark> = emptyMap(),
         val secret: String = "",
+        val days: List<BookDay> = emptyList(),
+        val phoneDays: List<BookDay> = emptyList(),
         /** What was last sent to Dropbox. */
         val catalogue: String = "",
         val covers: String = "",
@@ -120,7 +133,7 @@ class Books(private val finder: SeriesFinder = SeriesFinder()) {
         cache = runCatching { SyncFiles.json.decodeFromString(CacheFile.serializer(), cacheFile.readText()) }.getOrDefault(CacheFile())
             .files.associateBy { File(it.folder, it.path).path }
         goodreads = runCatching { SyncFiles.json.decodeFromString(ListSerializer(GoodreadsBook.serializer()), goodreadsFile.readText()) }.getOrDefault(emptyList())
-        _data.value = BooksData(paper = saved.paper, states = saved.states.associateBy { it.id }, wishes = saved.wishes, onPhone = saved.onPhone, phoneAt = saved.phoneAt)
+        _data.value = BooksData(paper = saved.paper, states = saved.states.associateBy { it.id }, wishes = saved.wishes, onPhone = saved.onPhone, phoneAt = saved.phoneAt, days = saved.days, phoneDays = saved.phoneDays)
         show(cache.values.filter { it.folder in folders() })
     }
 
@@ -259,6 +272,21 @@ class Books(private val finder: SeriesFinder = SeriesFinder()) {
         }
     }
 
+    /**
+     * Everything by [author]: yours, and what the shop has. Asks the shop when its answer is over a
+     * week old. [asked] is false if it couldn't be asked, or that's switched off: then it's what is known.
+     */
+    fun byAuthor(author: String, ask: Boolean = true): AuthorBooks {
+        val name = BookText.plain(author)
+        val mine = _data.value.books.filter { b -> BookText.authors(b.author).any { BookText.plain(it) == name } }
+        val list = if (ask && Prefs.value.bookSeries) runCatching { finder.author(author) }.getOrNull() else null
+        val shop = list ?: finder.knownAuthor(author)
+        val rows = Series.byAuthor(shop, finder.language(mine), mine)
+        val others = rows.filter { it.book == null }.mapNotNull { it.shop }
+        val notes = if (goodreads.isEmpty()) emptyMap() else Goodreads.notes(emptyList(), listOf(BookSeries("author", author, others)), goodreads)
+        return AuthorBooks(author, rows, notes, asked = list != null)
+    }
+
     /** Keeps the Goodreads list, for what it says about books you don't have here. */
     fun keepGoodreads(list: List<GoodreadsBook>) {
         goodreads = list
@@ -294,7 +322,28 @@ class Books(private val finder: SeriesFinder = SeriesFinder()) {
         save()
     }
 
-    fun setStatus(id: String, status: BookStatus) = change(id) { it.with(status, System.currentTimeMillis()) }
+    fun setStatus(id: String, status: BookStatus) = setStatus(listOf(id), status)
+
+    @Synchronized
+    fun setStatus(ids: Collection<String>, status: BookStatus) {
+        val now = System.currentTimeMillis()
+        _data.update { d -> d.copy(states = d.states + ids.filter { d.state(it).status != status }.associateWith { d.state(it).with(status, now) }) }
+        save()
+    }
+
+    /** Counts listening. It's saved with the place, which comes right after. */
+    @Synchronized
+    fun listened(id: String, listenedMs: Long, audioMs: Long) =
+        _data.update { it.copy(days = BookDays.add(it.days, LocalDate.now().toEpochDay(), id, listenedMs, audioMs)) }
+
+    /** Finished books that Goodreads doesn't have as read, as far as is known here. */
+    fun notOnGoodreads(): List<Book> = _data.value.let { Goodreads.missing(it.books, it.states, goodreads) }
+    val goodreadsKnown: Boolean get() = goodreads.isNotEmpty()
+
+    /** The file for Goodreads' "Import books". */
+    fun goodreadsFile(list: List<Book>): String = Goodreads.export(list, _data.value.states) { at ->
+        java.time.Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate().format(DateTimeFormatter.ofPattern("yyyy/MM/dd"))
+    }
 
     /** Marks books finished from a Goodreads export, on the day it says. */
     @Synchronized
@@ -310,9 +359,12 @@ class Books(private val finder: SeriesFinder = SeriesFinder()) {
         LocalDate.parse(s, DateTimeFormatter.ofPattern("yyyy/MM/dd")).atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
     }.getOrNull()
 
+    fun wantOnPhone(id: String, on: Boolean) = wantOnPhone(listOf(id), on)
+
     @Synchronized
-    fun wantOnPhone(id: String, on: Boolean) {
-        _data.update { it.copy(wishes = it.wishes + (id to BookWish(on, System.currentTimeMillis()))) }
+    fun wantOnPhone(ids: Collection<String>, on: Boolean) {
+        val now = System.currentTimeMillis()
+        _data.update { d -> d.copy(wishes = d.wishes + ids.filter { d.wanted(it) != on }.associateWith { BookWish(on, now) }) }
         save()
     }
 
@@ -322,7 +374,7 @@ class Books(private val finder: SeriesFinder = SeriesFinder()) {
     @Synchronized
     private fun save() {
         val d = _data.value
-        saved = saved.copy(states = d.states.values.toList(), wishes = d.wishes, onPhone = d.onPhone, phoneAt = d.phoneAt, paper = d.paper)
+        saved = saved.copy(states = d.states.values.toList(), wishes = d.wishes, onPhone = d.onPhone, phoneAt = d.phoneAt, paper = d.paper, days = d.days, phoneDays = d.phoneDays)
         AppFiles.writeAtomic(savedFile, SyncFiles.json.encodeToString(Saved.serializer(), saved))
     }
 
@@ -340,7 +392,7 @@ class Books(private val finder: SeriesFinder = SeriesFinder()) {
                     states = BookSync.merge(d.states, phone.states),
                     wishes = BookSync.mergeWishes(d.wishes, phone.wishes),
                     paper = BookSync.mergePaper(d.paper, phone.paper),
-                    onPhone = phone.have, phoneAt = phone.writtenAt,
+                    onPhone = phone.have, phoneAt = phone.writtenAt, phoneDays = BookDays.keep(d.phoneDays, phone.days),
                 )
             }
             if (_data.value != before) save()
@@ -362,7 +414,7 @@ class Books(private val finder: SeriesFinder = SeriesFinder()) {
                 synchronized(this) { saved = saved.copy(covers = covers); save() }
             }
         }
-        val out = BooksPc(catalogue = saved.catalogue, covers = saved.covers, states = d.states.values.sortedBy { it.id }, wishes = d.wishes, paper = d.paper, server = server())
+        val out = BooksPc(catalogue = saved.catalogue, covers = saved.covers, states = d.states.values.sortedBy { it.id }, wishes = d.wishes, paper = d.paper, server = server(), days = d.days)
         if (out == lastSent) return
         dropbox.write(BookFiles.PC, out.copy(writtenAt = System.currentTimeMillis()).toJson())
         lastSent = out

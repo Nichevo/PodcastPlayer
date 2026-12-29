@@ -39,7 +39,7 @@ object BookShelf {
         val out = ArrayList<BookSection>()
         // What you're in the middle of comes first, last heard on top.
         val playing = if (filter == BookFilter.ALL || filter == BookFilter.PLAYING) {
-            shown.filter { status(it.id, states) == BookStatus.PLAYING }.sortedByDescending { states[it.id]?.lastPlayedAt ?: 0 }
+            shown.filter { status(it.id, states) == BookStatus.PLAYING }.sortedByDescending { states[it.id]?.lastPlayedAt ?: 0L }
         } else emptyList()
         if (playing.isNotEmpty()) out += BookSection("Playing now", playing)
         val rest = shown - playing.toSet()

@@ -1,5 +1,6 @@
 package app.podcastplayer.pc.player
 
+import app.podcastplayer.core.books.BookFilter
 import app.podcastplayer.core.books.BookSort
 import app.podcastplayer.core.sync.SyncFiles
 import app.podcastplayer.pc.AppFiles
@@ -52,6 +53,9 @@ data class PlayerPrefs(
     /** Folders with audiobooks; null until chosen, when Libation's own folder is used if it's there. */
     val bookFolders: List<String>? = null,
     val bookSort: BookSort = BookSort.TITLE,
+    /** The Audiobooks page as it was left. */
+    val bookFilter: BookFilter = BookFilter.ALL,
+    val booksBySeries: Boolean = false,
     /** Ask Audible's public catalogue which series the books belong to, and what's new in them. */
     val bookSeries: Boolean = true,
 ) {

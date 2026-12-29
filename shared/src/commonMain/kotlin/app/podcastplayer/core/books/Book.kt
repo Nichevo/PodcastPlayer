@@ -95,9 +95,12 @@ data class BookState(
 
     fun finished(now: Long, at: Long? = now): BookState = copy(positionMs = 0, status = BookStatus.FINISHED, finishedAt = at, updatedAt = now)
 
-    /** The status set by hand. "Playing" keeps the place. */
+    /**
+     * The status set by hand. "Playing" keeps the place. A book you weren't in the middle of was
+     * finished some other time: it gets no date, so it doesn't count as finished today.
+     */
     fun with(status: BookStatus, now: Long): BookState = when (status) {
-        BookStatus.FINISHED -> finished(now)
+        BookStatus.FINISHED -> finished(now, at = now.takeIf { this.status == BookStatus.PLAYING })
         BookStatus.NOT_STARTED -> copy(positionMs = 0, status = status, finishedAt = null, updatedAt = now)
         BookStatus.PLAYING -> copy(status = status, finishedAt = null, updatedAt = now)
     }
@@ -128,6 +131,8 @@ data class BooksPc(
     val wishes: Map<String, BookWish> = emptyMap(),
     val paper: Map<String, PaperMark> = emptyMap(),
     val server: BookServerInfo? = null,
+    /** Listening on the PC. */
+    val days: List<BookDay> = emptyList(),
 ) {
     fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)
 
@@ -147,6 +152,8 @@ data class BooksPhone(
     /** The books whose files are on the phone. */
     val have: Set<String> = emptySet(),
     val usedBytes: Long = 0,
+    /** Listening on the phone. */
+    val days: List<BookDay> = emptyList(),
 ) {
     fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)
 
@@ -170,6 +177,9 @@ data class PhoneBookState(
     val server: BookServerInfo? = null,
     /** The book the player had last, if it was a book. */
     val last: String? = null,
+    /** Listening here, and what the PC said about listening there. */
+    val days: List<BookDay> = emptyList(),
+    val pcDays: List<BookDay> = emptyList(),
 ) {
     fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)
 

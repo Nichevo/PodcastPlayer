@@ -70,6 +70,45 @@ class BooksTest {
         assertTrue(BookSync.nearEnd(3_600_000 - 30_000, 3_600_000)); assertFalse(BookSync.nearEnd(3_000_000, 3_600_000)); assertFalse(BookSync.nearEnd(50_000, 60_000))
     }
 
+    @Test fun markedByHandHasNoDateUnlessYouWereInIt() {
+        assertEquals(null, BookState("x").with(BookStatus.FINISHED, 9).finishedAt)
+        assertEquals(9, BookState("x").heard(500, 1000, "pc", 7).with(BookStatus.FINISHED, 9).finishedAt)
+    }
+
+    @Test fun listeningIsCounted() {
+        val m = BookMeter()
+        assertEquals(listOf(0L, 10_000L, 4_000L, 0L, 0L, 0L), listOf(m.beat(true, 100), m.beat(true, 10_100), m.beat(false, 14_100), m.beat(false, 90_000), m.beat(true, 95_000), m.beat(true, 9_000_000)))
+        val d = BookDays.add(BookDays.add(BookDays.add(emptyList(), 5, "a", 10, 20), 5, "a", 1, 2), 6, "a", 3, 3)
+        assertEquals(listOf(BookDay(5, "a", 11, 22), BookDay(6, "a", 3, 3)), d)
+        // A phone that was set up anew doesn't take away what it said before.
+        assertEquals(d, BookDays.keep(d, listOf(BookDay(6, "a", 1, 1))))
+    }
+
+    @Test fun bookStats() {
+        val day = 86_400_000L
+        val today = 20_454L // 1 January 2026
+        val books = listOf(book("1", "One"), book("2", "Two"), book("3", "Three"))
+        val states = listOf(BookState("1", status = BookStatus.FINISHED, finishedAt = today * day), BookState("2", status = BookStatus.FINISHED), BookState("3", 5, BookStatus.PLAYING)).associateBy { it.id }
+        val h = BookHistory(books, states, listOf(BookDay(today - 1, "3", 100, 200), BookDay(today, "3", 50, 50), BookDay(today, "1", 60, 60)))
+        val zone = app.podcastplayer.core.util.ZoneOffsets.UTC
+        fun of(k: app.podcastplayer.core.stats.PeriodKind, at: Int = 0) = BookStats.report(h, app.podcastplayer.core.stats.Periods.of(k, at, today), zone)
+        val year = of(app.podcastplayer.core.stats.PeriodKind.YEAR)
+        assertEquals(110L to listOf("1"), year.listenedMs to year.finished.map { it.id }); assertEquals(listOf("1", "3"), year.books.map { it.id })
+        val all = of(app.podcastplayer.core.stats.PeriodKind.ALL)
+        assertEquals(210L to listOf("1", "2"), all.listenedMs to all.finished.map { it.id }); assertEquals(2, all.daysListened)
+        assertEquals(listOf(100L, 110L), BookStats.months(h, today, 2).map { it.listenedMs })
+        assertTrue(of(app.podcastplayer.core.stats.PeriodKind.YEAR, -2).isEmpty)
+    }
+
+    @Test fun fileForGoodreads() {
+        val books = listOf(book("1", "The \"One\", Again").copy(author = "Ann Lee, Bo Ray", year = "2010"), book("2", "Two"), book("3", "Three"))
+        val states = books.associate { it.id to BookState(it.id, status = BookStatus.FINISHED, finishedAt = 5) } + ("3" to BookState("3"))
+        val there = Goodreads.parse("Title,Author,Exclusive Shelf\nTwo,${books[1].author},read\n")!!
+        assertEquals(listOf("1"), Goodreads.missing(books, states, there).map { it.id }); assertEquals(listOf("1", "2"), Goodreads.missing(books, states, emptyList()).map { it.id })
+        val back = Goodreads.parse(Goodreads.export(books.take(1), states) { "2026/01/02" })!!.single()
+        assertEquals(GoodreadsBook("The \"One\", Again", listOf("Ann Lee", "Bo Ray"), "read", "2026/01/02", "Audiobook"), back)
+    }
+
     @Test fun shelf() {
         val books = listOf(book("1", "The Zebra", series = "S", part = "10"), book("2", "Apple", series = "S", part = "2"), book("3", "Middle"))
         val states = mapOf("3" to BookState("3", 5, BookStatus.PLAYING, lastPlayedAt = 4))

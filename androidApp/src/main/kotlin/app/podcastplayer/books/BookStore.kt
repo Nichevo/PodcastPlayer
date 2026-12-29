@@ -6,6 +6,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import app.podcastplayer.core.books.Book
 import app.podcastplayer.core.books.BookCatalogue
+import app.podcastplayer.core.books.BookDay
+import app.podcastplayer.core.books.BookDays
 import app.podcastplayer.core.books.BookFiles
 import app.podcastplayer.core.books.BookSeries
 import app.podcastplayer.core.books.BookServerInfo
@@ -31,6 +33,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.LocalDate
 import java.util.zip.ZipInputStream
 
 /** A book on its way from the PC: how far it is, or why it's waiting. */
@@ -53,6 +56,9 @@ data class PhoneBooks(
     val series: List<BookSeries> = emptyList(),
     val paper: Map<String, PaperMark> = emptyMap(),
     val notes: Map<String, ReadNote> = emptyMap(),
+    /** Listening here, and on the PC. */
+    val days: List<BookDay> = emptyList(),
+    val pcDays: List<BookDay> = emptyList(),
     /** Goes up when pictures arrive, so they're loaded again. */
     val covers: Int = 0,
 ) {
@@ -89,6 +95,7 @@ class BookStore(private val context: Context, private val scope: CoroutineScope)
                 _data.value = PhoneBooks(
                     loaded = true, books = books, series = list.series, notes = list.notes, paper = saved.paper, states = saved.states.associateBy { it.id }, wishes = saved.wishes,
                     have = books.filter(::complete).map { it.id }.toSet(), removeFinished = saved.removeFinished, pcAt = saved.pcAt,
+                    days = saved.days, pcDays = saved.pcDays,
                 )
             } finally {
                 ready.complete(Unit)
@@ -153,6 +160,10 @@ class BookStore(private val context: Context, private val scope: CoroutineScope)
         update { it }
     }
 
+    /** Counts listening. It's saved with the place, which comes right after. */
+    fun listened(id: String, listenedMs: Long, audioMs: Long) =
+        _data.update { it.copy(days = BookDays.add(it.days, LocalDate.now().toEpochDay(), id, listenedMs, audioMs)) }
+
     fun want(id: String, on: Boolean) {
         _data.update { it.copy(wishes = it.wishes + (id to BookWish(on, System.currentTimeMillis())), coming = if (on) it.coming else it.coming - id) }
         update { it }
@@ -176,7 +187,7 @@ class BookStore(private val context: Context, private val scope: CoroutineScope)
         scope.launch(Dispatchers.IO) {
             synchronized(saveTurn) {
                 val d = _data.value
-                saved = saved.copy(states = d.states.values.toList(), wishes = d.wishes, paper = d.paper, removeFinished = d.removeFinished, pcAt = d.pcAt)
+                saved = saved.copy(states = d.states.values.toList(), wishes = d.wishes, paper = d.paper, removeFinished = d.removeFinished, pcAt = d.pcAt, days = d.days, pcDays = d.pcDays)
                 write(savedFile, saved.toJson())
             }
         }
@@ -244,7 +255,7 @@ class BookStore(private val context: Context, private val scope: CoroutineScope)
                 }
                 val before = _data.value
                 _data.update {
-                    it.copy(states = BookSync.merge(it.states, pc.states), wishes = BookSync.mergeWishes(it.wishes, pc.wishes), paper = BookSync.mergePaper(it.paper, pc.paper), pcAt = pc.writtenAt)
+                    it.copy(states = BookSync.merge(it.states, pc.states), wishes = BookSync.mergeWishes(it.wishes, pc.wishes), paper = BookSync.mergePaper(it.paper, pc.paper), pcAt = pc.writtenAt, pcDays = BookDays.keep(it.pcDays, pc.days))
                 }
                 val after = _data.value
                 if (after != before || pc.server != saved.server) update { it.copy(server = pc.server) }
@@ -256,7 +267,7 @@ class BookStore(private val context: Context, private val scope: CoroutineScope)
             if (pc != null || d.books.isNotEmpty()) {
                 val out = BooksPhone(
                     states = d.states.values.sortedBy { it.id }, wishes = d.wishes, paper = d.paper, have = d.have,
-                    usedBytes = d.books.filter { it.id in d.have }.sumOf { it.bytes },
+                    usedBytes = d.books.filter { it.id in d.have }.sumOf { it.bytes }, days = d.days,
                 )
                 if (out != lastSent) {
                     target.write(BookFiles.PHONE, out.copy(writtenAt = System.currentTimeMillis()).toJson().toByteArray())

@@ -1,6 +1,7 @@
 package app.podcastplayer.pc.player
 
 import app.podcastplayer.core.books.Book
+import app.podcastplayer.core.books.BookMeter
 import app.podcastplayer.core.books.BookState
 import app.podcastplayer.core.books.BookStatus
 import app.podcastplayer.core.books.BookSync
@@ -42,6 +43,10 @@ class BookPlayer(
     private var wasPlaying = false
     /** The state this player last saved: a newer one came from the phone, or was set by hand. */
     private var savedAt = 0L
+    private val meter = BookMeter()
+    /** Listening that isn't written down yet: by the clock, and of the book. */
+    private var listenedMs = 0L
+    private var audioMs = 0L
 
     init {
         turn.onChange { giveWay() }
@@ -102,6 +107,7 @@ class BookPlayer(
     private fun pause() {
         val b = _now.value.book ?: return
         val was = audio.state.value.playing
+        count(false)
         audio.pause()
         if (was) {
             wasPlaying = false
@@ -170,8 +176,21 @@ class BookPlayer(
         if (audio.state.value.source != null && BookSync.nearEnd(position(), b.durationMs)) books.change(b.id) { it.finished(System.currentTimeMillis()) }
     }
 
+    private fun count(playing: Boolean) {
+        val took = meter.beat(playing, System.nanoTime() / 1_000_000)
+        listenedMs += took
+        audioMs += (took * _now.value.speed).toLong()
+    }
+
+    private fun writeDown(b: Book) {
+        if (listenedMs > 0) books.listened(b.id, listenedMs, audioMs)
+        listenedMs = 0
+        audioMs = 0
+    }
+
     private fun keep() {
         val b = _now.value.book ?: return
+        writeDown(b)
         lastSaved = System.currentTimeMillis()
         savedAt = lastSaved
         val at = position()
@@ -187,11 +206,13 @@ class BookPlayer(
     private fun tick() {
         val b = _now.value.book ?: return
         val s = audio.state.value
+        count(s.playing)
         if (s.ended && wasPlaying) {
             if (part < b.parts.lastIndex) {
                 open(b, b.partStart(part + 1), s.speed, play = true)
             } else {
                 wasPlaying = false
+                writeDown(b)
                 books.change(b.id) { it.finished(System.currentTimeMillis()) }
                 audio.close()
                 _now.value = BookNow()

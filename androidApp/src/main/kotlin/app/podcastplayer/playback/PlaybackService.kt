@@ -4,6 +4,7 @@ import app.podcastplayer.diagnostics.CrashLog
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import androidx.annotation.OptIn
@@ -38,6 +39,7 @@ import app.podcastplayer.PodcastApp
 import app.podcastplayer.books.BookSources
 import app.podcastplayer.books.BookStore
 import app.podcastplayer.books.bookId
+import app.podcastplayer.core.books.BookMeter
 import app.podcastplayer.core.books.BookShelf
 import app.podcastplayer.core.books.BookStatus
 import app.podcastplayer.core.books.BookSync
@@ -101,6 +103,8 @@ class PlaybackService : MediaLibraryService() {
     private var currentEpisodeId: Long? = null
     /** The audiobook that's loaded. Then the playlist is that book alone, and Up Next waits. */
     private var currentBookId: String? = null
+    private val bookMeter = BookMeter()
+    private var meteredBook: String? = null
     /** Where a sleep timer set to "end of chapter" stops the book. */
     private var sleepChapterEndMs = 0L
     private var pausedAt: Long = 0
@@ -424,7 +428,16 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /** Counts listening to a book: every ten seconds, and when it starts or stops. */
+    private fun countBook() {
+        val id = exo.currentMediaItem?.bookId
+        val took = bookMeter.beat(id != null && exo.isPlaying, SystemClock.elapsedRealtime())
+        if (took > 0) meteredBook?.let { books.listened(it, took, (took * exo.playbackParameters.speed).toLong()) }
+        meteredBook = id
+    }
+
     private fun saveCurrentPosition(on: CoroutineScope = scope) {
+        countBook()
         exo.currentMediaItem?.bookId?.let { id ->
             if (!heardSinceSave) return
             heardSinceSave = exo.isPlaying
@@ -710,6 +723,7 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             CrashLog.set("playing", isPlaying)
+            countBook()
             if (isPlaying) heardSinceSave = true
             updateWidgets()
         }

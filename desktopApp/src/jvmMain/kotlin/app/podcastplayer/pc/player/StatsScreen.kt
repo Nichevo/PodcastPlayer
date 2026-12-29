@@ -61,6 +61,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.podcastplayer.core.books.BookHistory
+import app.podcastplayer.core.books.BookStats
 import app.podcastplayer.core.stats.EpisodeHistory
 import app.podcastplayer.core.stats.Habits
 import app.podcastplayer.core.stats.ListeningInsights
@@ -97,10 +99,15 @@ fun StatsScreen(
     onRetry: () -> Unit = {},
     onOpenEpisode: (Long) -> Unit,
     onOpenRecap: (Int) -> Unit,
+    /** Audiobooks get a tab of their own, if there are any. */
+    books: BookHistory = BookHistory(),
+    onOpenBook: (String) -> Unit = {},
 ) {
     var kind by rememberSaveable { mutableStateOf(PeriodKind.MONTH) }
     var offset by rememberSaveable { mutableIntStateOf(0) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    val onBooks = tab == STATS_TABS.size
+    if (onBooks && books.books.isEmpty()) tab = 0
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Listening stats", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -108,7 +115,7 @@ fun StatsScreen(
             TextButton(onClick = onRetry) { Text("Refresh") }
         }
         PrimaryTabRow(selectedTabIndex = tab) {
-            STATS_TABS.forEachIndexed { i, title ->
+            (if (books.books.isEmpty()) STATS_TABS else STATS_TABS + "Books").forEachIndexed { i, title ->
                 Tab(selected = tab == i, onClick = { tab = i }, text = { Text(title, maxLines = 1) })
             }
         }
@@ -138,7 +145,10 @@ fun StatsScreen(
         val from = period.fromDay ?: stats.firstDay ?: period.toDay
         val report = remember(stats, period) { stats.report(period.fromDay, period.toDay) }
         val previous = remember(stats, period) { Periods.previous(period, stats.today)?.let { stats.report(it.fromDay, it.toDay) } }
-        val canGoBack = period.fromDay != null && (stats.firstDay ?: stats.today) < period.fromDay!!
+        val bookReport = remember(books, period, onBooks) { if (onBooks) BookStats.report(books, period, stats.zone) else null }
+        val bookPrevious = remember(books, period, onBooks) { if (onBooks) Periods.previous(period, stats.today)?.let { BookStats.report(books, it, stats.zone) } else null }
+        val firstDay = if (onBooks) BookStats.firstDay(books, stats.zone) else stats.firstDay
+        val canGoBack = period.fromDay != null && (firstDay ?: stats.today) < period.fromDay!!
 
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
@@ -168,7 +178,8 @@ fun StatsScreen(
                     }
                 }
             }
-            if (report.isEmpty) {
+            if (bookReport != null) bookItems(books, bookReport, bookPrevious, period, stats, onOpenBook)
+            else if (report.isEmpty) {
                 item {
                     Text(
                         "Nothing yet for this period. Everything you play is recorded, so stats fill in as you listen.",
@@ -414,7 +425,7 @@ private fun YearGrid(report: StatsReport, period: Period) {
 }
 
 @Composable
-private fun MonthBars(months: List<MonthTotal>, highlight: Int, currentMonth: Int) {
+internal fun MonthBars(months: List<MonthTotal>, highlight: Int, currentMonth: Int) {
     val measurer = rememberTextMeasurer()
     val strong = MaterialTheme.colorScheme.primary
     val soft = lerp(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.primary, 0.3f)
@@ -990,7 +1001,7 @@ private fun LazyListScope.episodeList(title: String, list: List<EpisodeHistory>,
 }
 
 @Composable
-private fun TileGrid(tiles: List<Pair<String, String>>) {
+internal fun TileGrid(tiles: List<Pair<String, String>>) {
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         tiles.chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1023,12 +1034,16 @@ fun SectionTitle(title: String, note: String? = null) {
 
 /** Time per day (or per week for long ranges) as bars, with the first and last dates under them. */
 @Composable
-private fun DayBars(report: StatsReport) {
-    val weekly = report.days.size > 60
+private fun DayBars(report: StatsReport) = DayBars(report.days.map { it.epochDay to it.listenedMs }, report.fromDay, report.toDay)
+
+/** [days] are days with how long was listened. */
+@Composable
+internal fun DayBars(days: List<Pair<Long, Long>>, fromDay: Long, toDay: Long) {
+    val weekly = days.size > 60
     val values: List<Long> = if (weekly) {
-        report.days.groupBy { LocalDates.weekStart(it.epochDay) }.toSortedMap().values.map { w -> w.sumOf { it.listenedMs } }
+        days.groupBy { LocalDates.weekStart(it.first) }.toSortedMap().values.map { w -> w.sumOf { it.second } }
     } else {
-        report.days.map { it.listenedMs }
+        days.map { it.second }
     }
     val max = (values.maxOrNull() ?: 0).coerceAtLeast(1)
     val bar = MaterialTheme.colorScheme.primary
@@ -1047,9 +1062,9 @@ private fun DayBars(report: StatsReport) {
             }
         }
         Row(Modifier.fillMaxWidth()) {
-            Text(shortDate(report.fromDay), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(shortDate(fromDay), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.weight(1f))
-            Text(shortDate(report.toDay), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(shortDate(toDay), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
