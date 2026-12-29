@@ -294,6 +294,27 @@ Ebooks page. A Libation library in its usual place is found by itself. The files
 - Podcasts, audiobooks and videos don't play at the same time. While a book is loaded the player bar
   and the keys are the book's; ✕ puts it away.
 
+### An audiobook of an ebook
+
+*Make an audiobook*, in an ebook's pane or under a right click, has a computer voice read it into a file. It's
+there for EPUB books in English without copy protection that have no recording yet, and nothing is made without asking.
+
+- You choose the voice (six, each with a sample) and the chapters. Covers, contents, notes, indexes and
+  the like start without a tick.
+- The voice is [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0), run by
+  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0). They aren't in the installer: 360 MB is fetched from
+  sherpa-onnx's releases the first time, checked against known SHA-256 sums, and kept in `models\read-aloud`.
+  The book itself is sent nowhere.
+- It runs on the processor, not the graphics card, with half of its cores, in a second process without a window
+  (`PodcastPlayer.exe --read-aloud <folder>`). Pause or close the app at any time: finished chapters
+  are kept in `audiobooks-in-the-making`, and it goes on with the chapter it was in.
+- Before it's said, numbers, dates, money, abbreviations and Roman numerals are written out
+  (`Spoken.kt` in `shared`), and footnote numbers are left out.
+- The finished book, an `.m4b` with chapters and cover, goes in `Audiobooks made by PodcastPlayer` in your user
+  folder. That becomes one of the book folders, so it's on the Audiobooks page and can go to the phone like any other.
+  Its narrator is the voice's name and "a computer voice".
+- Every build reads a few lines aloud on Windows, to see that all of this works there.
+
 ## Library, Ebooks and Read next
 
 **Library** shows every book in any form, one line per book. **Ebooks** is the same page with only

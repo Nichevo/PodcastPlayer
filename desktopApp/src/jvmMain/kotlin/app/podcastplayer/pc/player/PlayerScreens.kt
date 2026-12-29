@@ -276,7 +276,7 @@ fun PlayerApp(
         if (opened?.key == o.key) opened = o.copy(audioUrl = fe.audioUrl, artworkUrl = o.artworkUrl ?: fe.imageUrl)
     }
 
-    val shelfDesk = remember { ShelfDesk(desk.shelves, desk.room) }
+    val shelfDesk = remember { ShelfDesk(desk.shelves, desk.room, desk.maker) }
     val actions = remember(lib, player, videos, videoServer, sync) {
         EpisodeActions(lib, player, videos, videoServer, sync, select = { select(it) },
             openShow = { feed -> lib.data.value.podcasts.firstOrNull { it.feedUrl == feed }?.let { podcast = it; tab = Tab.PODCASTS } })

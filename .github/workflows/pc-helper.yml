@@ -135,6 +135,31 @@ jobs:
           compression-level: 0
           retention-days: 30
 
+      # The voice that makes audiobooks isn't in the app: it's fetched and run beside it. Only here is
+      # that tried on Windows, with the finished program.
+      - name: Read a few lines aloud
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $app = Get-ChildItem desktopApp/build/compose/binaries/main-release/app -Directory | Select-Object -First 1
+          $env:LOCALAPPDATA = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/read aloud"
+          New-Item -ItemType Directory -Force voice-trial | Out-Null
+          $out = Join-Path (Resolve-Path voice-trial) "lines.m4b"
+          $p = Start-Process (Join-Path $app.FullName "PodcastPlayer.exe") "--read-aloud-trial `"$out`"" -PassThru
+          if (-not $p.WaitForExit(420000)) { $p.Kill($true) }
+          Get-Content "$out.txt" | Select-Object -Last 40
+          if (-not (Test-Path $out)) { exit 1 }
+          & (Join-Path $app.FullName "tools/ffprobe.exe") -v error -show_format -show_chapters $out
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: voice-trial
+          path: voice-trial
+          if-no-files-found: ignore
+          retention-days: 7
+
       # The real app, updated for real, with this machine standing in for GitHub.
       - name: Try an update
         shell: pwsh
