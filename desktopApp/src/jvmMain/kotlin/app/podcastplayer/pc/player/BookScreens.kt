@@ -81,13 +81,10 @@ import app.podcastplayer.core.export.HtmlText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.awt.FileDialog
-import java.awt.Frame
 import java.io.File
 import java.net.URI
 import java.time.LocalDate
 import java.util.Locale
-import javax.swing.JFileChooser
 
 private val Border = Color(0xFFE6E3F5)
 private val Red = Color(0xFFB3261E)
@@ -223,8 +220,8 @@ fun BooksPage(desk: BookDesk, dropbox: Boolean) {
             PageTop("Audiobooks", query, { desk.query = it }, "Search titles, authors, narrators and series") {
                 fun fromGoodreads() {
                     problem = null; said = null
-                    val file = pickCsv() ?: return
                     scope.launch {
+                        val file = FileWindows.file("Goodreads export (.csv)") ?: return@launch
                         val found = withContext(Dispatchers.IO) { runCatching { Goodreads.parse(file.readText()) }.getOrNull() }
                         if (found == null) problem = "That isn't a Goodreads export. On goodreads.com: My Books, Import and export, Export Library."
                         else {
@@ -238,13 +235,15 @@ fun BooksPage(desk: BookDesk, dropbox: Boolean) {
                     problem = null; said = null
                     val list = books.notOnGoodreads()
                     if (list.isEmpty()) { said = "Every finished book here is on your Goodreads \"read\" shelf already."; return }
-                    val file = saveCsv() ?: return
-                    runCatching { file.writeText(books.goodreadsFile(list)) }
-                        .onSuccess {
-                            said = "${list.size} finished ${if (list.size == 1) "book" else "books"} written to ${file.name}. On goodreads.com: My Books, Import and export, choose the file." +
-                                if (books.goodreadsKnown) " Ones already on your \"read\" shelf were left out." else ""
-                        }
-                        .onFailure { problem = "Couldn't write the file: ${it.message}" }
+                    scope.launch {
+                        val file = FileWindows.save("Save the file for Goodreads", "books-for-goodreads.csv") ?: return@launch
+                        runCatching { file.writeText(books.goodreadsFile(list)) }
+                            .onSuccess {
+                                said = "${list.size} finished ${if (list.size == 1) "book" else "books"} written to ${file.name}. On goodreads.com: My Books, Import and export, choose the file." +
+                                    if (books.goodreadsKnown) " Ones already on your \"read\" shelf were left out." else ""
+                            }
+                            .onFailure { problem = "Couldn't write the file: ${it.message}" }
+                    }
                 }
                 Box {
                     OutlinedButton(onClick = { goodreadsMenu = true }) { Text("Goodreads ▾") }
@@ -370,6 +369,8 @@ private fun ChosenBar(desk: BookDesk, d: BooksData, chosen: Set<String>, shown: 
 @Composable
 internal fun BookFolders(books: Books, shelves: Shelves, d: BooksData, onClose: () -> Unit) {
     val shelf by shelves.data.collectAsState()
+    val scope = rememberCoroutineScope()
+    var choosing by remember { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().padding(top = 12.dp).background(Color.White, RoundedCornerShape(12.dp)).border(1.dp, Border, RoundedCornerShape(12.dp)).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -408,26 +409,14 @@ internal fun BookFolders(books: Books, shelves: Shelves, d: BooksData, onClose: 
         }
         if (d.locked > 0) Text("${d.locked} Audible ${if (d.locked == 1) "file is" else "files are"} still locked (.aax, .aaxc) and can't be played here.", color = Quiet, fontSize = 12.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { pickFolder()?.let { books.addFolder(it) } }) { Text("Add a folder") }
+            Button(
+                onClick = { choosing = true; scope.launch { try { FileWindows.folder("Folder with books")?.let(books::addFolder) } finally { choosing = false } } },
+                enabled = !choosing,
+            ) { Text("Add a folder") }
             OutlinedButton(onClick = { books.rescan() }) { Text("Check all now") }
             if (books.folders().isNotEmpty()) TextButton(onClick = onClose) { Text("Close") }
         }
     }
-}
-
-private fun pickFolder(): File? {
-    val c = JFileChooser().apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY; dialogTitle = "Folder with books" }
-    return if (c.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) c.selectedFile else null
-}
-
-internal fun pickCsv(title: String = "Goodreads export (.csv)", files: String = "*.csv"): File? {
-    val f = FileDialog(null as Frame?, title, FileDialog.LOAD).apply { file = files; isVisible = true }
-    return f.file?.let { File(f.directory, it) }
-}
-
-internal fun saveCsv(title: String = "Save the file for Goodreads", name: String = "books-for-goodreads.csv"): File? {
-    val f = FileDialog(null as Frame?, title, FileDialog.SAVE).apply { file = name; isVisible = true }
-    return f.file?.let { File(f.directory, if (it.lowercase().endsWith(".csv")) it else "$it.csv") }
 }
 
 /** The books found on the Goodreads "read" shelf: nothing is marked until it's confirmed here. */

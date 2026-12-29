@@ -288,10 +288,10 @@ fun LibraryPage(books: Books, desk: ShelfDesk, ebooks: Boolean, onListen: (Strin
     LaunchedEffect(view, query) { if (last != view to query) { last = view to query; desk.list.scrollToItem(0); desk.grid.scrollToItem(0) } }
     val picked = desk.picked?.let { id -> d.books.firstOrNull { it.id == id || id in it.keys } }
 
-    fun bring(title: String, take: (String) -> String?, wrong: String, files: String = "*.csv") {
+    fun bring(title: String, take: (String) -> String?, wrong: String, kind: FileKind = FileKind.CSV) {
         said = null; problem = null
-        val file = pickCsv(title, files) ?: return
         scope.launch {
+            val file = FileWindows.file(title, kind) ?: return@launch
             val done = withContext(Dispatchers.IO) { runCatching { take(file.readText()) }.getOrNull() }
             if (done == null) problem = wrong else said = done
         }
@@ -301,7 +301,7 @@ fun LibraryPage(books: Books, desk: ShelfDesk, ebooks: Boolean, onListen: (Strin
     }, "That isn't a Goodreads export. On goodreads.com: My Books, Import and export, Export Library.")
     fun list(form: BookForm, name: String) = bring("List of $name books (.csv)", { t -> shelves.addList(t, form)?.let { "$it books read from the list." } }, "That list has no \"Title\" column. It should be a .csv with Title and Author, and Bought and ISBN if you have them.")
 
-    fun amazonPage() = bring("Saved Amazon page (.html)", shelves::addAmazon, "No books found on that page. Scroll to its end before saving it, and save it as a complete web page (.html).", "*.html;*.htm")
+    fun amazonPage() = bring("Saved Amazon page (.html)", shelves::addAmazon, "No books found on that page. Scroll to its end before saving it, and save it as a complete web page (.html).", FileKind.PAGE)
 
     Row(Modifier.fillMaxSize()) {
         if (prefs.libraryFilters) Filters(desk, page.facets, view, Facet.entries.filter { !(ebooks && it == Facet.COPY) }, ::change)
@@ -317,7 +317,8 @@ fun LibraryPage(books: Books, desk: ShelfDesk, ebooks: Boolean, onListen: (Strin
                         item("Kindle books, from a list (.csv)") { list(BookForm.KINDLE, "Kindle") }
                         item("Paper books, from a list (.csv)") { list(BookForm.PAPER, "paper") }
                         item("Save the library as a spreadsheet") {
-                            saveCsv("Save the library", "my-books.csv")?.let { f ->
+                            scope.launch {
+                                val f = FileWindows.save("Save the library", "my-books.csv") ?: return@launch
                                 runCatching { f.writeText(LibraryFiles.export(all)) }.onSuccess { said = "${all.size} books written to ${f.name}." }.onFailure { problem = "Couldn't write the file: ${it.message}" }
                             }
                         }
@@ -805,6 +806,7 @@ private fun Dates(shelves: Shelves, b: LibraryBook) {
 /** One list of what to read next, whether you have it or still have to buy it. */
 @Composable
 fun ReadNextPage(desk: ShelfDesk, onListen: (String) -> Unit, onOpen: (LibraryBook) -> Unit) {
+    val scope = rememberCoroutineScope()
     val shelves = desk.shelves
     val d by shelves.data.collectAsState()
     var said by remember { mutableStateOf<String?>(null) }
@@ -849,7 +851,8 @@ fun ReadNextPage(desk: ShelfDesk, onListen: (String) -> Unit, onOpen: (LibraryBo
             if (page.rows.size < all.size) Text("${page.rows.size} of ${all.size}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp))
             Pill("Add a list (.csv)", false) {
                 said = null
-                pickCsv("List of books to read (.csv)")?.let { f ->
+                scope.launch {
+                    val f = FileWindows.file("List of books to read (.csv)") ?: return@launch
                     said = runCatching { app.podcastplayer.core.books.LibraryFiles.wanted(f.readText()) }.getOrNull()?.let { l -> "${l.size} books in the list, ${shelves.addWanted(l)} new here. Ones you've read are left off." }
                         ?: "That list has no \"Title\" column. It should be a .csv with Title and Author, and Note, Link and When (Next or Later) if you have them."
                 }

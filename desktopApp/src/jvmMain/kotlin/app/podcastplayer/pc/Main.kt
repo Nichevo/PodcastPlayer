@@ -77,6 +77,7 @@ import app.podcastplayer.pc.player.ReadingRoom
 import app.podcastplayer.pc.player.Reciter
 import app.podcastplayer.pc.player.Shelves
 import app.podcastplayer.pc.player.Discover
+import app.podcastplayer.pc.player.FileWindows
 import app.podcastplayer.pc.player.Library
 import app.podcastplayer.pc.player.Picker
 import app.podcastplayer.pc.player.Prefs
@@ -136,6 +137,7 @@ fun main(args: Array<String>) = when (args.firstOrNull()) {
     // A second copy that reads a book aloud into a file, for the first one.
     Reciter.WORD -> Reciter.run(File(args[1]))
     BookMaker.TRIAL -> BookMaker.trial(File(args[1]), Reader.valueOf(args.getOrElse(2) { "EMMA" }))
+    FileWindows.TRIAL -> FileWindows.trial(File(args[1]))
     else -> if (OnlyCopy.claim()) runApp() else Unit
 }
 

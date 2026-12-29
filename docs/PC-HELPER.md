@@ -58,7 +58,8 @@ off), and shows **New version** in the side menu. Nothing is installed without a
 - The version it replaced stays beside it as `PodcastPlayer-previous` until the next update.
 
 The build runs the real app on Windows through a good update, a slow one and a broken one
-(`desktopApp/update-trial`), with a stand-in for GitHub on the same machine.
+(`desktopApp/update-trial`), with a stand-in for GitHub on the same machine. It also picks a folder and
+files there through Windows' own windows (`FileWindows.kt`).
 
 ## How the phone and the PC talk
 
