@@ -32,7 +32,7 @@ class MainActivity : ComponentActivity() {
                 while (true) {
                     app.store.sync(applicationContext)
                     // The PC looks every minute: with something on its way there, so does the phone.
-                    withTimeoutOrNull(if (app.store.waiting.value.isNotEmpty() || !app.store.hasLibrary) 40_000L else 5 * 60_000L) { app.changed.receive() }?.let { delay(1_500) }
+                    withTimeoutOrNull(if (app.store.waiting.value.isNotEmpty() || app.store.books.coming.value.isNotEmpty() || !app.store.hasLibrary) 40_000L else 5 * 60_000L) { app.changed.receive() }?.let { delay(1_500) }
                 }
             }
         }

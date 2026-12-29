@@ -8,6 +8,7 @@ on:
     paths:
       - "desktopApp/**"
       - "shared/**"
+      - "readerUi/**"
       - "gradle/**"
       - ".github/workflows/pc-helper.yml"
   workflow_dispatch:

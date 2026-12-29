@@ -1,0 +1,267 @@
+package app.podcastplayer.reader
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.text.font.FontFamily
+import app.podcastplayer.core.reader.Block
+import app.podcastplayer.core.reader.BookReading
+import app.podcastplayer.core.reader.Epub
+import app.podcastplayer.core.reader.Found
+import app.podcastplayer.core.reader.Mark
+import app.podcastplayer.core.reader.Part
+import app.podcastplayer.core.reader.Place
+import app.podcastplayer.core.reader.ReaderLook
+import app.podcastplayer.core.reader.ReadingPace
+import app.podcastplayer.core.reader.TocLine
+
+/** What the reader needs from the device it runs on. */
+interface ReaderHost {
+    /** "PC" or "phone". */
+    val device: String
+    val touch: Boolean
+    fun font(f: ReaderLook.Font): FontFamily
+    /** A picture, no larger than needed. */
+    fun picture(bytes: ByteArray, width: Int, height: Int): ImageBitmap?
+    fun copy(text: String)
+    fun browse(url: String)
+    /** Fetches a page of text from the web, or null. Not on the screen's thread. */
+    fun fetch(url: String): String?
+    fun today(): String
+    fun now(): Long = System.currentTimeMillis()
+}
+
+/** Words picked with the finger or mouse. */
+data class Selected(val part: Int, val from: Int, val to: Int)
+
+/** An open book: where you are, and what's on the screen. The same on Windows and the phone. */
+class Reader(val book: Epub, val id: String, val title: String, start: BookReading, pace: ReadingPace, private val host: ReaderHost, private val started: () -> Unit = {}, private val keep: (BookReading, ReadingPace) -> Unit) {
+    var reading by mutableStateOf(start.copy(title = title, author = start.author.ifEmpty { book.author })); private set
+    var pace by mutableStateOf(pace); private set
+    var place by mutableStateOf(start.place.let { if (it.part in book.spine.indices) it else Place() }); private set
+    /** Where you were before a jump. */
+    var back by mutableStateOf<List<Place>>(emptyList()); private set
+    var selected by mutableStateOf<Selected?>(null)
+    /** The words last searched for. */
+    var searched = ""
+    /** What was looked for, marked on its page. */
+    var found by mutableStateOf<Found?>(null)
+    /** Past the last page. */
+    var ended by mutableStateOf(false)
+    /** The other device got to another place while this book was open here. */
+    var elsewhere by mutableStateOf<BookReading?>(null)
+
+    /** The parts that are measured, for the pages as they look now. */
+    class Set(val shape: PageShape) { val parts = mutableStateMapOf<Int, Laid>() }
+    var set by mutableStateOf<Set?>(null)
+    var two = false
+    /** Which way it was going, to step over empty pages. */
+    var way = 1; private set
+    private var since = host.now()
+
+    fun laid(part: Int = place.part): Laid? = set?.parts?.get(part)
+
+    /** The first page on the screen. */
+    fun page(l: Laid, at: Int = place.at): Int = l.page(at).let { if (two) it - it % 2 else it }
+
+    /** The place a turn leads to, or null at the ends. */
+    fun next(dir: Int): Place? {
+        val l = laid()
+        if (l != null) {
+            val p = page(l)
+            val step = if (two) 2 else 1
+            if (dir > 0 && p + step <= l.pages.lastIndex) return Place(place.part, l.pages[p + step].start)
+            if (dir < 0 && p > 0) return Place(place.part, l.pages[maxOf(p - step, 0)].start)
+        }
+        val part = place.part + dir
+        if (part !in book.spine.indices) return null
+        return Place(part, if (dir > 0) 0 else laid(part)?.let { it.pages[page(it, Int.MAX_VALUE)].start } ?: Int.MAX_VALUE)
+    }
+
+    fun turn(dir: Int) {
+        if (ended) { if (dir < 0) ended = false; return }
+        val to = next(dir)
+        val l = laid()
+        if (dir > 0 && l != null) { val p = page(l); count(l.pages[minOf(p + if (two) 1 else 0, l.pages.lastIndex)].end - l.pages[p].start) } else since = host.now()
+        if (to == null) { if (dir > 0) end(); return }
+        way = dir
+        put(to)
+    }
+
+    private fun end() { ended = true; if (reading.finishedAt == null) change { it.copy(finishedAt = host.now(), far = 1.0) } }
+
+    /** Counts [letters] as read since the page came up. */
+    fun count(letters: Int) {
+        val ms = host.now() - since
+        since = host.now()
+        if (letters <= 0 || ms < 1_500) return
+        pace = pace.page(letters, ms)
+        change { it.read(host.today(), minOf(ms, 5 * 60_000L) / 1000, letters.toLong()) }
+        // A few pages in, it's a book you're reading, not one you glanced at.
+        if (counted < STARTED && counted + letters >= STARTED) started()
+        counted += letters
+    }
+
+    private var counted = 0
+
+    /** The screen was off or the window away: that time wasn't reading. */
+    fun resume() { since = host.now() }
+
+    fun put(p: Place) {
+        if (p == place) return
+        place = p
+        selected = null
+        ended = false
+        note()
+    }
+
+    /** Remembers where you are. Opening a book isn't reading on: the other device may have got further. */
+    fun note(stay: Boolean = false) {
+        if (place.at == Int.MAX_VALUE) return
+        val far = far(place)
+        if (stay || place != reading.place) change { it.copy(place = place, far = far, at = host.now(), on = host.device) } else if (far != reading.far) change { it.copy(far = far) }
+    }
+
+    fun far(p: Place): Double = book.progress(p, laid(p.part)?.part?.length ?: 0)
+
+    /** Goes somewhere else in the book, with a way back. */
+    fun jump(p: Place) {
+        if (p == place) return
+        back = (back + place).takeLast(20)
+        way = 1
+        since = host.now()
+        put(p)
+    }
+    fun goBack() { val p = back.lastOrNull() ?: return; back = back.dropLast(1); since = host.now(); put(p) }
+    fun forgetBack() { back = emptyList() }
+
+    /** Goes to a link inside the book. False when it isn't there. Reads the part: not on the screen's thread for a large one. */
+    fun find(target: String): Place? {
+        val part = book.spine.indexOf(target.substringBefore('#')).takeIf { it >= 0 } ?: return null
+        val name = target.substringAfter('#', "")
+        return Place(part, if (name.isEmpty()) 0 else (laid(part)?.part ?: book.part(part)).ids[name] ?: 0)
+    }
+
+    /** What a tap on a note's number shows, or null when it isn't a short note. */
+    fun note(target: String): String? {
+        val index = book.spine.indexOf(target.substringBefore('#')).takeIf { it >= 0 } ?: return null
+        val name = target.substringAfter('#', "").ifEmpty { return null }
+        val part = laid(index)?.part ?: book.part(index)
+        part.notes[name]?.let { return it }
+        val at = part.ids[name] ?: return null
+        val first = part.block(at)
+        val out = StringBuilder()
+        // Until the next note starts.
+        val others = part.ids.values.filter { it > at }.minOrNull() ?: Int.MAX_VALUE
+        for (i in first..part.blocks.lastIndex) {
+            val b = part.blocks[i]
+            if (i > first && (b.at >= others || b.kind != Block.Kind.TEXT || out.length > 400)) break
+            if (b.text.isNotBlank()) { if (out.isNotEmpty()) out.append("\n"); out.append(b.text) }
+        }
+        return out.toString().take(1500).ifBlank { null }
+    }
+
+    // Chapters
+
+    /** The line of the contents that [p] falls under. */
+    fun chapter(p: Place = place): TocLine? = book.toc.filter { it.part < p.part || it.part == p.part && start(it) <= p.at }.maxWithOrNull(compareBy({ it.part }, { start(it) }))
+    /** How far in the book a line of the contents starts; for a part that isn't open, where the part does. */
+    fun far(t: TocLine): Double = far(Place(t.part, start(t)))
+    private fun start(t: TocLine): Int = t.target.substringAfter('#', "").let { n -> if (n.isEmpty()) 0 else laid(t.part)?.part?.ids?.get(n) ?: 0 }
+
+    /** Where the chapter you're in ends, within this part. */
+    private fun chapterEnd(l: Laid): Int = book.toc.filter { it.part == place.part && it.depth <= (chapter()?.depth ?: 0) }.map { start(it) }.filter { it > place.at }.minOrNull() ?: l.part.length
+
+    /** Pages after this one until the chapter ends. */
+    fun pagesLeft(l: Laid): Int { val end = chapterEnd(l); val last = if (end >= l.part.length) l.pages.lastIndex else l.page(end).let { if (l.pages[it].start == end) it - 1 else it }; return (last - page(l) - if (two) 1 else 0).coerceAtLeast(0) }
+    fun minutesLeft(l: Laid): Int = pace.minutes((chapterEnd(l) - place.at).coerceAtLeast(0).toLong())
+
+    private val seen = HashMap<Int, Int>()
+    /** For the whole book: the parts you were in tell how many letters go in a byte. */
+    fun bookMinutesLeft(l: Laid): Int {
+        seen[place.part] = l.part.length
+        val share = seen.keys.sumOf { book.share(it) }
+        val perShare = if (seen.values.sum() > 20_000 || share > .05) seen.values.sum() / share else book.letters.toDouble()
+        return pace.minutes(((1 - far(place)) * perShare).toLong().coerceIn(0, 20_000_000))
+    }
+
+    // Marks
+
+    private fun change(block: (BookReading) -> BookReading) { reading = block(reading); keep(reading, pace) }
+
+    /** Takes over what came from the other device. */
+    fun arrived(b: BookReading) {
+        // Newer than what was known when the book was opened: you read on there since.
+        if (b.at > known && b.on != host.device && kotlin.math.abs(b.far - far(place)) > .0005) elsewhere = b
+        known = maxOf(known, b.at)
+        val new = reading.plus(b).copy(place = reading.place, far = reading.far, at = reading.at, on = reading.on)
+        if (new != reading) change { new }
+    }
+    private var known = start.at
+
+    val marks: List<Mark> get() = reading.shown
+
+    /** The bookmark on the pages that are shown. */
+    fun bookmark(l: Laid): Mark? { val (a, b) = shown(l); return marks.firstOrNull { it.kind == Mark.Kind.BOOKMARK && it.part == place.part && it.from in a..<b } }
+    private fun shown(l: Laid): Pair<Int, Int> { val p = page(l); return place.at.coerceAtMost(l.pages[p].start) to maxOf(l.pages.getOrNull(p + if (two) 2 else 1)?.start ?: (l.part.length + 1), place.at + 1) }
+
+    fun toggleBookmark(l: Laid) {
+        val old = bookmark(l)
+        if (old != null) return remove(old)
+        val from = if (place.at == Int.MAX_VALUE) l.pages.last().start else place.at
+        val text = l.part.text.let { it.substring(minOf(from, it.length), minOf(from + 140, it.length)) }.replace('\uFFFC', ' ').replace('\n', ' ').trim()
+        add(Mark(newId(), place.part, from, text = text, far = far(Place(place.part, from)), made = host.now()))
+    }
+    fun highlight(s: Selected, kind: Mark.Kind, note: String = ""): Mark? {
+        val text = laid(s.part)?.part?.text?.substring(s.from, s.to) ?: return null
+        // The same words again: another colour, not a second mark.
+        val old = marks.firstOrNull { it.kind != Mark.Kind.BOOKMARK && it.part == s.part && it.from == s.from && it.to == s.to }
+        val m = old?.copy(kind = kind, at = host.now()) ?: Mark(newId(), s.part, s.from, s.to, kind, text, note, far(Place(s.part, s.from)), host.now())
+        add(m)
+        return m
+    }
+    fun add(m: Mark) = change { it.with(m) }
+    fun edit(m: Mark, block: (Mark) -> Mark) = add(block(m).copy(at = host.now()))
+    fun remove(m: Mark) = edit(m) { it.copy(off = true) }
+    private fun newId() = host.now().toString(36) + (100..999).random()
+
+    /** Bookmarks, highlights and notes as text. */
+    fun marksText(): String = buildString {
+        append(title); if (reading.author.isNotBlank()) append(" by ").append(reading.author); append("\n")
+        marks.forEach { m ->
+            append("\n").append((m.far * 100).toInt()).append("%: ")
+            append(if (m.kind == Mark.Kind.BOOKMARK) "Bookmark, ${m.text.take(60)}…" else "“${m.text}”").append("\n")
+            if (m.note.isNotBlank()) append("Note: ").append(m.note).append("\n")
+        }
+    }
+
+    // One long page
+
+    /** How far the long page is moved, for the place it belongs to. */
+    var down by mutableFloatStateOf(0f); private set
+    private var downAt: Place? = null
+    /** Other letters make another length. */
+    private var downOf: Laid? = null
+    fun settleDown(l: Laid) { if (downAt != place || downOf !== l) { down = l.down(minOf(place.at, l.part.length)); downAt = place; downOf = l } }
+    fun scroll(by: Float, height: Float, gap: Float) {
+        var l = laid() ?: return
+        settleDown(l)
+        var part = place.part
+        var y = down + by
+        while (y >= l.height + gap) { val n = laid(part + 1) ?: break; y -= l.height + gap; part++; l = n }
+        while (y < 0) { val n = laid(part - 1); if (n == null) { y = 0f; break }; part--; l = n; y += l.height + gap }
+        if (laid(part + 1) == null) { val most = maxOf(0f, l.height + gap * 2 - height); if (y > most) { if (part == book.spine.lastIndex && by > 0 && !ended && y - most > height * .02f) end(); y = most } }
+        val to = Place(part, l.letter(y))
+        if (by > 0) { val letters = (if (to.part == place.part) to.at - place.at else l.part.length); if (host.now() - since > 8_000 || letters > 900) { scrolled += letters; count(scrolled); scrolled = 0 } else scrolled += letters }
+        down = y
+        downAt = to
+        downOf = l
+        put(to)
+    }
+    private var scrolled = 0
+
+    private companion object { const val STARTED = 4_000 }
+}

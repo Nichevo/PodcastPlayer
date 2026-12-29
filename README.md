@@ -78,8 +78,22 @@ platforms can reuse the core later.
   Library. It asks when it isn't sure which book it is, and you can change anything by hand.
 - **Kindle**: Amazon has no way in for other apps, so you save your Kindle library or wish list as a web page and the app reads that.
 - **Ebooks** has a page of its own, from the same folders as the audiobooks: EPUB, PDF and Kindle
-  files. They open in the program Windows has for them. See
+  files. EPUBs open in the app's own reader, the others in the program Windows has for them. See
   [docs/PC-HELPER.md](docs/PC-HELPER.md#library-ebooks-and-read-next).
+
+## Reading (PC app and books app)
+
+One reader, the same on the PC and the phone (`readerUi`, with the parts that need no screen in `shared`).
+
+- One page or two side by side (your choice on a wide or unfolded screen), or scrolling. Letter, size,
+  spacing, margins, justified lines, and white, cream, sepia or dark paper.
+- Contents, search in the whole book, bookmarks, highlights in four colours, notes, footnotes in
+  place, words looked up in Wiktionary, pictures full size, and a way back after every jump.
+- Pages and time left in the chapter and the book, from how fast you read.
+- **Your place, bookmarks, highlights and notes are the same on both.** If you read on elsewhere, it
+  asks before it goes there. A book you start is set to Reading, and at the end you give it stars.
+- **Books get to the phone** from the PC over your home Wi-Fi: *Send to the phone* on the PC, or *Get it from the PC* on the phone.
+- EPUB without copy protection for now; PDFs come later.
 
 ## The books app (Android, on its own)
 
@@ -93,7 +107,8 @@ A second, separate app, **Books**, has the same library on the phone, and works 
   status, readings, stars, review and the rest of its series.
 - It connects through the PodcastPlayer app on the same phone (Dropbox, under Backup & export), or by itself.
 
-Both apps are made by the same build: `books-release-apk` is this one. Reading books in it isn't there yet.
+Both apps are made by the same build: `books-release-apk` is this one. Fonts in the reader: Literata and Atkinson
+Hyperlegible, both under the SIL Open Font License (texts in `readerUi/assets/fonts`).
 
 ## Guests and episode details
 

@@ -54,6 +54,9 @@ data class About(val id: String?, val title: String, val author: String, val isb
  * checking a book works without a connection. Changes go to the PC when there is one.
  */
 class LibraryStore(private val dir: File, scope: CoroutineScope, private val now: () -> Long = System::currentTimeMillis, private val today: () -> LocalDate = LocalDate::now, private val onChange: () -> Unit = {}) {
+    /** The book files and where you are in them. */
+    val books = PhoneBooks(dir, scope, now) { onChange() }
+
     private val libraryFile = File(dir, "library.json")
     private val headFile = File(dir, "library-pc.json")
     private val changesFile = File(dir, "changes.json")
@@ -130,7 +133,7 @@ class LibraryStore(private val dir: File, scope: CoroutineScope, private val now
             _sync.update { it.copy(busy = true) }
             val login = Logins.find(context)
             if (login == null) { _sync.update { it.copy(busy = false, connected = false, problem = null) }; return@withContext false }
-            val e = runCatching { sync(Dropbox(login).let { d -> Box(d::readText, d::download, d::write) }) }.exceptionOrNull()
+            val e = runCatching { val box = Dropbox(login).let { d -> Box(d::readText, d::download, d::write) }; books.sync(box.read, box.write); sync(box) }.exceptionOrNull()
             if (e != null) Log.w("Books", "sync", e)
             val problem = when (e) {
                 null -> null

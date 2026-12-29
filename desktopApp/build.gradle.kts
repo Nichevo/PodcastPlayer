@@ -15,6 +15,8 @@ kotlin {
         compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
     }
     sourceSets {
+        // The ebook reader is the same code as in the books app.
+        jvmMain { kotlin.srcDir(rootDir.resolve("readerUi/src")); resources.srcDir(rootDir.resolve("readerUi/assets")) }
         jvmMain.dependencies {
             implementation(project(":shared"))
             implementation(compose.desktop.currentOs)

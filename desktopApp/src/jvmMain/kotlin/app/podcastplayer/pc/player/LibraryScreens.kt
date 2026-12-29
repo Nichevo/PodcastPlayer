@@ -106,7 +106,7 @@ private val AmberSoft = Color(0xFFFFF1DA)
 fun isEbook(b: LibraryBook): Boolean = b.forms.any { it == BookForm.EPUB || it == BookForm.PDF || it == BookForm.KINDLE }
 
 /** The Library, Ebooks and Read next pages as they were left. */
-class ShelfDesk(val shelves: Shelves) {
+class ShelfDesk(val shelves: Shelves, val room: ReadingRoom) {
     var query by mutableStateOf("")
     var picked by mutableStateOf<String?>(null)
     /** Books picked to do something with together; null when that's not going on. */
@@ -122,17 +122,21 @@ class ShelfDesk(val shelves: Shelves) {
 
     fun choose(id: String) { chosen = chosen.orEmpty().let { if (id in it) it - id else it + id } }
 
-    fun open(b: LibraryBook): String? {
+    /** Opens a book: here when it's an EPUB, otherwise, or with [elsewhere], in the program Windows has for it. */
+    fun open(b: LibraryBook, elsewhere: Boolean = false): String? {
         val e = b.opens ?: return "There's no file of it that opens here."
         val f = shelves.file(e)?.takeIf { it.exists() } ?: return "Its file isn't there now."
+        if (e.form == BookForm.EPUB && !elsewhere) { room.read(b, e, f); return null }
         return runCatching { java.awt.Desktop.getDesktop().open(f) }.exceptionOrNull()?.let { "Windows has no program for .${f.extension} files yet." }
     }
 
     fun openFolder(b: LibraryBook) { shelves.files(b).firstOrNull { it.exists() }?.parentFile?.let { runCatching { java.awt.Desktop.getDesktop().open(it) } } }
 
     fun menu(b: LibraryBook): List<ContextMenuItem> = buildList {
-        if (b.opens != null) add(ContextMenuItem("Open") { open(b) })
+        if (b.opens != null) add(ContextMenuItem(openWord(b)) { open(b) })
+        if (b.opens?.form == BookForm.EPUB) add(ContextMenuItem("Open in another program") { open(b, elsewhere = true) })
         add(ContextMenuItem("Put on Read next") { shelves.addNext(listOf(FoundBook(b.title, b.author, book = b)), later = false) })
+        if (room.phoneFile(b) != null) add(ContextMenuItem("Send to the phone") { room.send(b) })
         ReadStatus.entries.filter { it != b.status }.forEach { s -> add(ContextMenuItem(action(s)) { shelves.setStatus(listOf(b), s) }) }
         add(ContextMenuItem(if (BookForm.PAPER in b.forms) "I don't have it on paper" else "I have it on paper") { shelves.setForm(listOf(b), BookForm.PAPER, BookForm.PAPER !in b.forms) })
         if (b.ebooks.none { it.form == BookForm.KINDLE }) add(ContextMenuItem(if (BookForm.KINDLE in b.forms) "I don't have it on Kindle" else "I have it on Kindle") { shelves.setForm(listOf(b), BookForm.KINDLE, BookForm.KINDLE !in b.forms) })
@@ -141,6 +145,8 @@ class ShelfDesk(val shelves: Shelves) {
         if (b.ebooks.isNotEmpty() || b.audio.isNotEmpty()) add(ContextMenuItem("Open its folder") { openFolder(b) })
     }
 }
+
+private fun openWord(b: LibraryBook) = if (b.opens?.form == BookForm.EPUB) "Read" else "Open"
 
 private fun action(s: ReadStatus) = when (s) { ReadStatus.UNREAD -> "Mark as not read"; ReadStatus.READING -> "I'm reading it now"; ReadStatus.READ -> "Mark as read" }
 
@@ -579,11 +585,12 @@ private fun Pane(desk: ShelfDesk, b: LibraryBook, d: ShelvesData, onListen: (Str
             Text("✕", color = Quiet, modifier = Modifier.clickable { desk.picked = null }.padding(4.dp))
         }
         FlowRow(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (b.opens != null) Button(onClick = { problem = desk.open(b) }) { Text("Open") }
+            if (b.opens != null) Button(onClick = { problem = desk.open(b) }) { Text(openWord(b)) }
             b.audio.firstOrNull()?.let { a -> OutlinedButton(onClick = { onListen(a.id) }) { Text("Audiobook") } }
             if (d.next.none { it.second?.id == b.id }) OutlinedButton(onClick = { shelves.addNext(listOf(FoundBook(b.title, b.author, book = b)), later = false) }) { Text("Read next") }
         }
         problem?.let { Text(it, color = Red, fontSize = 12.sp) }
+        desk.room.phoneFile(b)?.let { e -> OnPhone(desk.room, b, e.id) }
         if (b.opens == null && BookForm.KINDLE in b.forms) Text(if (b.ebooks.any { it.locked }) "Its file is copy-protected: read it on the Kindle." else "Read it on the Kindle.", color = Amber, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
 
         if (fixing) Fix(shelves, b) { fixing = false }
@@ -591,6 +598,10 @@ private fun Pane(desk: ShelfDesk, b: LibraryBook, d: ShelvesData, onListen: (Str
 
         title("Reading")
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { ReadStatus.entries.forEach { s -> Pill(s.label, s == b.status) { if (s != b.status) shelves.setStatus(listOf(b), s) } } }
+        val reading by desk.room.store.saved.collectAsState()
+        desk.room.far(b, reading.reading)?.let { r ->
+            Text(listOfNotNull("You're at ${(r.far * 100).toInt()}%", r.on.ifEmpty { null }?.let { "last read on the $it" }, r.shown.size.takeIf { it > 0 }?.let { if (it == 1) "1 bookmark or highlight" else "$it bookmarks and highlights" }).joinToString(", "), color = Quiet, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+        }
         Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             (1..5).forEach { n -> Text(if (n <= b.stars) "★" else "☆", color = if (n <= b.stars) Color(0xFFC98A1B) else Quiet, fontSize = 24.sp, modifier = Modifier.clickable { shelves.setStars(b, if (n == b.stars) 0 else n) }.padding(horizontal = 2.dp)) }
             b.average?.let { Text("Goodreads $it", color = Quiet, fontSize = 12.sp, modifier = Modifier.padding(start = 10.dp)) }
@@ -832,7 +843,7 @@ private fun NextLine(desk: ShelfDesk, d: ShelvesData, n: NextBook, l: LibraryBoo
         }
         if (have) Forms(l!!) else Chip("To buy", Amber, AmberSoft)
         if (l?.status == ReadStatus.READING) Chip("Reading", Accent, Soft)
-        else if (have && l!!.opens != null) Pill("Open", true) { problem = desk.open(l) }
+        else if (have && l!!.opens != null) Pill(openWord(l), true) { problem = desk.open(l) }
         else if (have && BookForm.KINDLE in l!!.forms) Chip("Read on Kindle", Amber, AmberSoft)
         n.link?.let { url -> if (!have) Pill("Open link", false) { browse(url) } }
         Picker("⋯", buildList {
