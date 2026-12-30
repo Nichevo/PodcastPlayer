@@ -79,6 +79,9 @@ data class LibraryPc(
     /** Books that are only on Read next. */
     val others: List<PhoneBook> = emptyList(),
     val next: List<PhoneNext> = emptyList(),
+    /** The series you're waiting for, and what the catalogue has of each, by [WatchedSeries.key]. */
+    val watched: List<WatchedSeries> = emptyList(),
+    val found: Map<String, SeriesFound> = emptyMap(),
 ) {
     fun toJson(): String = LibrarySyncFiles.json.encodeToString(serializer(), this)
 
@@ -122,8 +125,10 @@ data class PhoneChange(
     val next: NextBook? = null,
     /** For MOVE: the line it goes in front of, or null for the end of its list. */
     val before: Long? = null,
+    /** For WATCH: the series, and [on] whether you're waiting for it. */
+    val series: WatchedSeries? = null,
 ) {
-    @Serializable enum class Kind { UNKNOWN, STATUS, FORM, STARS, REVIEW, ADD, CHANGE, OFF, MOVE }
+    @Serializable enum class Kind { UNKNOWN, STATUS, FORM, STARS, REVIEW, ADD, CHANGE, OFF, MOVE, WATCH }
 }
 
 /** `sync/library-phone.json`: what the PC hasn't taken over yet. */
@@ -135,7 +140,7 @@ data class LibraryPhone(val changes: List<PhoneChange> = emptyList(), val writte
 }
 
 /** What the books app shows. */
-data class PhoneShelf(val books: List<LibraryBook> = emptyList(), val next: List<Pair<NextBook, LibraryBook?>> = emptyList(), /** The covers' names, by [LibraryBook.id]. */ val pictures: Map<String, String> = emptyMap())
+data class PhoneShelf(val books: List<LibraryBook> = emptyList(), val next: List<Pair<NextBook, LibraryBook?>> = emptyList(), /** The covers' names, by [LibraryBook.id]. */ val pictures: Map<String, String> = emptyMap(), val watched: List<WatchedSeries> = emptyList(), val found: Map<String, SeriesFound> = emptyMap())
 
 object LibrarySync {
     /** The PC's library with your own later changes on top, so the phone shows them at once and without a connection. */
@@ -145,6 +150,7 @@ object LibrarySync {
         pc.books.forEach { books[it.id] = it.book() }
         pc.others.forEach { others[it.id] = it.book() }
         var next: List<Pair<NextBook, String?>> = pc.next.map { it.next to it.book }
+        var watched = pc.watched
         val byKey by lazy { HashMap<String, String>().also { m -> (books.values + others.values).forEach { b -> b.keys.forEach { m[it] = b.id } } } }
         fun id(c: PhoneChange): String? = c.book?.let { if (it in books || it in others) it else byKey[it] } ?: if (c.title.isBlank()) null else byKey[BookLibrary.key(c.title, c.author)]
         for (c in changes.sortedBy { it.at }) when (c.kind) {
@@ -158,11 +164,12 @@ object LibrarySync {
             }
             PhoneChange.Kind.ADD -> c.next?.let { n -> if (next.none { (o, b) -> same(o, n) || b != null && b == id(c) }) next = next + (n to id(c)) }
             PhoneChange.Kind.CHANGE, PhoneChange.Kind.OFF, PhoneChange.Kind.MOVE -> { val ids = next.associate { it.first.at to it.second }; next = lines(next.map { it.first }, c).filter { !it.off }.map { it to ids[it.at] } }
+            PhoneChange.Kind.WATCH -> c.series?.let { watched = SeriesWatch.with(watched, it, c.on) }
             PhoneChange.Kind.UNKNOWN -> {}
         }
         val all = if (changes.isEmpty()) books.values.toList() else BookLibrary.placed(books.values.toList())
         val shown = all.associateBy { it.id }
-        return PhoneShelf(all, next.map { (n, b) -> n to b?.let { shown[it] ?: others[it] } }.filter { (n, b) -> !BookLibrary.finished(n, b) }, (pc.books + pc.others).mapNotNull { b -> b.picture?.let { b.id to it } }.toMap())
+        return PhoneShelf(all, next.map { (n, b) -> n to b?.let { shown[it] ?: others[it] } }.filter { (n, b) -> !BookLibrary.finished(n, b) }, (pc.books + pc.others).mapNotNull { b -> b.picture?.let { b.id to it } }.toMap(), watched, pc.found)
     }
 
     /** The same line: put there on the PC and on the phone, or read from the file twice. */

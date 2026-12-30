@@ -40,6 +40,7 @@ import app.podcastplayer.core.books.LibraryBook
 import app.podcastplayer.core.books.LibraryCheck
 import app.podcastplayer.core.books.PhoneShelf
 import app.podcastplayer.core.books.ReadStatus
+import app.podcastplayer.core.books.SeriesWatch
 
 /** Everything about one book, and what you can say about it. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -100,6 +101,10 @@ fun BookPage(store: LibraryStore, shelf: PhoneShelf, b: LibraryBook, onOpen: (Li
                 SoftButton("Later", Icons.Outlined.Add) { store.addNext(about, later = true, read = b.status == ReadStatus.READ) }
             }
             if (line != null && line.note.isNotBlank()) Text(line.note, style = MaterialTheme.typography.bodySmall, color = muted)
+            SeriesWatch.of(b)?.let { w ->
+                val on = shelf.watched.any { it.key == w.key }
+                FilterChip(on, { store.watch(w, !on) }, { Text(if (on) "Waiting for the next in ${w.title}" else "Wait for the next in ${w.title}", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, leadingIcon = if (on) { { Icon(Icons.Outlined.Check, null) } } else null)
+            }
         }
         if (!b.about.isNullOrBlank()) item {
             Heading("About")

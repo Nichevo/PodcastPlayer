@@ -130,6 +130,7 @@ fun NextScreen(store: LibraryStore, shelf: PhoneShelf, onAdd: () -> Unit, onOpen
                 if (lines.isEmpty()) Text(if (shelf.next.isEmpty()) "Nothing on the list yet. Add a book here, or share one from a shop, Reddit or a web page to this app." else "None of the books on the list.", Modifier.padding(vertical = 12.dp), color = muted)
             }
         }
+        if (shelf.watched.isNotEmpty() && show == Show.ALL) item(key = "watched") { Watched(store, shelf, onOpen) }
         itemsIndexed(shown, key = { _, l -> l.first.at }) { i, l ->
             val mine = held == l.first.at
             Column(

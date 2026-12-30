@@ -366,6 +366,12 @@ EPUB, PDF and Kindle books. Audio files are played from Audiobooks.
   moves a book, adds a note, marks it as bought or read, looks for it in a shop, or takes it off; that can be undone.
 - Under each book on Read next stands **why it's a good bet**: your stars for its series and author, whether it's
   the next one of a series, or which earlier one you haven't read. *Best bets first*, under Order, sorts by that. Below the list are unread books you may have forgotten that your stars speak for.
+- **Series you're waiting for** stand at the top of Read next. Right-click any book of a series and pick *Wait for the
+  next book*, or use *Add a series*. About once a day the app asks Audible's public catalogue (no account) for new
+  books in each one, and sends it the series' name, its author and titles of yours, nothing else. A Windows
+  notification says when a book is announced or out; the first look is silent. A book shows up once its audiobook is
+  announced, often months ahead; one that never gets an audiobook isn't found. It stops when the look-up of
+  series is turned off. The answers are kept in `series-watch.json`.
 - All of this is kept on the PC, in `library-books.json`, `ebook-files.json` and `book-details.json`.
 
 ### The books app on the phone
