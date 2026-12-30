@@ -4,7 +4,7 @@ trial.py <update zip> <folder to work in>
 
 Three times: a normal update, one where the app takes 6 seconds to close, and one with a program
 that can't start, after which the version from before has to be back. Before that it opens Windows'
-own windows for a folder and for files from the app.
+own windows for a folder and for files from the app, and asks which programs make a sound.
 """
 import base64, ctypes, hashlib, http.server, json, os, shutil, subprocess, sys, threading, time, zipfile
 
@@ -178,6 +178,15 @@ def file_windows():
     check("files are opened and saved through Windows' own windows", got == [opened, saved + ".csv", "null"])
 
 
+def other_sounds():
+    """Asks Windows which programs make a sound. This machine may have no sound card, but it has to answer."""
+    out = os.path.join(WORK, "sounds.txt")
+    subprocess.Popen([os.path.join(APP, "PodcastPlayer.exe"), "--auto-pause-trial", out, "3"])
+    wait("the answer about sounds", lambda: os.path.exists(out) and "done" in open(out, encoding="utf-8").read(), 40)
+    said = open(out, encoding="utf-8").read(); print(said)
+    check("Windows tells which programs make a sound", "deaf=false" in said and "deaf=true" not in said)
+
+
 def has(name): return os.path.exists(os.path.join(APP, name))
 def log(): return open(os.path.join(DATA, "update.log"), encoding="utf-8", errors="replace").read()
 def tidy(): return not os.listdir(os.path.join(DATA, "updates")) and not os.path.exists(APP + "-new")
@@ -207,6 +216,7 @@ wait("the app to look for versions", lambda: any("/repos/" in a for a in offer["
 time.sleep(4)
 picture("menu"); picture("settings", click=(100, 585))
 file_windows()
+other_sounds()
 stop()
 
 for name, slow in (("ONE", 0), ("TWO", 6000)):

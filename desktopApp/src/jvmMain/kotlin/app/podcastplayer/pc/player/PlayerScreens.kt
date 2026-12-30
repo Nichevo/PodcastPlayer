@@ -214,6 +214,7 @@ fun PlayerApp(
     youtube: YouTube,
     desk: BookDesk,
     songs: MusicDesk,
+    auto: AutoPause,
     updater: Updater,
     dropboxConnected: Boolean,
     processingLabel: String?,
@@ -378,8 +379,9 @@ fun PlayerApp(
                 modifier = Modifier.fillMaxWidth().background(Indigo).clickable { updater.seen(); tab = Tab.SETTINGS }.padding(horizontal = 20.dp, vertical = 8.dp),
             )
         }
+        AutoPauseLine(auto)
         // Read again whenever either player changes.
-        if (musicNow.song != null && songs.inFront) MusicBar(songs, musicNow) { songs.queueShown = !(songs.queueShown && tab == Tab.MUSIC); tab = Tab.MUSIC }
+        if (musicNow.song != null && songs.inFront) MusicBar(songs, musicNow, auto) { songs.queueShown = !(songs.queueShown && tab == Tab.MUSIC); tab = Tab.MUSIC }
         else if (bookNow.book != null && desk.inFront) BookBar(desk, bookNow) else PlayerBar(now, player)
     }
     songsAfter?.let { e -> PickSongs(songs, musicData, e, gaps[e.key]?.songs.orEmpty()) { songsAfter = null } }

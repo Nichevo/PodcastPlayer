@@ -1012,7 +1012,7 @@ fun PickSongs(desk: MusicDesk, d: MusicData, e: SyncEpisode, now: List<String>, 
 // ---------- The player bar ----------
 
 @Composable
-fun MusicBar(desk: MusicDesk, now: MusicNow, onQueue: () -> Unit) {
+fun MusicBar(desk: MusicDesk, now: MusicNow, auto: AutoPause, onQueue: () -> Unit) {
     val s = now.song ?: return
     val player = desk.player
     val d by desk.music.data.collectAsState()
@@ -1039,16 +1039,13 @@ fun MusicBar(desk: MusicDesk, now: MusicNow, onQueue: () -> Unit) {
                 Text("−${clock(length - pos)}", color = Quiet, fontSize = 12.sp)
             }
         }
-        @Composable fun Choice(label: String, on: Boolean, act: () -> Unit) = Text(
-            label, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, color = if (on) Indigo else Quiet, maxLines = 1, softWrap = false,
-            modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(if (on) Soft else Color.Transparent).clickable(onClick = act).padding(horizontal = 10.dp, vertical = 8.dp),
-        )
         if (between) OutlinedButton(onClick = { player.toPodcast() }) { Text(if (now.then.isNullOrBlank()) "Enough music" else "On to the podcast") }
         else {
-            Choice("Shuffle" + if (now.shuffle) " on" else "", now.shuffle) { player.setShuffle(!now.shuffle) }
-            Choice(now.repeat.label, now.repeat != Repeat.OFF) { player.setRepeat(Repeat.entries[(now.repeat.ordinal + 1) % Repeat.entries.size]) }
+            BarChoice("Shuffle" + if (now.shuffle) " on" else "", now.shuffle) { player.setShuffle(!now.shuffle) }
+            BarChoice(now.repeat.label, now.repeat != Repeat.OFF) { player.setRepeat(Repeat.entries[(now.repeat.ordinal + 1) % Repeat.entries.size]) }
         }
-        Choice("Queue", desk.queueShown, onQueue)
+        AutoPauseButton(auto)
+        BarChoice("Queue", desk.queueShown, onQueue)
         if (!between) TextButton(onClick = { player.close() }) { Text("✕") }
     }
 }

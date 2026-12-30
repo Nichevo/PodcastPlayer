@@ -205,6 +205,9 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
     private fun videoPlays(key: String): Boolean =
         videoPlayedAt[key]?.let { System.currentTimeMillis() - it < 30_000 } == true
 
+    /** A video is playing in the app's own video window. */
+    val videoOn: Boolean get() = videoPlayedAt.keys.any(::videoPlays)
+
     /**
      * Audio and video don't play at the same time: whichever was started last goes on. Asked for
      * every report of a video window; true if the video is the one to pause.
