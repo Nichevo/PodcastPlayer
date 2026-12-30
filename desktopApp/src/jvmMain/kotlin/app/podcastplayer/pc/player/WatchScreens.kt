@@ -42,7 +42,6 @@ import app.podcastplayer.core.books.WatchedSeries
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.net.URLEncoder
 import java.time.LocalDate
 
 private val Line = Color(0xFFE6E3F5)
@@ -89,7 +88,6 @@ private fun WatchLine(desk: ShelfDesk, d: ShelvesData, r: WatchRow, today: Strin
     val shelves = desk.shelves
     val out = r.out.isNotEmpty()
     fun on(b: SeriesBook) = BookLibrary.key(b.title, b.author).let { k -> d.next.any { (n, l) -> l != null && k in l.keys || BookLibrary.key(n.title, n.author) == k } }
-    fun shop(b: SeriesBook) = browse("https://www.amazon.com/s?k=" + URLEncoder.encode("${b.title} ${b.author}".trim(), Charsets.UTF_8))
     fun menu() = buildList {
         r.out.take(4).forEach { b ->
             val name = if (r.out.size > 1) b.title else "it"
@@ -99,7 +97,7 @@ private fun WatchLine(desk: ShelfDesk, d: ShelvesData, r: WatchRow, today: Strin
         }
         if (!out) r.coming.firstOrNull()?.let { b -> if (!on(b)) add(ContextMenuItem("Put it on Read next") { shelves.addNext(b) }) }
         r.missed.firstOrNull { !on(it) }?.let { b -> add(ContextMenuItem("Put ${SeriesWatch.name(b)} on Read next") { shelves.addNext(b) }) }
-        r.next?.let { b -> add(ContextMenuItem("Look for it on Amazon") { shop(b) }) }
+        r.next?.let { b -> addAll(buyItems(b.title, b.author, null, d.buy[BookLibrary.key(b.title, b.author)])) }
         r.mine?.let { b -> add(ContextMenuItem("Show the series in the Library") { desk.query = b.series.orEmpty(); onOpen(b) }) }
         add(shelves.watchItem(r.series))
     }

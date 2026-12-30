@@ -372,6 +372,12 @@ EPUB, PDF and Kindle books. Audio files are played from Audiobooks.
   notification says when a book is announced or out; the first look is silent. A book shows up once its audiobook is
   announced, often months ahead; one that never gets an audiobook isn't found. It stops when the look-up of
   series is turned off. The answers are kept in `series-watch.json`.
+- **Where to buy** opens under a book you don't have, and stands in its pane. Two shops are asked: Apple's public search
+  gives the price in your country (it gets the title and author, nothing else), and the publisher's own words in the
+  description say if it's sold without copy protection. Smashwords, where everything is DRM-free, offers its whole list for
+  download; that's fetched once a week (about 150 MB) and looked through on the PC. Kobo and eBooks.com don't answer
+  apps, so they are links. No "DRM-free" on a book means nobody said so, not that it's protected. The answers are kept
+  in `where-to-buy.json`; it can be switched off under *Book folders*.
 - All of this is kept on the PC, in `library-books.json`, `ebook-files.json` and `book-details.json`.
 
 ### The books app on the phone

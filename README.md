@@ -77,6 +77,8 @@ platforms can reuse the core later.
   Filters (to buy, form, length, series, genre, author, why it's a good bet), ten orders, and a right click for the rest.
 - **Series you're waiting for**: mark a series, and the app looks for its new books by itself. It says when one is
   announced and when it's out, and one click puts it on Read next. The books app shows them too.
+- **Where to buy**: each book you don't have shows what it costs and if it's sold DRM-free, with links to the shops:
+  DRM-free ones first, Amazon last. Filter the list by DRM-free, or put the cheapest first.
 - **Missing details** (author, pages, year, genres, series, cover, what it's about) are looked up in Open
   Library. It asks when it isn't sure which book it is, and you can change anything by hand.
 - **Kindle**: Amazon has no way in for other apps, so you save your Kindle library or wish list as a web page and the app reads that.
