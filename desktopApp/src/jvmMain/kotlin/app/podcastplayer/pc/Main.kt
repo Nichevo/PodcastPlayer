@@ -85,6 +85,10 @@ import app.podcastplayer.pc.player.Picker
 import app.podcastplayer.pc.player.Prefs
 import app.podcastplayer.pc.player.YouTube
 import app.podcastplayer.pc.player.YouTubeAccount
+import app.podcastplayer.pc.player.BetweenPodcasts
+import app.podcastplayer.pc.player.Music
+import app.podcastplayer.pc.player.MusicDesk
+import app.podcastplayer.pc.player.MusicPlayer
 import app.podcastplayer.pc.player.NewEpisodes
 import app.podcastplayer.pc.player.Offline
 import app.podcastplayer.pc.player.Player
@@ -161,6 +165,14 @@ private fun runApp() = application {
         books.watchFolders()
         BookDesk(books, shelves, ReadingRoom(shelves, server) { syncRef[0]?.soon() }.also { it.start(scope) }, BookMaker(books).also { it.start() }, BookPlayer(books, scope, turn, { library.data.value.phone?.defaultSpeed ?: 1f }) { syncRef[0]?.soon() }, server, turn) { syncRef[0]?.soon() }
     }
+    val songs = remember {
+        val music = Music()
+        music.foldersChanged = { desk.books.rescan() }
+        music.rescan()
+        music.watchFolders()
+        val musicPlayer = MusicPlayer(music, scope, turn)
+        MusicDesk(music, musicPlayer, BetweenPodcasts(music, musicPlayer, library, player, scope).also { it.start() }, turn)
+    }
     val statsData = remember { StatsData() }
     val sync = remember {
         SyncLoop(library, { engine.ui.value.config }, { player.playingKey }, statsData, books = { d -> desk.books.sync(d); desk.shelves.sync(d); desk.room.sync(d) }).also { syncRef[0] = it; it.start(scope) }
@@ -219,6 +231,7 @@ private fun runApp() = application {
     val ui by engine.ui.collectAsState()
     val now by player.now.collectAsState()
     val bookNow by desk.player.now.collectAsState()
+    val musicNow by songs.player.now.collectAsState()
     val icon = remember { AppIcon() }
 
     val windowState = rememberWindowState(size = DpSize(1360.dp, 860.dp))
@@ -238,6 +251,7 @@ private fun runApp() = application {
             // Where you are in the episode or book is kept when it's paused.
             if (player.now.value.playing) player.toggle()
             if (desk.player.now.value.playing) desk.player.toggle()
+            if (songs.player.now.value.playing) songs.player.toggle()
         },
         close = { updating = true; quitting = true },
     )
@@ -250,6 +264,7 @@ private fun runApp() = application {
             dock.stop()
             player.close()
             desk.player.close()
+            songs.player.close()
             desk.server.stop()
             desk.room.close()
             desk.maker.close()
@@ -273,7 +288,10 @@ private fun runApp() = application {
         menu = {
             Item("Open", onClick = { show() })
             Item("Hide to tray", onClick = { visible = false })
-            if (bookNow.book != null && desk.inFront) Item(if (bookNow.playing) "Pause" else "Play", onClick = { desk.player.toggle() })
+            if (musicNow.song != null && songs.inFront) {
+                Item(if (musicNow.playing) "Pause" else "Play", onClick = { songs.player.toggle() })
+                Item("Next song", onClick = { songs.player.next() })
+            } else if (bookNow.book != null && desk.inFront) Item(if (bookNow.playing) "Pause" else "Play", onClick = { desk.player.toggle() })
             else if (now.episode != null) Item(if (now.playing) "Pause" else "Play", onClick = { player.toggle() })
             Item(if (ui.config.paused) "Resume processing" else "Pause processing", onClick = { engine.setConfig { it.copy(paused = !it.paused) } })
             Item("Quit", onClick = { quitting = true })
@@ -288,7 +306,7 @@ private fun runApp() = application {
         title = "PodcastPlayer",
         icon = icon,
         state = windowState,
-        onKeyEvent = { ev -> ev.type == KeyEventType.KeyDown && shortcut(ev, player, desk) },
+        onKeyEvent = { ev -> ev.type == KeyEventType.KeyDown && shortcut(ev, player, desk, songs) },
     ) {
         // Open from the tray, and a second start, also bring it out from behind other windows.
         LaunchedEffect(Unit) { updater.started() }
@@ -305,7 +323,7 @@ private fun runApp() = application {
                 else -> null
             }
             PlayerApp(
-                library, player, sync, news, statsData, videos, videoServer, discover, youtube, desk, updater, ui.config.dropboxConnected, label,
+                library, player, sync, news, statsData, videos, videoServer, discover, youtube, desk, songs, updater, ui.config.dropboxConnected, label,
                 processing = { HelperScreen(engine, ui) },
                 settings = { SettingsScreen(engine, ui, youtube, updater, ::update) },
             )
@@ -315,10 +333,20 @@ private fun runApp() = application {
 
 /**
  * Player keys (when no text box has them): Space play/pause, ← / → back 15 s / on 30 s,
- * Shift+← / Shift+→ slower / faster.
+ * Shift+← / Shift+→ slower / faster, or for music the song before and the next one.
  */
-private fun shortcut(ev: KeyEvent, player: Player, desk: BookDesk): Boolean {
+private fun shortcut(ev: KeyEvent, player: Player, desk: BookDesk, songs: MusicDesk): Boolean {
     if (ev.isCtrlPressed || ev.isAltPressed || ev.isMetaPressed || Typing.active) return false
+    if (songs.inFront) {
+        val music = songs.player
+        when (ev.key) {
+            Key.Spacebar -> music.toggle()
+            Key.DirectionLeft -> if (ev.isShiftPressed) music.previous() else music.skip(-Prefs.value.skipBackSec * 1000L)
+            Key.DirectionRight -> if (ev.isShiftPressed) music.next() else music.skip(Prefs.value.skipForwardSec * 1000L)
+            else -> return false
+        }
+        return true
+    }
     if (desk.inFront) {
         val book = desk.player
         when (ev.key) {

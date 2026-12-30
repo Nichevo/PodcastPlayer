@@ -48,6 +48,17 @@ platforms can reuse the core later.
   download them.
 - Adding a podcast moved from its own tab to the + button on the Podcasts tab.
 
+## Music
+
+- **A page of its own in the PC app**: your music from any folders on the PC or a network drive, as playlists,
+  songs, albums, artists and genres. The table sorts by any column; genre, years, how often and when a song
+  was played, and when it was added are filters.
+- **Playlists** you make yourself, ones that fill themselves by filters, and ones from `.m3u` files.
+- **Music between podcasts**: when an episode ends, a few songs play and then the next episode starts. A random
+  mix of what you choose or a playlist in its order, one to five songs or some minutes, after every episode or now and then.
+  Up Next shows what comes, and it can be changed for one episode. Off until you switch it on.
+- Songs play at about the loudness of podcasts. See [docs/PC-HELPER.md](docs/PC-HELPER.md#music).
+
 ## Audiobooks
 
 - **A tab of their own** (Settings moved to the gear at the top): every audiobook the PC app has

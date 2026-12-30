@@ -296,7 +296,7 @@ Ebooks page. A Libation library in its usual place is found by itself. The files
   chosen for the phone are given out.
 - Place and status go through Dropbox with the rest. For each book the newest place wins; bookmarks
   from both sides are kept.
-- Podcasts, audiobooks and videos don't play at the same time. While a book is loaded the player bar
+- Podcasts, audiobooks, music and videos don't play at the same time. While a book is loaded the player bar
   and the keys are the book's; ✕ puts it away.
 
 ### An audiobook of an ebook
@@ -319,6 +319,30 @@ there for EPUB books in English without copy protection that have no recording y
   folder. That becomes one of the book folders, so it's on the Audiobooks page and can go to the phone like any other.
   Its narrator is the voice's name and "a computer voice".
 - Every build reads a few lines aloud on Windows, to see that all of this works there.
+
+## Music
+
+The Music page plays your own files from any number of folders (**Music folders**), on the PC or a network drive:
+MP3, M4A, FLAC, OGG, Opus, WAV, WMA, AIFF, APE and WavPack. The files are only read, never changed.
+
+- Songs go by their tags, and by the names of files and folders where tags are missing. The same song in two
+  places is shown once. Playlists and plays stay with a song that's moved or whose tags are changed.
+- New files show up when the page is opened and every six hours. A folder on a drive that's switched off keeps its songs.
+- A music folder inside a book folder is left out of the audiobooks, and a book folder inside a music folder out of the music.
+- **Songs**: a click picks a song (Ctrl and Shift for more), two clicks play it and what's under it. A right click has the rest.
+- **Playlists**: made by hand, loaded from an `.m3u`, or filling themselves: tick filters on the Songs page, then *Save as a
+  playlist*. Two of those are there to begin with: not heard lately, and added in the last year.
+- **Between podcasts** sets the music that plays when an episode ends: a random mix from all music or some playlists (no song
+  comes again until the others had a turn), or one playlist in its order, going on where it stopped; how much; and how often.
+  Up Next has the songs under each episode, for the next dozen: *Others* draws again, *Choose* picks them, *None* leaves them out.
+  *Play after the current podcast*, on a song, does it once, also when the rest is switched off. Marking an episode played or
+  starting another one goes straight on. If no song can be played, the next episode starts at once.
+- Music plays at its own speed. Its loudness is measured (or read from ReplayGain tags) and brought to about that of podcasts;
+  that can be switched off under **Between podcasts**. The first and last song between two podcasts fade in and out.
+- Playing counts after half a song or four minutes. Music isn't part of the podcast stats.
+- Space plays and pauses, the arrows jump, and Shift with an arrow is the song before or the next one.
+- Playlists and settings are in `music.json`, what was read from the files in `music-files.json`, in the app's own folder.
+  Nothing about the music leaves the PC.
 
 ## Library, Ebooks and Read next
 

@@ -36,6 +36,8 @@ data class NowPlaying(
 val SPEEDS = listOf(0.8f, 1f, 1.2f, 1.5f, 1.7f, 1.8f, 1.9f, 2f, 2.1f, 2.2f, 2.3f, 2.5f, 2.75f, 3f)
 
 class Player(private val lib: Library, private val scope: CoroutineScope, private val turn: Turn = Turn(), private val onPause: () -> Unit) {
+    /** Asked when an episode has ended: what starts the music after it, which calls [carryOn] when it's done, or null. */
+    @Volatile var music: (SyncEpisode) -> (() -> Unit)? = { null }
     private val audio = AudioEngine()
     private val _now = MutableStateFlow(NowPlaying())
     val now: StateFlow<NowPlaying> = _now
@@ -53,10 +55,10 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
         scope.launch { tick() }
     }
 
-    /** An audiobook was started. (Videos have a say of their own: [videoTurn].) */
+    /** An audiobook or music was started. (Videos have a say of their own: [videoTurn].) */
     @Synchronized
     private fun giveWay() {
-        if (turn.holder == Turn.Who.BOOK && audio.state.value.playing) toggle()
+        if ((turn.holder == Turn.Who.BOOK || turn.holder == Turn.Who.MUSIC) && audio.state.value.playing) toggle()
     }
 
     val playingKey: String? get() = _now.value.episode?.key?.takeIf { _now.value.playing }
@@ -212,7 +214,7 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
         val was = videoPlays(key)
         if (playing) videoPlayedAt[key] = System.currentTimeMillis() else videoPlayedAt.remove(key)
         if (!playing) return false
-        if (!was) turn.take(Turn.Who.VIDEO) else if (turn.holder == Turn.Who.BOOK) return true
+        if (!was) turn.take(Turn.Who.VIDEO) else if (turn.holder == Turn.Who.BOOK || turn.holder == Turn.Who.MUSIC) return true
         if (!audio.state.value.playing) return false
         if (!was) toggle()
         return was
@@ -277,6 +279,8 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
 
     private fun finish(e: SyncEpisode, completed: Boolean) {
         val pos = audio.position()
+        // Asked first: once it's marked played it isn't in Up Next any more.
+        val music = if (completed) music(e) else null
         // Marked played while it plays: the listening ends here, for the stats.
         if (!completed && audio.state.value.playing) lib.log(e.key, "PAUSE", pos, speed = audio.state.value.speed)
         audio.close()
@@ -286,9 +290,15 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
         _now.value = NowPlaying()
         wasPlaying = false
         onPause()
-        // On to the next in Up Next. One that was played before is there to be heard again (as on the phone).
-        lib.data.value.queue().firstOrNull { it.key != e.key }?.let { play(it) }
+        if (music != null) music() else next(e.key)
     }
+
+    /** On to the next in Up Next. One that was played before is there to be heard again (as on the phone). */
+    private fun next(after: String) { lib.data.value.queue().firstOrNull { it.key != after }?.let { play(it) } }
+
+    /** The music after episode [after] is done: the next episode, unless one was opened in the meantime. */
+    @Synchronized
+    fun carryOn(after: String) { if (_now.value.episode == null) next(after) }
 
     /** The library's place for the loaded episode on the last tick, when it differed from the player's. */
     private var elsewhereMs: Long? = null

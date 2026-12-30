@@ -4,6 +4,7 @@ import app.podcastplayer.core.books.BookFilter
 import app.podcastplayer.core.books.BookSort
 import app.podcastplayer.core.books.LibraryView
 import app.podcastplayer.core.books.NextView
+import app.podcastplayer.core.music.SongRule
 import app.podcastplayer.core.sync.SyncFiles
 import app.podcastplayer.pc.AppFiles
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -75,6 +76,13 @@ data class PlayerPrefs(
     val libraryFilters: Boolean = true,
     val nextView: NextView = NextView(),
     val podcastsView: PodcastsView = PodcastsView(),
+    /** Folders with music: what's in them isn't taken for audiobooks. */
+    val musicFolders: List<String> = emptyList(),
+    /** The Music page as it was left. */
+    val musicTab: MusicTab = MusicTab.PLAYLISTS,
+    val musicView: SongRule = SongRule(),
+    /** Songs play at about the loudness of podcasts, whatever they were made at. */
+    val musicLevel: Boolean = true,
 ) {
     /** How many Up Next episodes get an offline copy (and so their sound and voices measured). */
     val upNextKept: Int get() = keepUpNext ?: if (offlineKeep < 5) offlineKeep else ALL

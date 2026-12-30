@@ -17,16 +17,16 @@ import java.util.concurrent.TimeUnit
 object BookScan {
     class Found(val audio: List<File>, val locked: Int)
 
-    /** The audio files in [folder] and the folders in it. */
-    fun files(folder: File): Found {
+    /** The audio files in [folder] and the folders in it, leaving out the folders in [skip]. */
+    fun files(folder: File, skip: Set<String> = emptySet(), kinds: Set<String> = BookBuilder.AUDIO, lockedKinds: Set<String> = BookBuilder.LOCKED): Found {
         var locked = 0
         val audio = folder.walkTopDown()
-            .onEnter { !it.name.startsWith(".") && !it.name.startsWith("$") }
+            .onEnter { !it.name.startsWith(".") && !it.name.startsWith("$") && (it == folder || it.path !in skip) }
             .filter { it.isFile && !it.name.startsWith(".") }
             .filter { f ->
                 val ext = f.extension.lowercase()
-                if (ext in BookBuilder.LOCKED) locked++
-                ext in BookBuilder.AUDIO
+                if (ext in lockedKinds) locked++
+                ext in kinds
             }.toList()
         return Found(audio, locked)
     }
@@ -65,8 +65,8 @@ object BookScan {
     private val PICTURES = setOf("jpg", "jpeg", "png", "webp")
 
     /** Makes [big] (600 px) and [small] (240 px) from the picture in the book's file, or the one beside it. */
-    fun cover(audio: File, big: File, small: File): Boolean {
-        val beside = audio.parentFile?.listFiles().orEmpty().filter { it.extension.lowercase() in PICTURES }
+    fun cover(audio: File, big: File, small: File, lookBeside: Boolean = true): Boolean {
+        val beside = if (!lookBeside) null else audio.parentFile?.listFiles().orEmpty().filter { it.extension.lowercase() in PICTURES }
             .minByOrNull { f -> listOf("cover", "folder", "front").indexOf(f.nameWithoutExtension.lowercase()).let { if (it < 0) 9 else it } }
         return listOfNotNull(audio, beside).any { from ->
             val a = File(big.path + ".part")

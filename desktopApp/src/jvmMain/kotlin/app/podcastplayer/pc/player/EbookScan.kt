@@ -27,8 +27,8 @@ object EbookScan {
 
     fun form(f: File): BookForm? = FORMS[f.extension.lowercase()]
 
-    fun files(folder: File): List<File> = folder.walkTopDown()
-        .onEnter { !it.name.startsWith(".") && !it.name.startsWith("$") }
+    fun files(folder: File, skip: Set<String> = emptySet()): List<File> = folder.walkTopDown()
+        .onEnter { !it.name.startsWith(".") && !it.name.startsWith("$") && (it == folder || it.path !in skip) }
         .filter { it.isFile && !it.name.startsWith(".") && form(it) != null }.toList()
 
     /** What a file or its notes say; everything can be missing. */
