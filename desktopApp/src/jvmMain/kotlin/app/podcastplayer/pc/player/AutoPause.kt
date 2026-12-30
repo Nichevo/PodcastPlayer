@@ -34,6 +34,7 @@ class AutoPause(
     private val settings: () -> AutoPausePrefs = { Prefs.value.autoPause },
     private val ears: () -> Set<String>? = OtherSounds::now,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val log: (String) -> Unit = {},
 ) {
     /** One of the app's players. [on] is what it has loaded, null if nothing. */
     class Plays(val what: Turn.Who, val playing: () -> Boolean, val on: () -> Any?, val toggle: () -> Unit)
@@ -99,7 +100,7 @@ class AutoPause(
             if (players.any { it.playing() } || w.player.on() != w.on) stayPaused()
             else {
                 if (heard.isNotEmpty() || videoOn() || all == null) w.quietSince = t
-                else if (p.again && t - w.quietSince >= p.seconds * 1_000L) playNow()
+                else if (p.again && t - w.quietSince >= p.seconds * 1_000L) { log("Auto-pause: started again after ${p.seconds} s of silence"); playNow() }
                 return
             }
         }
@@ -112,7 +113,11 @@ class AutoPause(
             if (was?.what == Turn.Who.MUSIC && turn.holder == Turn.Who.VIDEO && videoOn()) giveWay(was, "a video")
             return
         }
-        if (was == null) { looks.clear(); before.clear(); if (!switchedOn) before += lastHeard.filterValues { t - it <= JUST_NOW_MS }.keys }
+        if (was == null) {
+            looks.clear(); before.clear()
+            if (!switchedOn) before += lastHeard.filterValues { t - it <= JUST_NOW_MS }.keys
+            if (before.isNotEmpty()) log("Auto-pause: ${before.joinToString()} was on already, and plays alongside")
+        }
         else before.removeIf { t - (lastHeard[it] ?: 0) > OVER_MS }
         val by = looks.entries.firstOrNull { (name, l) -> name !in before && l.count { it } >= ENOUGH }?.key ?: return
         if (current.playing()) current.toggle()
@@ -121,6 +126,7 @@ class AutoPause(
 
     private fun giveWay(player: Plays, by: String) {
         wait = Wait(player, player.on(), clock())
+        log("Auto-pause: paused for $by")
         playing = null
         tell(by)
     }

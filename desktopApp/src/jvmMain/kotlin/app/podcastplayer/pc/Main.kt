@@ -188,7 +188,7 @@ private fun runApp() = application {
                 AutoPause.Plays(Turn.Who.PODCAST, { player.now.value.playing }, { player.now.value.episode?.key }, player::toggle),
                 AutoPause.Plays(Turn.Who.BOOK, { desk.player.now.value.playing }, { desk.player.now.value.book?.id }, desk.player::toggle),
             ),
-            turn, { player.videoOn },
+            turn, { player.videoOn }, log = engine::log,
         ).also { it.start() }
     }
     val statsData = remember { StatsData() }
