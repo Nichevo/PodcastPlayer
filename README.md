@@ -60,6 +60,8 @@ One tab with **New**, **Shows** and **Playlists**, picked at the top. Discover, 
 - **Music between podcasts**: when an episode ends, a few songs play and then the next episode starts. A random
   mix of what you choose or a playlist in its order, one to five songs or some minutes, after every episode or now and then.
   Up Next shows what comes, and it can be changed for one episode. Off until you switch it on.
+- **Auto-pause** in the PC app: music pauses when another program plays something, such as a video in the browser, and starts again
+  after a minute of silence. Off until you switch it on.
 - **On the phone**: choose songs, albums or playlists on the PC, or ask for them from the phone, and they come over your home
   Wi-Fi. A playlist can be kept on the phone and stays in step. Nothing goes there by itself. Android Auto, the lock screen and
   the widgets play it too, and the setting for music between podcasts is separate from the PC's.

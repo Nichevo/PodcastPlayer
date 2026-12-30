@@ -60,6 +60,14 @@ class AutoPauseTest {
         pass(15.0, "Game"); pass(3.0, "Game", "Chrome"); assertFalse(music)
     }
 
+    @Test fun whatEndedJustBeforeDoesNotCountEither() {
+        // With nothing to pause it looks once a second.
+        heard = setOf("Chrome"); repeat(20) { t += 1_000; auto.look() }
+        heard = emptySet(); repeat(4) { t += 1_000; auto.look() }
+        music = true; pass(5.0); assertTrue(music)
+        pass(3.0, "Chrome"); assertFalse(music)
+    }
+
     @Test fun youHaveTheLastWord() {
         playing(); pass(3.0, "Chrome")
         auto.stayPaused(); pass(300.0); assertFalse(music)

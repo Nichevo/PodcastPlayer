@@ -345,6 +345,19 @@ MP3, M4A, FLAC, OGG, Opus, WAV, WMA, AIFF, APE and WavPack. The files are only r
 - Playlists and settings are in `music.json`, what was read from the files in `music-files.json`, listening by
   day in `music-days.json`, in the app's own folder.
 
+### Auto-pause
+
+**Auto-pause**, in the music's player bar and in Settings, pauses the music when another program plays something, and starts
+it again after a minute without any sound. It's off until you switch it on.
+
+- It pauses after about two seconds of sound, so a ping doesn't count, and neither do Windows' own sounds or a program muted in the
+  volume mixer. Any sound starts the minute over. The time can be 10 seconds to 5 minutes, and starting again can be switched off.
+- While it waits, a line over the player says what paused it, with *Play now* and *Stay paused*. If you press play yourself, what's
+  on at that moment plays alongside. Nothing starts by itself after the PC has slept.
+- Podcasts and audiobooks can do the same. A video in the app's own window pauses music as before; with this on, the music comes back afterwards.
+- Programs that were heard are listed, and each can be let play alongside. A browser is one program with all its sites.
+- Windows' volume mixer says how loud each program is, four times a second. What they play isn't listened to or kept.
+
 ### Music on the phone
 
 - *Send to the phone* on songs, albums and artists, and *Keep on the phone* on a playlist, choose what goes there. The phone can

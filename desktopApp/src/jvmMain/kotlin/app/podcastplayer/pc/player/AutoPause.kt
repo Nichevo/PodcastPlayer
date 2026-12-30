@@ -43,13 +43,13 @@ class AutoPause(
     private val _now = MutableStateFlow(AutoPauseNow())
     val now: StateFlow<AutoPauseNow> = _now
 
-    private var wait: Wait? = null
+    @Volatile private var wait: Wait? = null
     private var lookedAt = 0L
     /** For each program whether it was heard, at each of the last looks. */
     private val looks = HashMap<String, ArrayDeque<Boolean>>()
     private val lastHeard = HashMap<String, Long>()
     /** What played at the last look, if it's something that gives way. */
-    private var playing: Plays? = null
+    @Volatile private var playing: Plays? = null
     /** Programs that were on already when that was started. */
     private val before = HashSet<String>()
 
@@ -57,7 +57,8 @@ class AutoPause(
         thread(name = "auto-pause", isDaemon = true) {
             while (true) {
                 runCatching { look() }
-                Thread.sleep(if (settings().on) LOOK_MS else 1_000)
+                // Often enough to be quick only when there is something to pause or to start again.
+                Thread.sleep(if (settings().on && (wait != null || playing != null)) LOOK_MS else 1_000)
             }
         }
     }
@@ -107,7 +108,7 @@ class AutoPause(
             if (was?.what == Turn.Who.MUSIC && turn.holder == Turn.Who.VIDEO && videoOn()) giveWay(was, "a video")
             return
         }
-        if (was == null) { before.clear(); before += lastHeard.filterValues { t - it <= JUST_NOW_MS }.keys }
+        if (was == null) { looks.clear(); before.clear(); before += lastHeard.filterValues { t - it <= JUST_NOW_MS }.keys }
         else before.removeIf { t - (lastHeard[it] ?: 0) > OVER_MS }
         val by = looks.entries.firstOrNull { (name, l) -> name !in before && l.count { it } >= ENOUGH }?.key ?: return
         if (current.playing()) current.toggle()
