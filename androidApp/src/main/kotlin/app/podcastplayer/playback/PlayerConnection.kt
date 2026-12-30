@@ -2,6 +2,8 @@ package app.podcastplayer.playback
 
 import app.podcastplayer.books.BookStore
 import app.podcastplayer.books.bookId
+import app.podcastplayer.music.gapOf
+import app.podcastplayer.music.songId
 import app.podcastplayer.core.books.BookStatus
 import app.podcastplayer.diagnostics.CrashLog
 import android.content.ComponentName
@@ -29,6 +31,13 @@ data class PlayerUiState(
     val episodeId: Long? = null,
     /** The audiobook that's loaded, if it isn't an episode. */
     val bookId: String? = null,
+    /** The song that's loaded, if it's music. */
+    val songId: String? = null,
+    /** Between podcasts: the episode it came after, which song of how many, and the episode that follows. */
+    val gapOf: Long? = null,
+    val gapSong: Int = 0,
+    val gapSongs: Int = 0,
+    val nextEpisodeId: Long? = null,
     val title: String = "",
     val podcastTitle: String = "",
     val artworkUrl: String? = null,
@@ -48,6 +57,8 @@ data class PlayerUiState(
     val skippedAdEndMs: Long = 0,
     val skippedAdAt: Long = 0,
 ) {
+    /** Music that plays by itself, with its own queue. */
+    val music: Boolean get() = songId != null && gapOf == null
     val inAd: Boolean get() = adEndMs > 0
 }
 
@@ -112,13 +123,29 @@ class PlayerConnection(private val context: Context) {
     /** Playing, or about to once the stream has loaded: the button shows "pause", and pauses. */
     private val MediaController.going: Boolean get() = isPlaying || (playWhenReady && playbackState == Player.STATE_BUFFERING)
 
+    /** Which song between podcasts it is; the ones that were played are no longer in the player. */
+    private var gapStart: Pair<Long, Int>? = null
+
     private fun publish() {
         val c = controller ?: return
         val md = c.mediaMetadata
+        val gap = c.currentMediaItem?.gapOf
+        val left = if (gap == null) 0 else (c.currentMediaItemIndex until c.mediaItemCount).count { c.getMediaItemAt(it).gapOf == gap }
+        val all = when {
+            gap == null -> 0
+            gapStart?.first == gap -> maxOf(left, gapStart!!.second)
+            else -> left
+        }
+        gapStart = gap?.let { it to all }
         _state.value = _state.value.copy(
             connected = true,
             episodeId = c.currentMediaItem?.mediaId?.toLongOrNull(),
             bookId = c.currentMediaItem?.bookId,
+            songId = c.currentMediaItem?.songId,
+            gapOf = gap,
+            gapSong = all - left + 1,
+            gapSongs = all,
+            nextEpisodeId = if (gap == null) null else (c.currentMediaItemIndex + 1 until c.mediaItemCount).firstNotNullOfOrNull { c.getMediaItemAt(it).mediaId.toLongOrNull() },
             title = md.title?.toString() ?: "",
             podcastTitle = md.artist?.toString() ?: "",
             artworkUrl = md.artworkUri?.toString(),
@@ -169,6 +196,21 @@ class PlayerConnection(private val context: Context) {
 
     /** Marks the loaded book finished or not started, and puts it away. */
     fun bookStatus(status: BookStatus) = send(Commands.bookStatus, Bundle().apply { putString(Commands.ARG_STATUS, status.name) })
+
+    /** Plays the music's queue, as [app.podcastplayer.music.MusicStore] has it. */
+    fun playMusic() = withController { it.sendCustomCommand(Commands.playMusic, Bundle.EMPTY); publish() }
+
+    /** The music's queue was changed. */
+    fun musicQueueChanged() = send(Commands.musicQueue)
+
+    /** Puts the music away; Up Next is loaded again, waiting for "play". */
+    fun closeMusic() = send(Commands.closeMusic)
+
+    /** The song at [index] in the music's queue. */
+    fun songAt(index: Int) = withController { c -> if (index < c.mediaItemCount) { c.seekTo(index, 0); c.play() } }
+
+    fun nextSong() { controller?.seekToNext(); publish() }
+    fun previousSong() { controller?.seekToPrevious(); publish() }
 
     fun togglePlayPause() = withController(loaded = true) { c ->
         if (c.going) c.pause() else if (c.mediaItemCount > 0) {

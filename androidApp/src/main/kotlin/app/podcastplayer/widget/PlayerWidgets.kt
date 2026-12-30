@@ -10,6 +10,7 @@ import app.podcastplayer.core.util.Durations
 import app.podcastplayer.core.playback.Speed
 import app.podcastplayer.data.EpisodeWithPodcast
 import app.podcastplayer.data.Http
+import app.podcastplayer.music.MusicStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -38,6 +39,9 @@ data class WidgetData(
     val resume: Boolean,
     val upNext: List<WidgetEpisode>,
     val upNextCount: Int,
+    /** Music: next and previous are songs. [between]: it comes after a podcast, and another one follows. */
+    val song: Boolean = false,
+    val between: Boolean = false,
 )
 
 /** Shared state between the playback service and the home-screen widgets. */
@@ -45,10 +49,11 @@ object PlayerWidgets {
     private const val PREFS = "widget_state"
 
     /** Called by the playback service whenever playback changes. Cheap: a few prefs writes. */
-    fun saveState(context: Context, episodeId: Long?, playing: Boolean, positionMs: Long, durationMs: Long, inAd: Boolean, speed: Float = 0f, bookId: String? = null) {
+    fun saveState(context: Context, episodeId: Long?, playing: Boolean, positionMs: Long, durationMs: Long, inAd: Boolean, speed: Float = 0f, bookId: String? = null, song: String? = null) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
             putLong("episode", episodeId ?: 0)
             putString("book", bookId)
+            putString("song", song)
             putBoolean("playing", playing)
             putLong("position", positionMs.coerceAtLeast(0))
             putLong("duration", durationMs.takeIf { it > 0 } ?: 0)
@@ -91,6 +96,15 @@ object PlayerWidgets {
             val left = ((b.durationMs - prefs.getLong("position", 0)) / 1000).coerceAtLeast(0)
             WidgetEpisode(0, b.title, b.author, "${b.author} · ${Durations.short((left / prefs.getFloat("speed", 1f).coerceAtLeast(0.5f)).toLong())} left", bookArt(books.cover(b.id)))
         }
+        val music = app.music
+        music.ready()
+        val songItem = prefs.getString("song", null)
+        val song = MusicStore.idOf(songItem)?.let { music.data.value.byId[it] }
+        val between = MusicStore.gapOf(songItem) != null
+        val songRow = song?.let { s ->
+            WidgetEpisode(0, s.title, s.artist, if (between) "${s.artist} · between podcasts" else listOf(s.artist, s.album).filter { it.isNotBlank() }.joinToString(" · "), bookArt(music.cover(s)))
+        }
+        val apart = book != null || song != null
         val currentRow = current?.let { e ->
             val leftSec = ((durationMs - positionMs) / 1000).coerceAtLeast(0)
             val parts = buildList {
@@ -101,8 +115,8 @@ object PlayerWidgets {
             WidgetEpisode(e.episode.id, e.episode.title, e.podcastTitle, parts.joinToString(" · "), art(context, e.artworkUrl, 192))
         }
 
-        // With a book loaded, all of Up Next is still to come.
-        val rest = queue.filter { book != null || it != current?.episode?.id }
+        // With a book or music loaded, all of Up Next is still to come.
+        val rest = queue.filter { apart || it != current?.episode?.id }
         val rows = if (upNextRows > 0) {
             rest.take(upNextRows).mapNotNull { id -> repo.db.episodes().getWithPodcast(id) }.map { e ->
                 val len = e.episode.durationSec?.let { Durations.short((it * 1000 - e.episode.positionMs).coerceAtLeast(0) / 1000) }
@@ -111,13 +125,15 @@ object PlayerWidgets {
         } else emptyList()
 
         WidgetData(
-            current = bookRow ?: currentRow,
-            isPlaying = if (book != null) prefs.getBoolean("playing", false) else playing,
-            progress = if (book != null) (prefs.getLong("position", 0).toFloat() / book.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f) else if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
+            current = songRow ?: bookRow ?: currentRow,
+            isPlaying = if (apart) prefs.getBoolean("playing", false) else playing,
+            progress = if (apart) (prefs.getLong("position", 0).toFloat() / (song?.durationMs ?: book?.durationMs ?: 1).coerceAtLeast(1)).coerceIn(0f, 1f) else if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
             inAd = loaded != null && prefs.getBoolean("inAd", false),
-            resume = book == null && loaded == null && current != null,
+            resume = !apart && loaded == null && current != null,
             upNext = rows,
             upNextCount = rest.size,
+            song = song != null,
+            between = song != null && between,
         )
     }
 

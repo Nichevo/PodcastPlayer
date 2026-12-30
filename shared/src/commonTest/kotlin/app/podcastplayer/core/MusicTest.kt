@@ -7,7 +7,12 @@ import app.podcastplayer.core.music.GapEvery
 import app.podcastplayer.core.music.GapState
 import app.podcastplayer.core.music.Gaps
 import app.podcastplayer.core.music.M3u
+import app.podcastplayer.core.books.BookWish
+import app.podcastplayer.core.music.MusicCatalogue
 import app.podcastplayer.core.music.MusicDays
+import app.podcastplayer.core.music.MusicFiles
+import app.podcastplayer.core.music.MusicSync
+import app.podcastplayer.core.music.SharedMusic
 import app.podcastplayer.core.music.MusicStats
 import app.podcastplayer.core.music.Played
 import app.podcastplayer.core.music.Playlist
@@ -142,6 +147,50 @@ class MusicTest {
     fun aGenreWrittenTwoWaysIsOne() {
         val g = Songs.genres(listOf(Song("1", "A", genres = listOf("Pop-Rock")), Song("2", "B", genres = listOf("Pop Rock", "Pop/Rock")), Song("3", "C", genres = listOf("Pop"))))
         assertEquals(listOf("Pop" to 1, "Pop-Rock" to 2), g.map { it.name to it.songs.size })
+    }
+
+    // ---------- With the phone ----------
+
+    @Test
+    fun theNewerWordCounts() {
+        val a = Playlist("a", "Walks", listOf("1"), changedAt = 10)
+        val b = Playlist("b", "Work", listOf("2"), changedAt = 10)
+        val pc = SharedMusic(listOf(a, b), wishes = mapOf("song:1" to BookWish(true, 5)))
+        val phone = SharedMusic(listOf(b.copy(name = "Quiet work", changedAt = 20), Playlist("c", "New", changedAt = 5)), gone = mapOf("a" to 15), wishes = mapOf("song:1" to BookWish(false, 6)))
+        for (both in listOf(pc.with(phone), phone.with(pc))) {
+            assertEquals(setOf("Quiet work", "New"), both.playlists.map { it.name }.toSet())
+            assertEquals(false, both.wishes["song:1"]?.onPhone)
+        }
+        // Put back after it was removed: it's there again.
+        assertEquals(3, pc.copy(playlists = listOf(a.copy(changedAt = 30), b)).with(phone).playlists.size)
+        assertEquals(pc, pc.with(pc))
+    }
+
+    @Test
+    fun whatShouldBeOnThePhone() {
+        val all = some.associateBy { it.id }
+        val ids = some.map { it.id }
+        fun wanted(vararg w: Pair<String, BookWish>) = SharedMusic(listOf(Playlist("a", "A", ids.take(2))), wishes = mapOf(*w)).onPhone(all, emptyMap(), 0)
+        val list = MusicFiles.listKey("a")
+        assertEquals(emptySet(), wanted())
+        assertEquals(ids.take(2).toSet(), wanted(list to BookWish(true, 5)))
+        assertEquals(ids.take(3).toSet(), wanted(list to BookWish(true, 5), MusicFiles.songKey(ids[2]) to BookWish(true, 1)))
+        // Taken off by hand, and then the playlist is sent again.
+        assertEquals(setOf(ids[1]), wanted(list to BookWish(true, 5), MusicFiles.songKey(ids[0]) to BookWish(false, 6)))
+        assertEquals(ids.take(2).toSet(), wanted(list to BookWish(true, 7), MusicFiles.songKey(ids[0]) to BookWish(false, 6)))
+        assertEquals(setOf(ids[0]), wanted(list to BookWish(false, 7), MusicFiles.songKey(ids[0]) to BookWish(true, 1)))
+    }
+
+    @Test
+    fun theListOfSongsSurvivesTheTrip() {
+        val c = MusicCatalogue(songs = some, covers = setOf(some[0].albumId))
+        assertEquals(c, MusicCatalogue.parse(c.toJson()))
+        assertEquals(mapOf("x" to SongPlays(5, 9)), MusicSync.plays(mapOf("x" to SongPlays(2, 9)), mapOf("x" to SongPlays(3, 4))))
+        assertTrue(MusicSync.asIs("mp3", null, 8_000_000, 240_000))
+        assertTrue(MusicSync.asIs("m4a", "aac", 8_000_000, 240_000))
+        assertTrue(!MusicSync.asIs("m4a", "alac", 8_000_000, 240_000))
+        assertTrue(!MusicSync.asIs("flac", null, 30_000_000, 240_000))
+        assertTrue(!MusicSync.asIs("wma", null, 4_000_000, 240_000))
     }
 
     // ---------- Between podcasts ----------

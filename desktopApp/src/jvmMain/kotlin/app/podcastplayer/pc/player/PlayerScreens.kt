@@ -307,7 +307,7 @@ fun PlayerApp(
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 when (tab) {
                     Tab.UP_NEXT -> UpNextPage(data, now, onSelect = { select(it) }, onPlay = { player.play(it) }, lib = lib, sync = sync, songs = songs, gaps = gaps) { songs.betweenShown = true; songs.foldersShown = false; tab = Tab.MUSIC }
-                    Tab.MUSIC -> MusicPage(songs)
+                    Tab.MUSIC -> { songs.linked = dropboxConnected; MusicPage(songs) }
                     Tab.VIDEOS -> VideosPage(videos, youtube, now, onSelect = { select(it) }, onWatch = { e ->
                         val start = if (YouTube.isYouTubeOnly(e)) videos.positionOf(e.key) else (lib.episode(e.key) ?: e).let { if (it.played) 0 else it.positionMs }
                         videoServer.open(e, start)
@@ -333,7 +333,7 @@ fun PlayerApp(
                             onOpenRecap = { recapYear = it },
                             books = remember(bookData.books, bookData.states, bookData.days, bookData.phoneDays) { BookHistory(bookData.books, bookData.states, bookData.days + bookData.phoneDays) },
                             onOpenBook = { desk.picked = it; tab = Tab.AUDIOBOOKS },
-                            songs = musicData.byId, musicDays = musicData.days,
+                            songs = musicData.byId, musicDays = musicData.days + musicData.phoneDays,
                         )
                     }
                     Tab.PROCESSING -> Column(Modifier.fillMaxSize()) { processing() }
@@ -433,6 +433,12 @@ private fun Nav(tab: Tab, data: LibraryData, books: Int, songs: Int, shelf: Shel
         Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE3E0F2)))
         Spacer(Modifier.height(8.dp))
         NavFoot("Settings", null, tab == Tab.SETTINGS, NavText, { GearIcon(it) }) { onTab(Tab.SETTINGS) }
+        val space by PhoneSpace.state.collectAsState()
+        var spaceShown by remember { mutableStateOf(false) }
+        space?.let { s ->
+            NavFoot("Phone space", "${PhoneSpace.size(s.used)} used", false, NavText, { PhoneIcon(it) }) { spaceShown = true }
+            if (spaceShown) PhoneSpaceDialog(s) { spaceShown = false }
+        }
         // How the sync with the phone is doing. A click syncs now, or opens the place to set it up.
         val bad = sync.error != null
         NavFoot(

@@ -29,7 +29,7 @@ import app.podcastplayer.core.stats.StatsText
 internal fun LazyListScope.musicItems(days: List<MusicDay>, report: MusicReport, previous: MusicReport?, period: Period, today: Long) {
     if (report.ms == 0L && report.plays == 0) {
         item {
-            Text("No music yet for this period. It's counted as you play it on this PC.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("No music yet for this period. It's counted as you play it, on the PC and the phone.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }
@@ -85,7 +85,7 @@ private fun MusicHeadline(report: MusicReport, previous: MusicReport?, period: P
                     "${StatsText.duration(previous.ms)} in ${period.previousLabel}", Modifier.padding(start = 12.dp), style = MaterialTheme.typography.labelMedium, color = on.copy(alpha = 0.9f),
                 )
             }
-            Text("On this PC. Not part of the podcast or book times.", style = MaterialTheme.typography.bodyMedium, color = on.copy(alpha = 0.9f))
+            Text("Not part of the podcast or book times.", style = MaterialTheme.typography.bodyMedium, color = on.copy(alpha = 0.9f))
         }
     }
 }

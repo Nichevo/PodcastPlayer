@@ -18,6 +18,13 @@ object Commands {
     const val BOOK_STATUS = "app.podcastplayer.BOOK_STATUS"
     const val ARG_STATUS = "status"
 
+    /** Plays the music's queue from where it is. */
+    const val PLAY_MUSIC = "app.podcastplayer.PLAY_MUSIC"
+    /** The music's queue was changed. */
+    const val MUSIC_QUEUE = "app.podcastplayer.MUSIC_QUEUE"
+    /** Takes music that plays by itself out of the player. */
+    const val CLOSE_MUSIC = "app.podcastplayer.CLOSE_MUSIC"
+
     const val ARG_MINUTES = "minutes"
 
     /** Sleep timer: minutes > 0 sets a timer, 0 cancels, [SLEEP_END_OF_EPISODE] stops at the end of this episode (or of a book's chapter). */
@@ -41,5 +48,8 @@ object Commands {
     val clipLast = SessionCommand(CLIP_LAST, Bundle.EMPTY)
     val closeBook = SessionCommand(CLOSE_BOOK, Bundle.EMPTY)
     val bookStatus = SessionCommand(BOOK_STATUS, Bundle.EMPTY)
-    val all = listOf(sleep, skipAd, nextEpisode, undoAdSkip, clipLast, closeBook, bookStatus)
+    val playMusic = SessionCommand(PLAY_MUSIC, Bundle.EMPTY)
+    val musicQueue = SessionCommand(MUSIC_QUEUE, Bundle.EMPTY)
+    val closeMusic = SessionCommand(CLOSE_MUSIC, Bundle.EMPTY)
+    val all = listOf(playMusic, musicQueue, closeMusic, sleep, skipAd, nextEpisode, undoAdSkip, clipLast, closeBook, bookStatus)
 }

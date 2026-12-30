@@ -43,6 +43,13 @@ import app.podcastplayer.core.books.BookMeter
 import app.podcastplayer.core.books.BookShelf
 import app.podcastplayer.core.books.BookStatus
 import app.podcastplayer.core.books.BookSync
+import app.podcastplayer.core.audio.SpeechEffects
+import app.podcastplayer.core.music.Repeat
+import app.podcastplayer.core.music.Song
+import app.podcastplayer.core.music.Songs
+import app.podcastplayer.music.MusicStore
+import app.podcastplayer.music.gapOf
+import app.podcastplayer.music.songId
 import app.podcastplayer.core.sync.SyncFiles
 import androidx.media3.session.CommandButton
 import app.podcastplayer.core.ads.AdDetector
@@ -94,6 +101,8 @@ class PlaybackService : MediaLibraryService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + CrashLog.handler("playback service"))
     private val repo get() = (application as PodcastApp).repository
     private val books get() = (application as PodcastApp).books
+    private val music get() = (application as PodcastApp).music
+    private val between get() = (application as PodcastApp).between
 
     private lateinit var exo: ExoPlayer
     private lateinit var player: PodcastForwardingPlayer
@@ -174,10 +183,7 @@ class PlaybackService : MediaLibraryService() {
         exo = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(BookSources(sources, books))
             .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
-                    .build(),
+                attributes(music = false),
                 /* handleAudioFocus = */ true,
             )
             .setHandleAudioBecomingNoisy(true) // pause when headphones disconnect
@@ -206,8 +212,10 @@ class PlaybackService : MediaLibraryService() {
                     autoSkipAds = podcast?.autoSkipAds == true || s.skipAdsEverywhere
                     adState.autoSkip = autoSkipAds
                 }
-                exo.skipSilenceEnabled = s.skipSilence
-                speechProcessor.effects = s.effects
+                if (currentSong == null) {
+                    exo.skipSilenceEnabled = s.skipSilence
+                    speechProcessor.effects = s.effects
+                }
             }
         }
         scope.launch {
@@ -230,6 +238,8 @@ class PlaybackService : MediaLibraryService() {
                 useDownloadedFiles()
             }
         }
+        // The music after the episode that's playing was chosen, or changed.
+        scope.launch { between.gaps.map { currentEpisodeId?.let(between::after) }.distinctUntilChanged().collect { addMusic() } }
         scope.launch { repo.movedElsewhere.collect { followOtherDevice(it) } }
         scope.launch { books.movedElsewhere.collect { followPcInBook(it) } }
         scope.launch { savePositionLoop() }
@@ -252,7 +262,7 @@ class PlaybackService : MediaLibraryService() {
         volumeKeeper.stop()
         // On the app's scope: this service's own scope is cancelled a few lines down, before a save could run.
         saveCurrentPosition((application as PodcastApp).appScope)
-        PlayerWidgets.saveState(this, currentEpisodeId, false, exo.currentPosition, exo.duration, offeredAd != null, bookId = currentBookId)
+        PlayerWidgets.saveState(this, currentEpisodeId, false, exo.currentPosition, exo.duration, offeredAd != null, bookId = currentBookId, song = currentSong?.mediaId)
         PlayerWidgets.requestUpdate(this)
         session?.release()
         exo.release()
@@ -269,50 +279,245 @@ class PlaybackService : MediaLibraryService() {
         return ids.mapNotNull { byId[it] }.map(MediaItems::playable)
     }
 
+    /** The same for [mediaIds] that may be songs between podcasts too. */
+    private suspend fun items(mediaIds: List<String>): List<MediaItem> {
+        val episodes = playables(mediaIds.mapNotNull { it.toLongOrNull() }).associateBy { it.mediaId }
+        return mediaIds.mapNotNull { id -> episodes[id] ?: MusicStore.idOf(id)?.let { music.playable(it, id) } }
+    }
+
+    /** [queue] with the music that comes right after the first episode, [now], if there is any. */
+    private fun withMusic(now: Long, queue: List<Long>): List<String> =
+        queue.flatMap { id -> if (id == now) listOf(id.toString()) + between.after(id).map { MusicStore.gapId(id, it) } else listOf(id.toString()) }
+
     private suspend fun reconcile(queue: List<Long>) {
         books.ready()
-        // The service starts with what was playing last, also when that was a book.
-        if (exo.mediaItemCount == 0) books.last?.let { id ->
-            val item = books.playable(id) ?: return@let
-            exo.setMediaItem(item, books.startAt(id))
-            exo.prepare()
+        music.ready()
+        // The service starts with what was playing last, also when that was a book or music.
+        if (exo.mediaItemCount == 0) {
+            val book = books.last?.let(books::playable)
+            if (book != null) {
+                exo.setMediaItem(book, books.startAt(book.bookId!!))
+                exo.prepare()
+            } else if (music.data.value.queue.loaded) {
+                loadMusic()
+            }
         }
         // Loading episodes suspends, and the player can move on meanwhile: go round again if it did.
         repeat(3) {
-            if (exo.currentMediaItem?.bookId != null) return
-            val currentId = exo.currentMediaItem?.mediaId?.toLongOrNull()
-            val playlistIds = (0 until exo.mediaItemCount).mapNotNull { exo.getMediaItemAt(it).mediaId.toLongOrNull() }
+            val current = exo.currentMediaItem
+            if (current?.bookId != null || current?.alone == true) return
+            val currentId = current?.mediaId?.toLongOrNull()
+            val gap = current?.gapOf
+            val playlist = (0 until exo.mediaItemCount).map { exo.getMediaItemAt(it).mediaId }
 
             // Nothing loaded, or what's loaded has finished and left Up Next while not playing:
             // load Up Next from its head, so "play" starts the next episode and not the finished one again.
-            val finishedAndGone = currentId != null && currentId !in queue &&
+            val over = if (gap != null) exo.playbackState == Player.STATE_ENDED else currentId != null && currentId !in queue &&
                 (exo.playbackState == Player.STATE_ENDED || (currentId == lastFinishedId && !exo.playWhenReady))
-            if (currentId == null || finishedAndGone) {
-                if (queue.isEmpty()) return
-                val first = repo.db.episodes().get(queue.first()) ?: return
-                val items = playables(queue)
-                if (exo.currentMediaItem?.bookId != null || exo.currentMediaItem?.mediaId?.toLongOrNull() != currentId) return@repeat
+            if (current == null || over) {
+                val coming = queue.filter { it != gap }
+                if (coming.isEmpty()) return
+                val first = repo.db.episodes().get(coming.first()) ?: return
+                val items = items(withMusic(coming.first(), coming))
+                if (exo.currentMediaItem?.mediaId != current?.mediaId) return@repeat
                 // An episode added after everything finished waits for "play"; it doesn't start by itself.
-                if (finishedAndGone) exo.pause()
+                if (over) exo.pause()
                 exo.setMediaItems(items, 0, if (first.played) 0 else first.positionMs)
                 exo.prepare()
                 return
             }
 
-            val desired = if (currentId in queue) queue else listOf(currentId) + queue
-            if (desired == playlistIds) return
+            val desired = when {
+                // The rest of the music, and then Up Next without the episode it came after.
+                gap != null -> playlist.drop(exo.currentMediaItemIndex).takeWhile { MusicStore.gapOf(it) == gap } + queue.filter { it != gap }.map { it.toString() }
+                currentId != null -> withMusic(currentId, if (currentId in queue) queue else listOf(currentId) + queue)
+                else -> return
+            }
+            if (desired == playlist) return
 
-            val idx = desired.indexOf(currentId)
-            val before = playables(desired.subList(0, idx))
-            val after = playables(desired.subList(idx + 1, desired.size))
-            if (exo.currentMediaItem?.mediaId?.toLongOrNull() != currentId) return@repeat
-
-            val cur = exo.currentMediaItemIndex
-            if (cur + 1 < exo.mediaItemCount) exo.removeMediaItems(cur + 1, exo.mediaItemCount)
-            if (cur > 0) exo.removeMediaItems(0, cur)
-            exo.addMediaItems(after)
-            exo.addMediaItems(0, before)
+            val idx = desired.indexOf(current.mediaId)
+            val before = items(desired.subList(0, idx))
+            val after = items(desired.subList(idx + 1, desired.size))
+            if (exo.currentMediaItem?.mediaId != current.mediaId) return@repeat
+            changeAround(before, after)
             return
+        }
+    }
+
+    /** Puts the music that was chosen after the episode that's loaded. Nothing changes when there's none. */
+    private suspend fun addMusic() {
+        val id = currentEpisodeId ?: return
+        val now = (exo.currentMediaItemIndex + 1 until exo.mediaItemCount).map { exo.getMediaItemAt(it) }.takeWhile { it.gapOf == id }.map { it.songId }
+        if (now == between.after(id)) return
+        try {
+            reconcile(repo.db.queue().ids())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CrashLog.caught("Music between podcasts", e)
+        }
+    }
+
+    /** Replaces everything but the current item. */
+    private fun changeAround(before: List<MediaItem>, after: List<MediaItem>) {
+        val cur = exo.currentMediaItemIndex
+        if (cur + 1 < exo.mediaItemCount) exo.removeMediaItems(cur + 1, exo.mediaItemCount)
+        if (cur > 0) exo.removeMediaItems(0, cur)
+        exo.addMediaItems(after)
+        exo.addMediaItems(0, before)
+    }
+
+    // ---------- Music ----------
+
+    /** Played by itself: then the playlist is the music's own queue, and Up Next waits. */
+    private val MediaItem.alone: Boolean get() = songId != null && gapOf == null
+
+    /** Puts the music's queue in the player, where it was. False if none of it is here. */
+    private fun loadMusic(): Boolean {
+        val had = music.data.value
+        if (had.queue.ids.any { it !in had.files }) music.changeQueue { q ->
+            val ids = q.ids.filter { it in had.files }
+            val now = q.current?.takeIf { it in had.files }
+            q.copy(ids = ids, unshuffled = q.unshuffled?.filter { it in had.files }, index = ids.indexOf(now).coerceAtLeast(0), positionMs = if (now == null) 0 else q.positionMs)
+        }
+        val q = music.data.value.queue
+        val items = q.ids.mapNotNull { music.playable(it) }
+        if (items.isEmpty()) return false
+        exo.setMediaItems(items, q.index.coerceIn(items.indices), q.positionMs)
+        exo.prepare()
+        return true
+    }
+
+    /** The music's queue was changed on screen: the player follows, and what plays goes on. */
+    private fun followQueue() {
+        val current = exo.currentMediaItem?.takeIf { it.alone } ?: return
+        val q = music.data.value.queue
+        exo.repeatMode = q.repeat.mode
+        if (q.ids.isEmpty()) { scope.launch { closeMusic() }; return }
+        if (q.current != current.songId) {
+            val playing = exo.playWhenReady
+            if (loadMusic()) exo.playWhenReady = playing
+            return
+        }
+        if ((0 until exo.mediaItemCount).map { exo.getMediaItemAt(it).songId } == q.ids) return
+        changeAround(q.ids.take(q.index).mapNotNull { music.playable(it) }, q.ids.drop(q.index + 1).mapNotNull { music.playable(it) })
+    }
+
+    private val Repeat.mode: Int get() = when (this) { Repeat.OFF -> Player.REPEAT_MODE_OFF; Repeat.ALL -> Player.REPEAT_MODE_ALL; Repeat.ONE -> Player.REPEAT_MODE_ONE }
+
+    /** Takes the music out of the player and puts Up Next back, waiting for "play". */
+    private suspend fun closeMusic() {
+        if (exo.currentMediaItem?.alone != true) return
+        exo.pause()
+        exo.clearMediaItems()
+        music.changeQueue { it.copy(loaded = false) }
+        withContext(Dispatchers.IO) { music.tidy() }
+        if (exo.mediaItemCount == 0) reconcile(repo.db.queue().ids())
+    }
+
+    private var currentSong: MediaItem? = null
+    private val songMeter = BookMeter()
+    private var songHeardMs = 0L
+    private var songCounted = false
+    private var soundJob: Job? = null
+    private var badSongs = 0
+
+    /** Counts listening to a song, and a play once half of it (or four minutes) was heard. */
+    private fun countSong() {
+        val took = songMeter.beat(exo.currentMediaItem?.songId != null && exo.isPlaying, SystemClock.elapsedRealtime())
+        val item = currentSong ?: return
+        if (took <= 0) return
+        val id = item.songId ?: return
+        songHeardMs += took
+        val play = !songCounted && songHeardMs >= minOf((music.data.value.byId[id]?.durationMs ?: 0) / 2, 240_000L)
+        if (play) songCounted = true
+        music.listened(id, took, play, between = item.gapOf != null)
+    }
+
+    /**
+     * Another item is loaded: songs play as they were made, at 1x and without the changes that are for talking,
+     * about as loud as the podcasts. Between podcasts they come in and go out softly.
+     */
+    private fun startSong(item: MediaItem?) {
+        val before = currentSong
+        val song = item?.songId
+        currentSong = item?.takeIf { song != null }
+        songHeardMs = 0
+        songCounted = false
+        soundJob?.cancel()
+        val alone = item?.alone == true
+        if (item != null) {
+            if (alone != (before?.alone == true)) exo.setAudioAttributes(attributes(music = alone), true)
+            val repeat = if (alone) music.data.value.queue.repeat.mode else Player.REPEAT_MODE_OFF
+            if (exo.repeatMode != repeat) exo.repeatMode = repeat
+            val q = music.data.value.queue
+            if (alone) music.changeQueue { it.copy(loaded = true, index = exo.currentMediaItemIndex, positionMs = exo.currentPosition) }
+            else if (q.loaded) music.changeQueue { it.copy(loaded = false) }
+        }
+        if (song == null) {
+            if (before != null) {
+                exo.volume = 1f
+                exo.skipSilenceEnabled = settings.skipSilence
+                speechProcessor.effects = settings.effects
+                publishExtras()
+            }
+            return
+        }
+        exo.skipSilenceEnabled = false
+        speechProcessor.effects = SpeechEffects()
+        if (exo.playbackParameters != PlaybackParameters.DEFAULT) exo.playbackParameters = PlaybackParameters.DEFAULT
+        val level = music.volume(song)
+        val gap = item.gapOf
+        if (before?.alone != alone) publishExtras()
+        if (gap == null) { exo.volume = level; return }
+        val first = before?.gapOf != gap
+        exo.volume = if (first) 0f else level
+        between.started(song)
+        soundJob = scope.launch {
+            while (isActive && exo.currentMediaItem?.mediaId == item.mediaId) {
+                val at = exo.currentPosition
+                val left = exo.duration.takeIf { it > 0 }?.let { it - at } ?: Long.MAX_VALUE
+                val last = nextItem()?.gapOf != gap
+                val fadeIn = if (first) (at / 1500f).coerceIn(0f, 1f) else 1f
+                val fadeOut = if (last && left < 3000) (left / 3000f).coerceIn(0f, 1f) else 1f
+                exo.volume = level * fadeIn * fadeOut
+                delay(if (fadeIn < 1f || left < 3500) 40 else 250)
+            }
+        }
+    }
+
+    private fun nextItem(): MediaItem? = (exo.currentMediaItemIndex + 1).takeIf { it < exo.mediaItemCount }?.let(exo::getMediaItemAt)
+
+    /** On to the next episode, past the music before it. False if there's none. */
+    private fun toNextEpisode(): Boolean {
+        val i = (exo.currentMediaItemIndex + 1 until exo.mediaItemCount).firstOrNull { exo.getMediaItemAt(it).mediaId.toLongOrNull() != null } ?: return false
+        exo.seekToDefaultPosition(i)
+        return true
+    }
+
+    private fun attributes(music: Boolean) = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(if (music) C.AUDIO_CONTENT_TYPE_MUSIC else C.AUDIO_CONTENT_TYPE_SPEECH)
+        .build()
+
+    /** What a car or a watch picked from the music: it's queued with the list it was in. */
+    private fun picked(mediaId: String): MediaSession.MediaItemsWithStartPosition? {
+        val (list, song) = MediaItems.parsePick(mediaId) ?: return null
+        val d = music.data.value
+        when (list) {
+            MediaItems.SHUFFLE -> music.line(d.here.map { it.id }, shuffle = true)
+            else -> music.line(songsOf(list).map { it.id }, song)
+        }
+        val q = music.data.value.queue
+        return MediaSession.MediaItemsWithStartPosition(q.ids.mapNotNull { music.playable(it) }, q.index, 0)
+    }
+
+    private fun songsOf(list: String): List<Song> {
+        val d = music.data.value
+        return when {
+            list == MediaItems.ALL_SONGS -> d.here.sortedBy { it.title.lowercase() }.take(500)
+            else -> MediaItems.parseSongList(list)?.let { d.playlist(it) }?.let(d::played)
+                ?: MediaItems.parseAlbum(list)?.let { id -> d.here.filter { it.albumId == id }.sortedWith(Songs.ALBUM_ORDER) }.orEmpty()
         }
     }
 
@@ -438,6 +643,11 @@ class PlaybackService : MediaLibraryService() {
 
     private fun saveCurrentPosition(on: CoroutineScope = scope) {
         countBook()
+        countSong()
+        exo.currentMediaItem?.takeIf { it.songId != null }?.let { item ->
+            if (item.alone) music.changeQueue { it.copy(index = exo.currentMediaItemIndex, positionMs = exo.currentPosition) }
+            return
+        }
         exo.currentMediaItem?.bookId?.let { id ->
             if (!heardSinceSave) return
             heardSinceSave = exo.isPlaying
@@ -465,6 +675,7 @@ class PlaybackService : MediaLibraryService() {
     private fun finishEpisode(id: Long, endPositionMs: Long) {
         lastFinishedId = id
         log(PlaybackEventType.COMPLETED, id, pos = endPositionMs.coerceAtLeast(0))
+        between.ended(id)
         scope.launch(Dispatchers.IO) {
             repo.db.episodes().setPlayed(listOf(id), true, System.currentTimeMillis())
             repo.finished(listOf(id))
@@ -535,7 +746,7 @@ class PlaybackService : MediaLibraryService() {
                 exo.pause()
                 clearSleepTimer()
                 log(PlaybackEventType.SLEEP_TIMER_STOP, id)
-                if (exo.hasNextMediaItem()) exo.seekToNextMediaItem()
+                toNextEpisode()
             }
             exo.hasNextMediaItem() -> exo.seekToNextMediaItem()
             else -> exo.pause()
@@ -644,6 +855,13 @@ class PlaybackService : MediaLibraryService() {
             val newId = mediaItem?.mediaId?.toLongOrNull()
             val book = mediaItem?.bookId
             val otherBook = book != currentBookId
+            // The song before this one is counted to its end.
+            countSong()
+            var pastMusic = false
+            if (currentSong != null && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && sleepAt == END_OF_EPISODE) {
+                exo.pause()
+                clearSleepTimer()
+            }
             if (previous != null && previous != newId && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                 // The player is already on the next episode here, so its position and length are the
                 // new episode's: use where the old one actually ended.
@@ -652,7 +870,9 @@ class PlaybackService : MediaLibraryService() {
                     heardSinceSave = false // nothing of the next episode was heard
                     exo.pause()
                     clearSleepTimer()
-                    log(PlaybackEventType.SLEEP_TIMER_STOP, newId)
+                    if (newId != null) log(PlaybackEventType.SLEEP_TIMER_STOP, newId) else log(PlaybackEventType.SLEEP_TIMER_STOP, previous, pos = autoEnd?.second ?: knownDurationMs)
+                    // Asleep: the music after the episode isn't kept for the morning.
+                    pastMusic = true
                 }
             }
             // An episode finished a moment ago and started again counts as playing: its place is saved again.
@@ -660,6 +880,8 @@ class PlaybackService : MediaLibraryService() {
             currentEpisodeId = newId
             currentBookId = book
             repo.nowPlayingId = newId
+            between.current.value = newId
+            startSong(mediaItem)
             updateWidgets()
             if (otherBook) {
                 // Not when the player is just empty for a moment.
@@ -691,10 +913,12 @@ class PlaybackService : MediaLibraryService() {
                     // Moving straight on to another episode doesn't toggle play/pause, so mark
                     // where listening to this one starts (after any resume position or intro trim).
                     if (continuing && exo.playWhenReady && currentEpisodeId == newId) log(PlaybackEventType.PLAY, newId)
+                    addMusic()
                 }
             } else if (newId == null) {
                 loadedFlow.value = null
             }
+            if (pastMusic && mediaItem?.gapOf != null) toNextEpisode()
         }
 
         override fun onPlaybackStateChanged(state: Int) {
@@ -704,6 +928,8 @@ class PlaybackService : MediaLibraryService() {
                 if (sleepAt == END_OF_EPISODE) clearSleepTimer()
                 // Nothing left to play: without this the player still counts as playing, on the widget too.
                 exo.pause()
+                // The music is through: "play" starts it again.
+                if (exo.currentMediaItem?.alone == true) exo.seekTo(0, 0)
             }
         }
 
@@ -711,6 +937,12 @@ class PlaybackService : MediaLibraryService() {
         override fun onPlayerError(error: PlaybackException) {
             Log.w("Playback", "Stopped", error)
             if (!exo.playWhenReady) return
+            // A song that can't be played is passed over, but not a whole list of them.
+            if (currentSong != null && exo.hasNextMediaItem() && ++badSongs < 5) {
+                exo.seekToNextMediaItem()
+                exo.prepare()
+                return
+            }
             // Saves the place, and the listening ends here in the log.
             exo.pause()
             val why = when (error.errorCode) {
@@ -724,7 +956,8 @@ class PlaybackService : MediaLibraryService() {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             CrashLog.set("playing", isPlaying)
             countBook()
-            if (isPlaying) heardSinceSave = true
+            countSong()
+            if (isPlaying) { heardSinceSave = true; badSongs = 0 }
             updateWidgets()
         }
 
@@ -756,6 +989,10 @@ class PlaybackService : MediaLibraryService() {
             if (oldBook != null && oldBook != new.mediaItem?.bookId && heardSinceSave) saveBook(oldBook, old.positionMs)
             // Straight from an episode to a book: the listening to the episode ends here.
             if (oldId != null && new.mediaItem?.bookId != null && exo.playWhenReady) log(PlaybackEventType.PAUSE, oldId, pos = old.positionMs)
+            // The same for one that was left for music; a finished one has ended already.
+            if (oldId != null && new.mediaItem?.songId != null && reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION && oldId != lastFinishedId && exo.playWhenReady) log(PlaybackEventType.PAUSE, oldId, pos = old.positionMs)
+            // Podcasts instead of music: the music's queue remembers where it was.
+            if (old.mediaItem?.alone == true && new.mediaItem?.alone != true) music.changeQueue { it.copy(index = old.mediaItemIndex.coerceIn(0, (it.ids.size - 1).coerceAtLeast(0)), positionMs = old.positionMs) }
             if (oldId != null && oldId != newId && reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
                 autoEnd = oldId to old.positionMs
             }
@@ -842,7 +1079,12 @@ class PlaybackService : MediaLibraryService() {
             .setDisplayName(if (currentBookId != null) "Bookmark" else "Clip last 30 seconds")
             .setSessionCommand(Commands.clipLast)
             .build()
-        val buttons = if (offeredAd != null) listOf(
+        val buttons = if (currentSong != null) listOfNotNull(
+            CommandButton.Builder(CommandButton.ICON_SKIP_FORWARD)
+                .setDisplayName("Go to the podcast")
+                .setSessionCommand(Commands.nextEpisode)
+                .build().takeIf { currentSong?.gapOf != null },
+        ) else if (offeredAd != null) listOf(
             CommandButton.Builder(CommandButton.ICON_FAST_FORWARD)
                 .setDisplayName("Skip ad")
                 .setSessionCommand(Commands.skipAd)
@@ -860,7 +1102,7 @@ class PlaybackService : MediaLibraryService() {
     /** Tells the home-screen widgets what's playing; throttled so a burst of events is one redraw. */
     private fun updateWidgets() {
         if (!::exo.isInitialized) return
-        PlayerWidgets.saveState(this, currentEpisodeId, exo.isPlaying || exo.playWhenReady, exo.currentPosition, exo.duration, offeredAd != null, exo.playbackParameters.speed, currentBookId)
+        PlayerWidgets.saveState(this, currentEpisodeId, exo.isPlaying || exo.playWhenReady, exo.currentPosition, exo.duration, offeredAd != null, exo.playbackParameters.speed, currentBookId, currentSong?.mediaId)
         val now = System.currentTimeMillis()
         if (now - lastWidgetUpdate < 700) {
             scope.launch {
@@ -878,6 +1120,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Saves the last [seconds] heard as a clip, from the notification, car, watch or widget. */
     private fun clipLast(seconds: Int) {
+        if (currentSong != null) return
         currentBookId?.let { book ->
             val at = exo.currentPosition
             books.change(book) { it.withMark(at, System.currentTimeMillis()) }
@@ -934,12 +1177,22 @@ class PlaybackService : MediaLibraryService() {
             seekTo(if (d != C.TIME_UNSET && d > 0) target.coerceAtMost(d - 1000) else target)
         }
 
-        override fun seekToNext() = seekForward()
-        override fun seekToPrevious() = seekBack()
+        /** For songs they are the next and the one before. */
+        override fun seekToNext() = when {
+            currentSong == null -> seekForward()
+            exo.hasNextMediaItem() -> exo.seekToNextMediaItem()
+            else -> exo.pause()
+        }
+
+        override fun seekToPrevious() = when {
+            currentSong == null -> seekBack()
+            exo.currentPosition < 3000 && exo.hasPreviousMediaItem() && exo.getMediaItemAt(exo.previousMediaItemIndex).songId != null -> exo.seekToPreviousMediaItem()
+            else -> exo.seekTo(0)
+        }
 
         override fun play() {
             // Not when it's already playing (a second "play" from a car or headset).
-            if (settings.rewindOnResume && pausedAt > 0 && !playWhenReady) {
+            if (currentSong == null && settings.rewindOnResume && pausedAt > 0 && !playWhenReady) {
                 val away = System.currentTimeMillis() - pausedAt
                 val rewind = when {
                     away > 60 * 60_000L -> 10_000L
@@ -980,6 +1233,9 @@ class PlaybackService : MediaLibraryService() {
                 Commands.SLEEP -> setSleepTimer(args.getInt(Commands.ARG_MINUTES, 0))
                 Commands.SKIP_AD -> skipAd()
                 Commands.UNDO_AD_SKIP -> undoAdSkip()
+                Commands.PLAY_MUSIC -> if (loadMusic()) player.play()
+                Commands.MUSIC_QUEUE -> followQueue()
+                Commands.CLOSE_MUSIC -> scope.launch { closeMusic() }
                 Commands.CLOSE_BOOK -> scope.launch { closeBook() }
                 Commands.BOOK_STATUS -> currentBookId?.let { id ->
                     val status = BookStatus.entries.firstOrNull { it.name == args.getString(Commands.ARG_STATUS) } ?: return@let
@@ -995,9 +1251,7 @@ class PlaybackService : MediaLibraryService() {
                         log(PlaybackEventType.REMOVED_FROM_UP_NEXT, id)
                         scope.launch { repo.removeFromUpNext(listOf(id), logRemoval = false) }
                     }
-                    if (exo.hasNextMediaItem()) {
-                        exo.seekToNextMediaItem()
-                    } else {
+                    if (!toNextEpisode()) {
                         // Pause first, so the place is saved and the listening ends in the log.
                         exo.pause()
                         exo.stop()
@@ -1020,6 +1274,7 @@ class PlaybackService : MediaLibraryService() {
             mediaId: String,
         ): ListenableFuture<LibraryResult<MediaItem>> = scope.future {
             BookStore.idOf(mediaId)?.let { b -> books.ready(); books.playable(b) }?.let { return@future LibraryResult.ofItem(it, null) }
+            MusicStore.idOf(mediaId)?.let { s -> music.ready(); music.playable(s) }?.let { return@future LibraryResult.ofItem(it, null) }
             val id = mediaId.toLongOrNull()
             val e = id?.let { repo.db.episodes().getWithPodcast(it) }
             if (e != null) LibraryResult.ofItem(MediaItems.playable(e), null)
@@ -1035,7 +1290,13 @@ class PlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = scope.future {
             val items: List<MediaItem> = when (parentId) {
-                MediaItems.ROOT -> listOfNotNull(
+                // A car shows four at the top.
+                MediaItems.ROOT -> if (anyMusic()) listOfNotNull(
+                    MediaItems.folder(MediaItems.UP_NEXT, "Up Next"),
+                    MediaItems.folder(MediaItems.PODCASTS, "Podcasts"),
+                    if (anyBooks()) MediaItems.folder(MediaItems.BOOKS, "Audiobooks") else null,
+                    MediaItems.folder(MediaItems.MUSIC, "Music"),
+                ) else listOfNotNull(
                     MediaItems.folder(MediaItems.UP_NEXT, "Up Next"),
                     MediaItems.folder(MediaItems.LATEST, "New episodes"),
                     // A car shows four at the top: with books on the phone, "Downloaded" is under Playlists.
@@ -1043,6 +1304,15 @@ class PlaybackService : MediaLibraryService() {
                     MediaItems.folder(MediaItems.PLAYLISTS, "Playlists"),
                     if (anyBooks()) null else MediaItems.folder(MediaItems.DOWNLOADED, "Downloaded"),
                 )
+                MediaItems.PODCASTS -> listOf(
+                    MediaItems.folder(MediaItems.LATEST, "New episodes"),
+                    MediaItems.folder(MediaItems.DOWNLOADED, "Downloaded"),
+                ) + repo.db.playlists().all().map { MediaItems.folder(MediaItems.playlistId(it.id), it.name) }
+                MediaItems.MUSIC -> music.data.value.let { d ->
+                    listOf(MediaItems.pick(MediaItems.SHUFFLE, null, "Shuffle all music"), MediaItems.folder(MediaItems.ALBUMS, "Albums"), MediaItems.folder(MediaItems.ALL_SONGS, "Songs")) +
+                        d.playlists.filter { d.played(it).isNotEmpty() }.map { MediaItems.folder(MediaItems.songListId(it.id), it.name) }
+                }
+                MediaItems.ALBUMS -> Songs.albums(music.data.value.here).map { MediaItems.folder(MediaItems.albumId(it.id), it.title) }
                 MediaItems.BOOKS -> books.data.value.let { d ->
                     BookShelf.arrange(d.books.filter { it.id in d.have }, d.states).flatMap { it.books }.mapNotNull { books.playable(it.id) }
                 }
@@ -1051,7 +1321,8 @@ class PlaybackService : MediaLibraryService() {
                 MediaItems.UP_NEXT -> playables(repo.db.queue().ids())
                 MediaItems.LATEST -> repo.db.episodes().latest(50).filter { !it.episode.played }.map(MediaItems::playable)
                 MediaItems.DOWNLOADED -> repo.db.episodes().downloaded().map(MediaItems::playable)
-                else -> MediaItems.parsePlaylistId(parentId)?.let { id -> playlistItems(id) }.orEmpty()
+                else -> MediaItems.parsePlaylistId(parentId)?.let { id -> playlistItems(id) }
+                    ?: songsOf(parentId).mapNotNull { s -> music.playable(s.id, MediaItems.pickId(parentId, s.id)) }
             }
             // In Long: "everything" is asked for as one page of Int.MAX_VALUE.
             val from = (page.toLong() * pageSize).coerceAtMost(items.size.toLong())
@@ -1080,6 +1351,10 @@ class PlaybackService : MediaLibraryService() {
                 val item = books.playable(book) ?: return@future MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0)
                 return@future MediaSession.MediaItemsWithStartPosition(listOf(item), 0, if (startPositionMs == C.TIME_UNSET) books.startAt(book) else startPositionMs)
             }
+            if (mediaItems.firstOrNull()?.mediaId?.startsWith(MediaItems.PICK) == true) {
+                music.ready()
+                return@future picked(mediaItems.first().mediaId) ?: MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0)
+            }
             val id = mediaItems.getOrNull(startIndex.coerceAtLeast(0))?.mediaId?.toLongOrNull()
                 ?: mediaItems.firstOrNull()?.mediaId?.toLongOrNull()
             if (id == null) {
@@ -1098,9 +1373,18 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future {
             books.ready()
             books.last?.let { id -> books.playable(id)?.let { return@future MediaSession.MediaItemsWithStartPosition(listOf(it), 0, books.startAt(id)) } }
+            music.ready()
+            val q = music.data.value.queue
+            val songs = if (q.loaded) q.ids.mapNotNull { music.playable(it) } else emptyList()
+            if (songs.isNotEmpty() && songs.size == q.ids.size) return@future MediaSession.MediaItemsWithStartPosition(songs, q.index, q.positionMs)
             val head = repo.db.queue().ids().firstOrNull()
             if (head == null) MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0) else resolveQueueFrom(head)
         }
+    }
+
+    private suspend fun anyMusic(): Boolean {
+        music.ready()
+        return music.data.value.files.isNotEmpty()
     }
 
     private suspend fun anyBooks(): Boolean {

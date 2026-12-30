@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,19 +16,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.SwipeRight
 import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -41,9 +35,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,6 +64,15 @@ import java.util.TimeZone
 
 private val zone = ZoneOffsets { TimeZone.getDefault().getOffset(it).toLong() }
 
+/** What New's sorting and filters go by. [usualShows] is null while unknown: everything counts as usual. */
+internal fun recentFacts(swipe: SwipeSetup, usualShows: Set<Long>?): (EpisodeWithPodcast) -> RecentFacts = { w ->
+    val e = w.episode
+    RecentFacts(
+        e.id, w.podcastTitle, e.publishedAt, e.durationSec, e.played, e.positionMs, e.id in swipe.upNextIds || e.id in swipe.inPlaylistIds,
+        usual = usualShows?.contains(e.podcastId) ?: true,
+    )
+}
+
 /**
  * Recent episodes from every podcast. Swipe right to add to Up Next, swipe left
  * to add to a playlist; long-press to pick several.
@@ -80,12 +80,12 @@ private val zone = ZoneOffsets { TimeZone.getDefault().getOffset(it).toLong() }
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun RecentScreen(
+    home: PodcastsHome,
     /** Null while loading. */
     loaded: List<EpisodeWithPodcast>?,
     options: RecentOptions,
     swipe: SwipeSetup,
     onOptions: ((RecentOptions) -> RecentOptions) -> Unit,
-    onEditSwipes: () -> Unit,
     onOpenEpisode: (Long) -> Unit,
     onPlay: (Long) -> Unit,
     onPlayNext: (List<Long>) -> Unit,
@@ -93,25 +93,15 @@ fun RecentScreen(
     onAddToPlaylist: (List<Long>) -> Unit,
     onSetPlayed: (List<Long>, Boolean) -> Unit,
     onDownload: (List<Long>) -> Unit,
-    onRefresh: () -> Unit,
-    onAddPodcast: () -> Unit,
     /** Podcasts you usually play; null while unknown (everything counts as usual). */
     usualShows: Set<Long>? = null,
-    onOpenSettings: () -> Unit = {},
 ) {
     val episodes = loaded ?: emptyList()
     var selected by remember { mutableStateOf(setOf<Long>()) }
     var sortMenu by remember { mutableStateOf(false) }
-    var moreMenu by remember { mutableStateOf(false) }
     val now = remember(episodes) { System.currentTimeMillis() }
 
-    val facts: (EpisodeWithPodcast) -> RecentFacts = { w ->
-        val e = w.episode
-        RecentFacts(
-            e.id, w.podcastTitle, e.publishedAt, e.durationSec, e.played, e.positionMs, e.id in swipe.upNextIds || e.id in swipe.inPlaylistIds,
-            usual = usualShows?.contains(e.podcastId) ?: true,
-        )
-    }
+    val facts = recentFacts(swipe, usualShows)
     val shown = remember(episodes, options, swipe.upNextIds, swipe.inPlaylistIds, now, usualShows) { RecentFeed.arrange(episodes, options, now, facts) }
     // What "My usual shows" is hiding, for the note at the end of the list.
     val hidden = remember(episodes, options, swipe.upNextIds, swipe.inPlaylistIds, now, usualShows) {
@@ -124,52 +114,20 @@ fun RecentScreen(
 
     Column(Modifier.fillMaxSize()) {
         if (selected.isEmpty()) {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("New episodes", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val totalSec = shown.sumOf { it.episode.durationSec ?: 0 }
-                        Text(
-                            "${shown.size} episodes · ${Durations.short(totalSec)} · ${options.sort.label.lowercase()}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                },
-                actions = {
-                    Box {
-                        IconButton(onClick = { sortMenu = true }) { Icon(Icons.AutoMirrored.Filled.Sort, "Sort") }
-                        DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
-                            RecentSort.entries.forEach { s ->
-                                DropdownMenuItem(
-                                    text = { Text(s.label) },
-                                    leadingIcon = { if (s == options.sort) Icon(Icons.Filled.Check, null) else Spacer(Modifier.size(24.dp)) },
-                                    onClick = { sortMenu = false; onOptions { it.copy(sort = s) } },
-                                )
-                            }
-                        }
-                    }
-                    IconButton(onClick = onRefresh) { Icon(Icons.Filled.Refresh, "Refresh feeds") }
-                    IconButton(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, "Settings") }
-                    Box {
-                        IconButton(onClick = { moreMenu = true }) { Icon(Icons.Filled.MoreVert, "More") }
-                        DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
+            home.Bar {
+                Box {
+                    IconButton(onClick = { sortMenu = true }) { Icon(Icons.AutoMirrored.Filled.Sort, "Sort") }
+                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                        RecentSort.entries.forEach { s ->
                             DropdownMenuItem(
-                                text = { Text("Swipe actions…") },
-                                leadingIcon = { Icon(Icons.Filled.SwipeRight, null) },
-                                onClick = { moreMenu = false; onEditSwipes() },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Add a podcast") },
-                                leadingIcon = { Icon(Icons.Filled.Add, null) },
-                                onClick = { moreMenu = false; onAddPodcast() },
+                                text = { Text(s.label) },
+                                leadingIcon = { if (s == options.sort) Icon(Icons.Filled.Check, null) else Spacer(Modifier.size(24.dp)) },
+                                onClick = { sortMenu = false; onOptions { it.copy(sort = s) } },
                             )
                         }
                     }
-                },
-            )
+                }
+            }
         } else {
             // Queue in the order shown.
             val ids = shown.map { it.episode.id }.filter { it in selected }
@@ -188,6 +146,7 @@ fun RecentScreen(
                 ),
             )
         }
+        home.Toggle()
 
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
@@ -211,7 +170,7 @@ fun RecentScreen(
             )
         }
         Text(
-            "${swipe.hint()} Long-press to pick several.",
+            (if (shown.isEmpty()) "" else "${shown.size} episodes, ${Durations.short(shown.sumOf { it.episode.durationSec ?: 0 })}. ") + "${swipe.hint()} Long-press to pick several.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 2,

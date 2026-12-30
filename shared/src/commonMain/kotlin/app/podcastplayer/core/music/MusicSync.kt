@@ -1,0 +1,142 @@
+package app.podcastplayer.core.music
+
+import app.podcastplayer.core.books.BookServerInfo
+import app.podcastplayer.core.books.BookWish
+import app.podcastplayer.core.sync.SyncFiles
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
+
+object MusicFiles {
+    /** Every song the PC has, packed. The rest is small and changes often. */
+    const val CATALOGUE = SyncFiles.FOLDER + "music.json.gz"
+    const val PC = SyncFiles.FOLDER + "music-pc.json"
+    const val PHONE = SyncFiles.FOLDER + "music-phone.json"
+
+    /** Where the PC's server has a song, and an album's picture. */
+    fun song(id: String) = "/song/$id"
+    fun cover(albumId: String) = "/album/$albumId"
+
+    /** The names wishes go by. */
+    fun songKey(id: String) = "song:$id"
+    fun listKey(id: String) = "list:$id"
+}
+
+/** `sync/music.json.gz` */
+@Serializable
+data class MusicCatalogue(val v: Int = 1, val songs: List<Song> = emptyList(), /** Albums that have a picture. */ val covers: Set<String> = emptySet()) {
+    fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)
+
+    companion object { fun parse(text: String?): MusicCatalogue? = read(serializer(), text) }
+}
+
+/** A song as it goes to the phone: the file itself, or a smaller copy. */
+@Serializable
+data class SentSong(val bytes: Long, val ext: String, /** How much louder or softer it's played, in dB. */ val gainDb: Double = 0.0)
+
+/** What both devices know and may change. */
+@Serializable
+data class SharedMusic(
+    val playlists: List<Playlist> = emptyList(),
+    /** Playlists that were removed, and when. */
+    val gone: Map<String, Long> = emptyMap(),
+    /** What should be on the phone: songs and playlists, by [MusicFiles.songKey] and [MusicFiles.listKey]. */
+    val wishes: Map<String, BookWish> = emptyMap(),
+    /** Songs that stay out of random mixes (true) or may be in them again (false), and since when. */
+    val never: Map<String, BookWish> = emptyMap(),
+) {
+    /** The newer word on each thing. My playlists keep their order; ones that are new here come after them. */
+    fun with(o: SharedMusic): SharedMusic {
+        val gone = (gone.keys + o.gone.keys).associateWith { maxOf(gone[it] ?: 0, o.gone[it] ?: 0) }
+        val theirs = o.playlists.associateBy { it.id }
+        val all = playlists.map { p -> theirs[p.id]?.takeIf { it.changedAt > p.changedAt } ?: p } + o.playlists.filter { p -> playlists.none { it.id == p.id } }
+        return SharedMusic(all.filter { (gone[it.id] ?: -1) < it.changedAt }, gone, newer(wishes, o.wishes), newer(never, o.never))
+    }
+
+    private fun newer(a: Map<String, BookWish>, b: Map<String, BookWish>) = a + b.filter { (k, w) -> (a[k]?.at ?: -1) < w.at }
+
+    fun keeps(list: String): Boolean = wishes[MusicFiles.listKey(list)]?.on == true
+
+    private val BookWish.on: Boolean get() = onPhone
+
+    /**
+     * The songs that should be on the phone: those sent one by one, and those in a playlist that's kept there.
+     * A song taken off by hand stays off, until it or a playlist it's in is sent later than that.
+     */
+    fun onPhone(songs: Map<String, Song>, plays: Map<String, SongPlays>, now: Long): Set<String> {
+        val out = LinkedHashSet<String>()
+        for (p in playlists) {
+            val w = wishes[MusicFiles.listKey(p.id)]?.takeIf { it.on } ?: continue
+            for (s in p.songs(songs, plays, now)) if (wishes[MusicFiles.songKey(s.id)]?.let { it.on || it.at < w.at } != false) out += s.id
+        }
+        for ((k, w) in wishes) if (w.on && k.startsWith(SONG)) k.removePrefix(SONG).let { if (it in songs) out += it }
+        return out
+    }
+
+    private companion object { const val SONG = "song:" }
+}
+
+/** `sync/music-pc.json` */
+@Serializable
+data class MusicPc(
+    val v: Int = 1,
+    val writtenAt: Long = 0,
+    /** Changes when music.json.gz does. */
+    val catalogue: String = "",
+    val shared: SharedMusic = SharedMusic(),
+    /** Songs that can be fetched now. */
+    val ready: Map<String, SentSong> = emptyMap(),
+    val server: BookServerInfo? = null,
+    /** Playing on the PC. */
+    val plays: Map<String, SongPlays> = emptyMap(),
+    val days: List<MusicDay> = emptyList(),
+) {
+    fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)
+
+    companion object { fun parse(text: String?): MusicPc? = read(serializer(), text) }
+}
+
+/** `sync/music-phone.json` */
+@Serializable
+data class MusicPhone(
+    val v: Int = 1,
+    val writtenAt: Long = 0,
+    val shared: SharedMusic = SharedMusic(),
+    /** Songs whose files are on the phone, and what they take. */
+    val have: Set<String> = emptySet(),
+    val usedBytes: Long = 0,
+    val plays: Map<String, SongPlays> = emptyMap(),
+    val days: List<MusicDay> = emptyList(),
+) {
+    fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)
+
+    companion object { fun parse(text: String?): MusicPhone? = read(serializer(), text) }
+}
+
+private fun <T> read(s: KSerializer<T>, text: String?): T? = text?.let { runCatching { SyncFiles.json.decodeFromString(s, it) }.getOrNull() }
+
+object MusicSync {
+    /** Both devices' plays together. */
+    fun plays(mine: Map<String, SongPlays>, theirs: Map<String, SongPlays>): Map<String, SongPlays> =
+        if (theirs.isEmpty()) mine else (mine.keys + theirs.keys).associateWith { id ->
+            val a = mine[id] ?: SongPlays()
+            val b = theirs[id] ?: SongPlays()
+            SongPlays(a.count + b.count, maxOf(a.lastAt, b.lastAt))
+        }
+
+    /** What the other device says now, with what it said before: one that was set up anew has forgotten. */
+    fun keepPlays(old: Map<String, SongPlays>, new: Map<String, SongPlays>): Map<String, SongPlays> =
+        old + new.filter { (id, p) -> (old[id]?.count ?: -1) < p.count }
+
+    fun keepDays(old: List<MusicDay>, new: List<MusicDay>): List<MusicDay> =
+        if (old == new) old else (old + new).groupBy { it.day to it.id }.values.map { same -> same.maxBy { it.ms } }.sortedWith(compareBy({ it.day }, { it.id }))
+
+    /**
+     * How a song goes to the phone. Files that are large because nothing was left out of them, and kinds the
+     * phone's player doesn't know, go as a copy; [codec] is what's inside the file, if that was looked up.
+     */
+    fun asIs(ext: String, codec: String?, bytes: Long, durationMs: Long): Boolean = when (ext) {
+        "mp3", "ogg", "oga", "opus", "aac" -> codec != "flac"
+        "m4a" -> codec == "aac"
+        else -> false
+    } && (durationMs <= 0 || bytes * 8 / durationMs < 500)
+}

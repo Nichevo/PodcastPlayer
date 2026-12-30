@@ -73,6 +73,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.podcastplayer.core.books.BookHistory
 import app.podcastplayer.core.books.BookStats
+import app.podcastplayer.core.music.MusicDay
+import app.podcastplayer.core.music.MusicStats
+import app.podcastplayer.core.music.Song
 import app.podcastplayer.core.stats.EpisodeHistory
 import app.podcastplayer.core.stats.Habits
 import app.podcastplayer.core.stats.ListeningInsights
@@ -99,6 +102,8 @@ import kotlin.math.sin
 
 private val RANGE_LABELS = mapOf(PeriodKind.WEEK to "Week", PeriodKind.MONTH to "Month", PeriodKind.YEAR to "Year", PeriodKind.ALL to "All time")
 private val STATS_TABS = listOf("Overview", "Rhythm", "Shows", "Habits")
+private const val BOOKS_TAB = "Books"
+private const val MUSIC_TAB = "Music"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -112,14 +117,20 @@ fun StatsScreen(
     /** Audiobooks get a tab of their own, if there are any. */
     books: BookHistory = BookHistory(),
     onOpenBook: (String) -> Unit = {},
+    /** Music too: what was played, on the phone and the PC. */
+    music: List<MusicDay> = emptyList(),
+    songs: Map<String, Song> = emptyMap(),
+    startOnMusic: Boolean = false,
     onExportCsv: (Uri) -> Unit,
     onOpenHistory: () -> Unit = {},
 ) {
     var kind by rememberSaveable { mutableStateOf(PeriodKind.MONTH) }
     var offset by rememberSaveable { mutableIntStateOf(0) }
-    var tab by rememberSaveable { mutableIntStateOf(0) }
-    val onBooks = tab == STATS_TABS.size
-    if (onBooks && books.books.isEmpty()) tab = 0
+    val tabs = STATS_TABS + listOfNotNull(BOOKS_TAB.takeIf { books.books.isNotEmpty() }, MUSIC_TAB.takeIf { music.isNotEmpty() || songs.isNotEmpty() })
+    var picked by rememberSaveable { mutableStateOf(if (startOnMusic) MUSIC_TAB else STATS_TABS[0]) }
+    val tab = tabs.indexOf(picked).coerceAtLeast(0)
+    val onBooks = tabs[tab] == BOOKS_TAB
+    val onMusic = tabs[tab] == MUSIC_TAB
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri -> uri?.let(onExportCsv) }
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
@@ -131,8 +142,8 @@ fun StatsScreen(
             },
         )
         PrimaryScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
-            (if (books.books.isEmpty()) STATS_TABS else STATS_TABS + "Books").forEachIndexed { i, title ->
-                Tab(selected = tab == i, onClick = { tab = i }, text = { Text(title, maxLines = 1) })
+            tabs.forEachIndexed { i, title ->
+                Tab(selected = tab == i, onClick = { picked = title }, text = { Text(title, maxLines = 1) })
             }
         }
         if (error != null) {
@@ -163,7 +174,9 @@ fun StatsScreen(
         val previous = remember(stats, period) { Periods.previous(period, stats.today)?.let { stats.report(it.fromDay, it.toDay) } }
         val bookReport = remember(books, period, onBooks) { if (onBooks) BookStats.report(books, period, stats.zone) else null }
         val bookPrevious = remember(books, period, onBooks) { if (onBooks) Periods.previous(period, stats.today)?.let { BookStats.report(books, it, stats.zone) } else null }
-        val firstDay = if (onBooks) BookStats.firstDay(books, stats.zone) else stats.firstDay
+        val musicReport = remember(music, songs, period, onMusic) { if (onMusic) MusicStats.report(music, songs, period) else null }
+        val musicPrevious = remember(music, songs, period, onMusic) { if (onMusic) Periods.previous(period, stats.today)?.let { MusicStats.report(music, songs, it) } else null }
+        val firstDay = if (onBooks) BookStats.firstDay(books, stats.zone) else if (onMusic) music.minOfOrNull { it.day } else stats.firstDay
         val canGoBack = period.fromDay != null && (firstDay ?: stats.today) < period.fromDay!!
 
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -194,7 +207,8 @@ fun StatsScreen(
                     }
                 }
             }
-            if (bookReport != null) bookItems(books, bookReport, bookPrevious, period, stats, onOpenBook)
+            if (musicReport != null) musicItems(music, musicReport, musicPrevious, period, stats.today)
+            else if (bookReport != null) bookItems(books, bookReport, bookPrevious, period, stats, onOpenBook)
             else if (report.isEmpty) {
                 item {
                     Text(
