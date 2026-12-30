@@ -63,7 +63,8 @@ object Series {
     private fun key(title: String) = BookText.sortKey(title.replace(BRACKETS, "").ifBlank { title })
     private fun number(part: String?): Double? = part?.trim()?.toDoubleOrNull()
 
-    private fun same(aPart: String?, aTitle: String, bPart: String?, bTitle: String): Boolean {
+    /** One book, whatever each side calls it. */
+    internal fun same(aPart: String?, aTitle: String, bPart: String?, bTitle: String): Boolean {
         val p = number(aPart)
         val q = number(bPart)
         if (p != null && q != null && p != q) return false
@@ -128,10 +129,12 @@ object Series {
     }
 
     /** Old books sold anew: book 3 can't be new when book 7 has been out for longer. A new "2.5" can. */
-    private fun reissued(r: SeriesRow, rows: List<SeriesRow>): Boolean {
-        val n = number(r.part)?.takeIf { it >= 1 && it % 1.0 == 0.0 } ?: return false
-        val on = r.shop?.releasedOn ?: return false
-        return rows.any { (number(it.part) ?: 0.0) > n && it.shop != null && it.shop.releasedOn < on }
+    private fun reissued(r: SeriesRow, rows: List<SeriesRow>): Boolean = reissued(r.part, r.shop?.releasedOn ?: return false, rows.mapNotNull { o -> o.shop?.let { o.part to it.releasedOn } })
+
+    /** [all] are the numbers and days of the whole series. */
+    internal fun reissued(part: String?, on: String, all: List<Pair<String?, String>>): Boolean {
+        val n = number(part)?.takeIf { it >= 1 && it % 1.0 == 0.0 } ?: return false
+        return all.any { (p, day) -> (number(p) ?: 0.0) > n && day < on }
     }
 
     /** Coming, or out in the last twelve months, and not in the library. [today] is yyyy-MM-dd. */

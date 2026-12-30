@@ -14,6 +14,7 @@ import app.podcastplayer.core.books.NextBook
 import app.podcastplayer.core.books.PhoneChange
 import app.podcastplayer.core.books.PhoneShelf
 import app.podcastplayer.core.books.ReadStatus
+import app.podcastplayer.core.books.WatchedSeries
 import app.podcastplayer.core.export.ExportManifest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -117,6 +118,9 @@ class LibraryStore(private val dir: File, scope: CoroutineScope, private val now
     fun addNext(b: About, later: Boolean, note: String = "", link: String? = null, read: Boolean = false) = add(PhoneChange.Kind.ADD, b) { it.copy(next = NextBook(it.at, b.title, b.author, later, b.isbn, link, note.trim(), it.day, read)) }
     fun changeNext(n: NextBook) = add(PhoneChange.Kind.CHANGE) { it.copy(next = n) }
     fun removeNext(n: NextBook) = add(PhoneChange.Kind.OFF) { it.copy(next = n) }
+
+    /** Starts or stops waiting for the next book of a series. The PC looks for it. */
+    fun watch(w: WatchedSeries, on: Boolean) = add(PhoneChange.Kind.WATCH) { it.copy(series = w.copy(at = it.at), on = on) }
 
     /** Puts a line in front of [before], or last in its own list. */
     fun moveNext(n: NextBook, before: NextBook?) = add(PhoneChange.Kind.MOVE) { it.copy(next = n, before = before?.at) }

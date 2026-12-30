@@ -95,6 +95,7 @@ import app.podcastplayer.core.books.ReadStatus
 import app.podcastplayer.core.books.Reading
 import app.podcastplayer.core.books.SavedView
 import app.podcastplayer.core.books.Series
+import app.podcastplayer.core.books.SeriesWatch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -157,6 +158,7 @@ class ShelfDesk(val shelves: Shelves, val room: ReadingRoom, val maker: BookMake
         listOf(false, true).forEach { later -> add(ContextMenuItem(if (later) "Put it under Later" else "Put it under Next") { shelves.addNext(listOf(FoundBook(b.title, b.author, book = b)), later) }) }
         if (b.opens != null) add(ContextMenuItem(openWord(b)) { open(b) })
         phoneItem(b)?.let(::add)
+        shelves.watchItem(b)?.let(::add)
         ReadStatus.entries.filter { it != b.status }.forEach { s -> add(ContextMenuItem(action(s)) { shelves.setStatus(listOf(b), s) }) }
         add(ContextMenuItem("Show it in the Library") { onOpen(b) })
         if (!b.have) lookFor(b.title, b.author, b.isbn)
@@ -180,6 +182,7 @@ class ShelfDesk(val shelves: Shelves, val room: ReadingRoom, val maker: BookMake
         if (Prefs.value.nextView.order == NextOrder.MINE) { add(ContextMenuItem("Move to the top") { shelves.moveNextTo(n.at, true) }); add(ContextMenuItem("Move to the end") { shelves.moveNextTo(n.at, false) }) }
         add(ContextMenuItem(if (n.later) "Move to Next" else "Move to Later") { shelves.changeNext(n.at) { it.copy(later = !it.later) } })
         add(ContextMenuItem(if (n.note.isBlank()) "Add a note" else "Change the note") { onNote() })
+        shelves.watchItem(l)?.let(::add)
         if (l != null) {
             add(if (l.status == ReadStatus.READING) ContextMenuItem("I'm not reading it now") { shelves.setStatus(listOf(l), ReadStatus.UNREAD) } else ContextMenuItem(action(ReadStatus.READING)) { shelves.setStatus(listOf(l), ReadStatus.READING) })
             add(ContextMenuItem("I've read it") { shelves.setStatus(listOf(l), ReadStatus.READ); shelves.removeNext(n.at) })
@@ -203,6 +206,7 @@ class ShelfDesk(val shelves: Shelves, val room: ReadingRoom, val maker: BookMake
         if (b.readable != null) add(ContextMenuItem("Open in another program") { open(b, elsewhere = true) })
         add(ContextMenuItem("Put on Read next") { shelves.addNext(listOf(FoundBook(b.title, b.author, book = b)), later = false) })
         phoneItem(b)?.let(::add)
+        shelves.watchItem(b)?.let(::add)
         if (canMake(b)) add(ContextMenuItem("Make an audiobook") { picked = b.id; making = b.id })
         ReadStatus.entries.filter { it != b.status }.forEach { s -> add(ContextMenuItem(action(s)) { shelves.setStatus(listOf(b), s) }) }
         add(ContextMenuItem(if (BookForm.PAPER in b.forms) "I don't have it on paper" else "I have it on paper") { shelves.setForm(listOf(b), BookForm.PAPER, BookForm.PAPER !in b.forms) })
@@ -236,7 +240,7 @@ private fun Forms(b: LibraryBook, phone: String? = null) = FlowRow(horizontalArr
 }
 
 @Composable
-private fun ShelfCover(shelves: Shelves, b: LibraryBook, made: Int, modifier: Modifier, small: Boolean = true, letters: Int = 9) {
+internal fun ShelfCover(shelves: Shelves, b: LibraryBook, made: Int, modifier: Modifier, small: Boolean = true, letters: Int = 9) {
     val img by produceState<ImageBitmap?>(null, b.id, made, small) {
         value = shelves.covers(b, small).firstNotNullOfOrNull { f -> withContext(Dispatchers.IO) { f.takeIf { it.exists() } }?.let { BookCovers.load(it) } }
     }
@@ -467,7 +471,7 @@ private fun AmazonHelp(onClose: () -> Unit, onPick: () -> Unit) = Column(
     }
 }
 
-private fun browse(url: String) { runCatching { java.awt.Desktop.getDesktop().browse(URI(url)) } }
+internal fun browse(url: String) { runCatching { java.awt.Desktop.getDesktop().browse(URI(url)) } }
 
 // ---------- Filters and order ----------
 
@@ -701,6 +705,7 @@ private fun Pane(desk: ShelfDesk, b: LibraryBook, d: ShelvesData, onListen: (Str
             b.audio.firstOrNull()?.let { a -> OutlinedButton(onClick = { onListen(a.id) }) { Text("Audiobook") } }
             if (d.next.none { it.second?.id == b.id }) OutlinedButton(onClick = { shelves.addNext(listOf(FoundBook(b.title, b.author, book = b)), later = false) }) { Text("Read next") }
         }
+        SeriesWatch.of(b)?.let { w -> Box(Modifier.padding(top = 8.dp)) { WatchPill(shelves, d, w) } }
         problem?.let { Text(it, color = Red, fontSize = 12.sp) }
         b.readable?.let { e -> OnPhone(desk.room, b, e.id) }
         making.firstOrNull { it.job.key == b.id }.let { m -> if (m != null) MakingLine(desk.maker, m, Modifier.padding(top = 6.dp), title = false) else if (desk.canMake(b)) TextButton(onClick = { desk.making = b.id }) { Text("Make an audiobook", fontSize = 12.sp) } }
@@ -864,6 +869,8 @@ fun ReadNextPage(desk: ShelfDesk, onListen: (String) -> Unit, onOpen: (LibraryBo
         val shown = page.rows
         if (shown.isEmpty()) Text(if (d.next.isEmpty()) "Nothing on it yet. Add a book above, or right-click one in the Library." else if (query.isNotEmpty()) "Not on the list yet." else "None of these.", color = Quiet, modifier = Modifier.padding(top = 16.dp))
         LazyColumn(Modifier.weight(1f)) {
+            // Always there, so the list doesn't scroll past it when it comes in later.
+            item(key = "watched") { if (query.isEmpty() && (v.plain || d.watched.isNotEmpty())) Watched(desk, d, onOpen) }
             listOf(false, true).forEach { later ->
                 val group = shown.filter { it.line.later == later }
                 if (group.isNotEmpty()) item(key = "g$later") { Text(if (later) "Later" else "Next", color = Indigo, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)) }

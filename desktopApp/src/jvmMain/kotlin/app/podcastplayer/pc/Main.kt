@@ -57,9 +57,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Notification
 import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberTrayState
 import androidx.compose.ui.window.rememberWindowState
 import app.podcastplayer.core.export.DropboxAuth
 import app.podcastplayer.core.pc.LlmPass
@@ -152,7 +154,7 @@ private fun runApp() = application {
         val books = Books()
         val server = BookServer(books)
         books.server = server::info
-        val shelves = Shelves(books).also { it.start(scope); it.startLooking(scope) }
+        val shelves = Shelves(books).also { it.start(scope); it.startLooking(scope); it.startWatching(scope) }
         books.alsoLook = shelves::rescan
         books.rescan { syncRef[0]?.soon() }
         books.watchSeries()
@@ -260,8 +262,12 @@ private fun runApp() = application {
         exitApplication()
     }
 
+    val tray = rememberTrayState()
+    // A new book in a series you're waiting for.
+    LaunchedEffect(Unit) { desk.shelves.watcher.news.collect { tray.sendNotification(Notification(it.series, it.text)); delay(1_000) } }
     Tray(
         icon = icon,
+        state = tray,
         tooltip = "PodcastPlayer",
         onAction = { show() },
         menu = {

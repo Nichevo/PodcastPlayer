@@ -27,6 +27,10 @@ import app.podcastplayer.core.books.Reading
 import app.podcastplayer.core.books.SameBook
 import app.podcastplayer.core.books.SavedView
 import app.podcastplayer.core.books.Series
+import app.podcastplayer.core.books.SeriesBook
+import app.podcastplayer.core.books.SeriesWatch
+import app.podcastplayer.core.books.WatchRow
+import app.podcastplayer.core.books.WatchedSeries
 import app.podcastplayer.core.books.LibraryPc
 import app.podcastplayer.core.books.LibraryPcHead
 import app.podcastplayer.core.books.LibraryPhone
@@ -48,6 +52,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -88,6 +93,8 @@ data class ShelvesData(
     /** False until the books have been put together once. */
     val ready: Boolean = false,
     val goodreads: Int = 0,
+    /** The series you're waiting for, the ones with news first. */
+    val watched: List<WatchRow> = emptyList(),
 ) {
     val have: Int get() = books.count { it.have }
     val fresh: Int get() = folders.values.sumOf { it.fresh }
@@ -100,7 +107,7 @@ data class FoundBook(val title: String, val author: String, val year: String? = 
  * The library: every book you have in any form, and the ones on Goodreads without a copy. It finds
  * the ebooks in the same folders as the audiobooks, and keeps what you say about a book.
  */
-class Shelves(private val books: Books, private val get: (String) -> String = Net::text, private val today: () -> LocalDate = LocalDate::now, private val getBytes: (String) -> ByteArray = Net::bytes, /** Between two questions to the catalogue. */ private val pause: Long = 1_000) {
+class Shelves(private val books: Books, private val get: (String) -> String = Net::text, private val today: () -> LocalDate = LocalDate::now, private val getBytes: (String) -> ByteArray = Net::bytes, /** Between two questions to the catalogue. */ private val pause: Long = 1_000, val watcher: SeriesWatcher = SeriesWatcher()) {
     @Serializable
     private data class Cached(val folder: String, val path: String, val bytes: Long, val modifiedAt: Long, /** When it was first seen here. */ val foundAt: Long, val book: Ebook)
 
@@ -119,6 +126,7 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         val lookedAt: Long = 0,
         /** Changes from the phone that are in here, for as long as the phone still sends them. */
         val applied: Set<String> = emptySet(),
+        val watched: List<WatchedSeries> = emptyList(),
     )
 
     @Serializable private data class DetailsFile(val books: Map<String, LookedUp> = emptyMap())
@@ -160,6 +168,10 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
     fun start(scope: CoroutineScope) {
         scope.launch(Dispatchers.Default) {
             combine(books.data.map(::audioSide).distinctUntilChanged(), books.goodreadsList, saved, cache, details) { audio, goodreads, s, c, more -> { put(audio, goodreads, s, c, more) } }.collectLatest { it() }
+        }
+        scope.launch(Dispatchers.Default) {
+            combine(data.map { it.books }.distinctUntilChanged(), saved.map { it.watched }.distinctUntilChanged(), watcher.found, dayNow) { b, w, f, day -> SeriesWatch.rows(w, f, b, day) }
+                .collectLatest { rows -> _data.update { it.copy(watched = rows) } }
         }
     }
 
@@ -482,6 +494,42 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         return "${n(page.books.size)} on the wish list, $new new on Read next." + if (page.others > 0) " ${page.others} other things on it were left out." else ""
     }
 
+    // ---------- The series you're waiting for ----------
+
+    /** A book that came yesterday is out today, also if the app stays open. */
+    private val dayNow = MutableStateFlow(day())
+
+    fun watching(series: String?): Boolean = series != null && BookText.series(series).let { k -> saved.value.watched.any { it.key == k } }
+
+    fun watch(w: WatchedSeries, on: Boolean) = save { s -> s.copy(watched = SeriesWatch.with(s.watched, if (w.at == 0L) w.copy(at = System.currentTimeMillis()) else w, on)) }
+
+    /** Series that fit what's typed, under the name your own books have for them. */
+    fun findSeries(words: String): List<WatchedSeries> = watcher.search(words).map { w ->
+        data.value.books.firstOrNull { b -> b.series != null && BookText.surname(b.author) == BookText.surname(w.author) && SeriesWatch.fits(b.series!!, w.title) > 0 }?.series?.let { w.copy(title = it) } ?: w
+    }.distinctBy { it.key }
+
+    /** Looks for news of those series for as long as the app is open: at once for a new one, then every day. */
+    fun startWatching(scope: CoroutineScope) {
+        scope.launch(Dispatchers.IO) {
+            data.first { it.ready }
+            saved.map { it.watched }.distinctUntilChanged().collectLatest { while (true) { lookForNews(); delay(30 * 60_000) } }
+        }
+    }
+
+    internal fun lookForNews() {
+        dayNow.value = day()
+        val list = saved.value.watched
+        val books = data.value.books
+        if (Prefs.value.bookSeries) watcher.refresh(list, books, day())
+        watcher.tell(SeriesWatch.rows(list, watcher.found.value, books, day()), day())
+    }
+
+    /** Puts a book of a series on Read next: under Later while it isn't out. */
+    fun addNext(b: SeriesBook) = (b.releasedOn > day()).let { later -> addWanted(listOf(NextBook(0, b.title, b.author, later, note = if (later) "Comes ${SeriesWatch.day(b, day())}" else ""))) }
+
+    /** You have a book that isn't in the library: it's kept like one from your own list. */
+    fun got(b: SeriesBook, form: BookForm) = save { it.copy(listed = LibraryFiles.add(it.listed, listOf(ListedBook(b.title, b.author, form, gotOn = day())))) }
+
     // ---------- Read next ----------
 
     /** Adds a whole list, and says how many are new on it. One that was on it before, or that you've read, isn't put on again. */
@@ -592,7 +640,9 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         val shown = d.books.map { it.id }.toSet()
         val pictures = (d.books + d.next.mapNotNull { it.second }).distinctBy { it.id }.mapNotNull { b -> covers(b, small = true).firstOrNull { it.exists() }?.let { b.id to it } }.toMap()
         fun one(b: LibraryBook) = PhoneBook.of(b, pictures[b.id]?.name?.removeSuffix("-s.jpg"))
-        val text = LibraryPc(d.books.map(::one), d.next.mapNotNull { it.second }.filter { it.id !in shown }.distinctBy { it.id }.map(::one), d.next.map { (n, b) -> PhoneNext(n, b?.id) }).toJson()
+        val text = LibraryPc(d.books.map(::one), d.next.mapNotNull { it.second }.filter { it.id !in shown }.distinctBy { it.id }.map(::one), d.next.map { (n, b) -> PhoneNext(n, b?.id) },
+            // Not when it was asked: that changes every day.
+            saved.value.watched, watcher.found.value.mapValues { (_, f) -> f.copy(at = 0) }).toJson()
         val hash = ExportManifest.hash(text)
         // While details are being looked up there's something new every few seconds: that can wait a while.
         if (hash != sent.library && (d.looking == null || new || now - sent.at > 10 * 60_000)) {
@@ -624,6 +674,7 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         val on = _data.value.next.map { it.first.at }.toSet()
         val finished = saved.value.next.map { it.at }.filter { it !in on }.toSet()
         for (c in todo) {
+            if (c.kind == PhoneChange.Kind.WATCH) { save { s -> s.copy(watched = c.series?.let { SeriesWatch.with(s.watched, it, c.on) } ?: s.watched, applied = s.applied + c.id) }; continue }
             val key = if (c.title.isBlank()) null else BookLibrary.key(c.title, c.author)
             val b = (listOfNotNull(c.book, key).firstNotNullOfOrNull { k -> now[k] ?: known.firstOrNull { it.id == k } ?: known.firstOrNull { k in it.keys } })
                 ?: key?.let { LibraryBook(it, setOf(it), c.title, c.author, isbn = c.isbn) }

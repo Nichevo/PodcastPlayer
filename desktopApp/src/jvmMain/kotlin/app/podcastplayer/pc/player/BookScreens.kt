@@ -77,6 +77,7 @@ import app.podcastplayer.core.books.GoodreadsMatch
 import app.podcastplayer.core.books.Series
 import app.podcastplayer.core.books.SeriesRow
 import app.podcastplayer.core.books.SeriesView
+import app.podcastplayer.core.books.WatchedSeries
 import app.podcastplayer.core.export.HtmlText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -130,6 +131,7 @@ class BookDesk(val books: Books, val shelves: Shelves, val room: ReadingRoom, va
         if (dropbox || wanted) add(ContextMenuItem(if (!wanted) "Send to phone" else if (b.id in d.onPhone) "Remove from phone" else "Don't send to phone") { books.wantOnPhone(b.id, !wanted); syncSoon() })
         val paper = Series.onPaper(b.id, d.paper, d.notes)
         add(ContextMenuItem(if (paper) "I don't have it on paper" else "I have it on paper") { books.setPaper(b.id, !paper); syncSoon() })
+        b.series?.let { add(shelves.watchItem(WatchedSeries(it, BookText.authors(b.author).firstOrNull().orEmpty()))) }
         BookText.authors(b.author).firstOrNull()?.let { a -> add(ContextMenuItem("More by $a") { picked = b.id; openTab = BookTab.AUTHOR }) }
         add(ContextMenuItem("Pick several books") { choose(b.id) })
         add(ContextMenuItem("Open its folder") { openFolder(b.id) })
@@ -456,12 +458,16 @@ private fun GoodreadsList(matches: List<GoodreadsMatch>, d: BooksData, onCancel:
 @Composable
 private fun SeriesList(desk: BookDesk, views: List<SeriesView>, d: BooksData, query: String, today: String, dropbox: Boolean) {
     var open by remember { mutableStateOf(emptySet<String>()) }
+    val shelf by desk.shelves.data.collectAsState()
     val shown = views.filter { v -> query.isBlank() || Series.matches(v, query) }
     LazyColumn(state = desk.seriesList, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (shown.isEmpty()) item { Text("No series here.", color = Quiet) }
         items(shown, key = { it.id }) { v ->
             Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(12.dp)).border(1.dp, Border, RoundedCornerShape(12.dp)).padding(14.dp)) {
-                Text(v.title, fontWeight = FontWeight.SemiBold, color = Indigo)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(v.title, fontWeight = FontWeight.SemiBold, color = Indigo, modifier = Modifier.weight(1f))
+                    WatchPill(desk.shelves, shelf, WatchedSeries(v.title, v.have.firstOrNull()?.book?.author?.let(BookText::authors)?.firstOrNull().orEmpty(), id = v.id))
+                }
                 Text(Series.summary(v, d.states), color = Quiet, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp))
                 val few = Series.short(v, d.notes, today, whole = v.id in open)
                 few.forEach { r -> SeriesLine(desk, r, d, today, false, dropbox) }
