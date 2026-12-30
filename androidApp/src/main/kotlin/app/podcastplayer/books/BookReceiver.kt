@@ -22,21 +22,13 @@ import androidx.work.WorkerParameters
 import app.podcastplayer.PodcastApp
 import app.podcastplayer.R
 import app.podcastplayer.core.books.Book
-import app.podcastplayer.core.books.BookAuth
-import app.podcastplayer.core.books.BookServerInfo
-import app.podcastplayer.data.Http
 import app.podcastplayer.diagnostics.CrashLog
 import app.podcastplayer.export.DropboxTarget
 import app.podcastplayer.export.PhoneSync
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -47,15 +39,6 @@ import java.util.concurrent.TimeUnit
 class BookReceiver(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     private val app get() = applicationContext as PodcastApp
     private val books get() = app.books
-
-    /** The PC isn't there: worth another try later. */
-    private class Away(message: String) : IOException(message)
-
-    /** Trying again by itself won't help. */
-    private class Stuck(message: String) : IOException(message)
-
-    /** It was cancelled while it came in. */
-    private class Unwanted : IOException()
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         CrashLog.during("receiving books") {
@@ -73,15 +56,15 @@ class BookReceiver(context: Context, params: WorkerParameters) : CoroutineWorker
                     got = true
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Unwanted) {
+                } catch (_: PcLink.Unwanted) {
                     books.coming(b.id, null)
                     books.folder(b.id).deleteRecursively()
-                } catch (e: Stuck) {
+                } catch (e: PcLink.Stuck) {
                     stuck += b.id
                     books.coming(b.id, Incoming(fraction(b), e.message))
                 } catch (e: IOException) {
                     Log.w("Books", "Couldn't fetch", e)
-                    away = (e as? Away)?.message ?: "The connection to the PC was lost. Trying again."
+                    away = (e as? PcLink.Away)?.message ?: PcLink.LOST
                 }
             }
             away?.let { why -> books.missing.filter { it.id !in stuck }.forEach { books.coming(it.id, Incoming(fraction(it), why)) } }
@@ -113,81 +96,27 @@ class BookReceiver(context: Context, params: WorkerParameters) : CoroutineWorker
     private suspend fun receive(b: Book) {
         val folder = books.folder(b.id).apply { mkdirs() }
         val spare = app.repository.settings.current().download.minFreeBytes
-        if (StatFs(folder.path).availableBytes - (b.bytes - received(b)) < spare) throw Stuck("Not enough free space on the phone")
-        val server = books.server ?: throw Away("Waiting for the PC. PodcastPlayer has to be running there.")
+        if (StatFs(folder.path).availableBytes - (b.bytes - received(b)) < spare) throw PcLink.Stuck("Not enough free space on the phone")
         runCatching { setForeground(notice(b.title, fraction(b))) }
-        val address = reach(server)
+        val pc = PcLink.reach(books.server)
         for (i in b.parts.indices) {
             if (books.file(b, i).length() == b.parts[i].bytes) continue
-            part(b, i, "http://$address:${server.port}", server.secret)
+            part(b, i, pc)
         }
     }
 
-    /** The address the PC answers on: it can have more than one. */
-    private suspend fun reach(server: BookServerInfo): String {
-        for (a in server.addresses) {
-            currentCoroutineContext().ensureActive()
-            // Any answer will do; unsigned, it's "no".
-            val ok = runCatching { probe.newCall(Request.Builder().url("http://$a:${server.port}/").build()).execute().use { it.code == 403 } }.getOrDefault(false)
-            if (ok) return a
-        }
-        throw Away("Can't reach the PC. Both need to be on the same Wi-Fi, with PodcastPlayer running on the PC.")
-    }
-
-    private suspend fun part(b: Book, i: Int, base: String, secret: String) {
-        val size = b.parts[i].bytes
+    private suspend fun part(b: Book, i: Int, pc: PcLink) {
         val part = part(b, i)
-        if (part.length() > size) part.delete()
-        val have = part.length()
-        if (have < size) {
-            val path = "/book/${b.id}/$i"
-            val range = if (have > 0) "bytes=$have-" else null
-            val time = System.currentTimeMillis().toString()
-            val req = Request.Builder().url(base + path)
-                .header(BookAuth.TIME, time)
-                .header(BookAuth.SIGN, BookAuth.sign(secret, path, time, range))
-                .apply { range?.let { header("Range", it) } }
-                .build()
-            client.newCall(req).execute().use { resp ->
-                when (resp.code) {
-                    200, 206 -> {}
-                    403 -> throw Stuck("The PC refused. Check that the clocks of the phone and the PC are right.")
-                    404 -> throw Away("Waiting for the PC to get this book ready")
-                    else -> throw IOException("HTTP ${resp.code}")
-                }
-                val from = if (resp.code == 206) have else 0
-                val length = resp.body.contentLength()
-                if (length >= 0 && from + length != size) {
-                    part.delete()
-                    throw Away("This book was changed on the PC. Waiting for its new details.")
-                }
-                val before = received(b) - have
-                var at = from
-                var told = 0L
-                FileOutputStream(part, resp.code == 206).use { out ->
-                    resp.body.byteStream().use { input ->
-                        val buf = ByteArray(256 * 1024)
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            if (!books.data.value.wanted(b.id)) throw Unwanted()
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            out.write(buf, 0, n)
-                            at += n
-                            val now = System.currentTimeMillis()
-                            if (now - told > 1000) {
-                                told = now
-                                val f = ((before + at).toFloat() / b.bytes.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                books.coming(b.id, Incoming(f))
-                                runCatching { setForeground(notice(b.title, f)) }
-                            }
-                        }
-                    }
-                }
-            }
-            if (part.length() != size) throw IOException("It ended early")
+        val before = received(b) - part.length()
+        pc.fetch(
+            "/book/${b.id}/$i", part, b.parts[i].bytes, wanted = { books.data.value.wanted(b.id) },
+            notReady = "Waiting for the PC to get this book ready", changed = "This book was changed on the PC. Waiting for its new details.",
+        ) { at ->
+            val f = ((before + at).toFloat() / b.bytes.coerceAtLeast(1)).coerceIn(0f, 1f)
+            books.coming(b.id, Incoming(f))
+            runCatching { setForeground(notice(b.title, f)) }
         }
-        if (!part.renameTo(books.file(b, i))) throw Stuck("Couldn't save the book")
+        if (!part.renameTo(books.file(b, i))) throw PcLink.Stuck("Couldn't save the book")
     }
 
     /** The book's own picture, larger than the PC's list has it. */
@@ -234,8 +163,6 @@ class BookReceiver(context: Context, params: WorkerParameters) : CoroutineWorker
         private const val WORK = "books"
         /** The same channel as episode downloads. */
         private const val CHANNEL = "downloads"
-        private val client: OkHttpClient = Http.downloadClient.newBuilder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
-        private val probe: OkHttpClient = client.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).build()
 
         /** [again]: don't wait for the next try, start now. */
         fun start(context: Context, again: Boolean = false) {

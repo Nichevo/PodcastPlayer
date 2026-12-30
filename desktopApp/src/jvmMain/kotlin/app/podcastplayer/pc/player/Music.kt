@@ -1,5 +1,6 @@
 package app.podcastplayer.pc.player
 
+import app.podcastplayer.core.books.BookWish
 import app.podcastplayer.core.export.ExportManifest
 import app.podcastplayer.core.music.Between
 import app.podcastplayer.core.music.GapState
@@ -7,7 +8,12 @@ import app.podcastplayer.core.music.Loudness
 import app.podcastplayer.core.music.M3u
 import app.podcastplayer.core.music.MusicDay
 import app.podcastplayer.core.music.MusicDays
+import app.podcastplayer.core.music.MusicFiles
+import app.podcastplayer.core.music.MusicPhone
+import app.podcastplayer.core.music.MusicSync
 import app.podcastplayer.core.music.Playlist
+import app.podcastplayer.core.music.SentSong
+import app.podcastplayer.core.music.SharedMusic
 import app.podcastplayer.core.music.Song
 import app.podcastplayer.core.music.SongBuilder
 import app.podcastplayer.core.music.SongPlays
@@ -40,11 +46,23 @@ data class MusicData(
     val songs: List<Song> = emptyList(),
     val byId: Map<String, Song> = emptyMap(),
     val playlists: List<Playlist> = emptyList(),
-    val plays: Map<String, SongPlays> = emptyMap(),
-    /** Listening by day, for the stats. */
+    /** What was played here, and on the phone. */
+    val mine: Map<String, SongPlays> = emptyMap(),
+    val phonePlays: Map<String, SongPlays> = emptyMap(),
+    /** Listening by day, for the stats: here, and on the phone. */
     val days: List<MusicDay> = emptyList(),
-    /** Never in random mixes. */
-    val never: Set<String> = emptySet(),
+    val phoneDays: List<MusicDay> = emptyList(),
+    /** Songs kept out of random mixes, or let in again. */
+    val marks: Map<String, BookWish> = emptyMap(),
+    /** Playlists that were removed, and what should be on the phone (see [SharedMusic]). */
+    val gone: Map<String, Long> = emptyMap(),
+    val wishes: Map<String, BookWish> = emptyMap(),
+    /** Songs whose files are on the phone, as it last said, with the space they take. */
+    val onPhone: Set<String> = emptySet(),
+    val phoneBytes: Long = 0,
+    val phoneAt: Long = 0,
+    /** What each song was sent to the phone as. */
+    val sent: Map<String, SentSong> = emptyMap(),
     val between: Between = Between(),
     val gap: GapState = GapState(),
     /** "Reading 12 of 2184" while looking through the folders. */
@@ -59,6 +77,13 @@ data class MusicData(
     /** Goes up when a cover is made, so pictures load again. */
     val coversMade: Int = 0,
 ) {
+    val plays: Map<String, SongPlays> by lazy { MusicSync.plays(mine, phonePlays) }
+    /** Never in random mixes. */
+    val never: Set<String> by lazy { marks.filterValues { it.onPhone }.keys }
+    val shared: SharedMusic get() = SharedMusic(playlists, gone, wishes, marks)
+    /** The songs that should be on the phone, whether they're there yet or not. */
+    val wanted: Set<String> by lazy { if (wishes.isEmpty()) emptySet() else shared.onPhone(byId, plays, System.currentTimeMillis()) }
+
     fun playlist(id: String?): Playlist? = playlists.firstOrNull { it.id == id }
 
     fun songs(p: Playlist): List<Song> = p.songs(byId, plays, System.currentTimeMillis())
@@ -84,19 +109,32 @@ class Music {
         /** Null until there's a music folder: then the first playlists are made. */
         val playlists: List<Playlist>? = null,
         val plays: Map<String, SongPlays> = emptyMap(),
+        /** From before the phone had music: [marks] has it now. */
         val never: Set<String> = emptySet(),
         val between: Between = Between(),
         val gap: GapState = GapState(),
         /** By song: how much louder or softer it's played, as measured. */
         val gains: Map<String, Double> = emptyMap(),
+        val marks: Map<String, BookWish> = emptyMap(),
+        val gone: Map<String, Long> = emptyMap(),
+        val wishes: Map<String, BookWish> = emptyMap(),
+        val onPhone: Set<String> = emptySet(),
+        val phoneBytes: Long = 0,
+        val phoneAt: Long = 0,
+        val phonePlays: Map<String, SongPlays> = emptyMap(),
+        val sent: Map<String, SentSong> = emptyMap(),
+        /** The list of songs that was last sent to Dropbox. */
+        val catalogue: String = "",
     )
 
     private val cacheFile get() = File(AppFiles.dir, "music-files.json")
     /** Apart from the rest: it grows, and is written while music plays. */
     private val daysFile get() = File(AppFiles.dir, "music-days.json")
+    private val phoneDaysFile get() = File(AppFiles.dir, "music-days-phone.json")
     private val savedFile get() = File(AppFiles.dir, "music.json")
     private var cache: Map<String, Cached> = emptyMap()
     private var made: Boolean
+    private var catalogueSent: String
     /** Where each song is. */
     @Volatile private var files: Map<String, File> = emptyMap()
     private val gains = ConcurrentHashMap<String, Double>()
@@ -112,8 +150,14 @@ class Music {
         cache = runCatching { SyncFiles.json.decodeFromString(CacheFile.serializer(), cacheFile.readText()) }.getOrDefault(CacheFile()).files.associateBy { it.file.path }
         made = saved.playlists != null
         gains += saved.gains
-        val days = runCatching { SyncFiles.json.decodeFromString(ListSerializer(MusicDay.serializer()), daysFile.readText()) }.getOrDefault(emptyList())
-        _data.value = MusicData(days = days, playlists = saved.playlists.orEmpty(), plays = saved.plays, never = saved.never, between = saved.between, gap = saved.gap)
+        catalogueSent = saved.catalogue
+        fun days(f: File) = runCatching { SyncFiles.json.decodeFromString(ListSerializer(MusicDay.serializer()), f.readText()) }.getOrDefault(emptyList())
+        _data.value = MusicData(
+            days = days(daysFile), phoneDays = days(phoneDaysFile), playlists = saved.playlists.orEmpty(), mine = saved.plays, phonePlays = saved.phonePlays,
+            marks = saved.marks.ifEmpty { saved.never.associateWith { BookWish(true, 1) } }, gone = saved.gone, wishes = saved.wishes,
+            onPhone = saved.onPhone, phoneBytes = saved.phoneBytes, phoneAt = saved.phoneAt, sent = saved.sent,
+            between = saved.between, gap = saved.gap,
+        )
         show(cache.values.filter { it.folder in folders() }, emptyList())
     }
 
@@ -145,11 +189,12 @@ class Music {
     @Volatile private var scannedAt = 0L
 
     /** Looks through the folders again, in the background. A second call while it runs starts it over. */
-    fun rescan() {
+    fun rescan(then: () -> Unit = {}) {
         val mine = synchronized(scanTurn) { ++scanAsked }
         thread(isDaemon = true, name = "music-scan") {
             synchronized(running) { if (mine == scanAsked) runCatching { scan(mine) } }
             _data.update { it.copy(scanning = if (mine == scanAsked) null else it.scanning) }
+            then()
         }
     }
     private val running = Any()
@@ -229,8 +274,9 @@ class Music {
         fun id(s: String) = to[s] ?: s
         change { d ->
             d.copy(
-                playlists = d.playlists.map { p -> p.copy(songs = p.songs.map(::id).distinct()) },
-                plays = d.plays.mapKeys { id(it.key) }, days = d.days.map { it.copy(id = id(it.id)) }, never = d.never.mapTo(HashSet(), ::id),
+                playlists = d.playlists.map { p -> if (p.songs.none { it in to }) p else p.copy(songs = p.songs.map(::id).distinct(), changedAt = System.currentTimeMillis()) },
+                mine = d.mine.mapKeys { id(it.key) }, days = d.days.map { it.copy(id = id(it.id)) }, marks = d.marks.mapKeys { id(it.key) },
+                wishes = d.wishes.mapKeys { (k, _) -> if (k.startsWith("song:")) MusicFiles.songKey(id(k.removePrefix("song:"))) else k },
                 gap = d.gap.copy(heard = d.gap.heard.mapTo(HashSet(), ::id), next = d.gap.next?.let(::id), drawn = d.gap.drawn.mapValues { it.value.map(::id) }, byHand = d.gap.byHand.mapValues { it.value.map(::id) }),
             )
         }
@@ -288,14 +334,20 @@ class Music {
         val was = _data.value
         _data.update(block)
         val now = _data.value
-        if (was.playlists != now.playlists || was.plays != now.plays || was.never != now.never || was.between != now.between || was.gap != now.gap) save()
-        if (was.days != now.days) runCatching { AppFiles.writeAtomic(daysFile, SyncFiles.json.encodeToString(ListSerializer(MusicDay.serializer()), now.days)) }
+        if (
+            was.playlists != now.playlists || was.mine != now.mine || was.marks != now.marks || was.between != now.between || was.gap != now.gap ||
+            was.gone != now.gone || was.wishes != now.wishes || was.onPhone != now.onPhone || was.phonePlays != now.phonePlays || was.sent != now.sent || was.phoneAt != now.phoneAt
+        ) save()
+        fun write(f: File, days: List<MusicDay>) = runCatching { AppFiles.writeAtomic(f, SyncFiles.json.encodeToString(ListSerializer(MusicDay.serializer()), days)) }
+        if (was.days != now.days) write(daysFile, now.days)
+        if (was.phoneDays != now.phoneDays) write(phoneDaysFile, now.phoneDays)
     }
 
     @Synchronized
     private fun save() {
         val d = _data.value
-        val s = Saved(d.playlists.takeIf { made || it.isNotEmpty() }, d.plays, d.never, d.between, d.gap, HashMap(gains))
+        val s = Saved(d.playlists.takeIf { made || it.isNotEmpty() }, d.mine, emptySet(), d.between, d.gap, HashMap(gains),
+            d.marks, d.gone, d.wishes, d.onPhone, d.phoneBytes, d.phoneAt, d.phonePlays, d.sent, catalogueSent)
         runCatching { AppFiles.writeAtomic(savedFile, SyncFiles.json.encodeToString(Saved.serializer(), s)) }
     }
 
@@ -316,12 +368,12 @@ class Music {
     }
 
     fun removePlaylist(id: String) = change { d ->
-        d.copy(playlists = d.playlists.filter { it.id != id }, between = d.between.let { b -> if (b.uses(id)) b.use(id, false) else b.copy(from = b.from - id) }.let { b -> if (b.list == id) b.copy(list = null) else b })
+        d.copy(playlists = d.playlists.filter { it.id != id }, gone = d.gone + (id to System.currentTimeMillis()), between = d.between.let { b -> if (b.uses(id)) b.use(id, false) else b.copy(from = b.from - id) }.let { b -> if (b.list == id) b.copy(list = null) else b })
     }
 
     /** Puts a removed playlist back where it was. */
     fun putBack(p: Playlist, at: Int, between: Between) = change { d ->
-        if (d.playlists.any { it.id == p.id }) d else d.copy(playlists = d.playlists.take(at) + p + d.playlists.drop(at), between = between)
+        if (d.playlists.any { it.id == p.id }) d else d.copy(playlists = d.playlists.take(at) + p.copy(changedAt = System.currentTimeMillis()) + d.playlists.drop(at), between = between)
     }
 
     /** What came of loading a playlist file. */
@@ -341,18 +393,43 @@ class Music {
     private fun text(bytes: ByteArray): String =
         runCatching { Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString() }.getOrElse { String(bytes, Charset.forName("windows-1252")) }
 
-/** Writes down [ms] of listening to a song, and whether that made it a play. */
+    /** Writes down [ms] of listening to a song, and whether that made it a play. */
     fun listened(id: String, ms: Long, play: Boolean, between: Boolean) = change { d ->
         d.copy(
             days = MusicDays.add(d.days, LocalDate.now().toEpochDay(), id, ms, if (play) 1 else 0, between),
-            plays = if (play) d.plays + (id to SongPlays((d.plays[id]?.count ?: 0) + 1, System.currentTimeMillis())) else d.plays,
+            mine = if (play) d.mine + (id to SongPlays((d.mine[id]?.count ?: 0) + 1, System.currentTimeMillis())) else d.mine,
         )
     }
 
-    fun setNever(ids: Collection<String>, never: Boolean) = change { d -> d.copy(never = if (never) d.never + ids else d.never - ids.toSet()) }
+    fun setNever(ids: Collection<String>, never: Boolean) = change { d -> d.copy(marks = d.marks + ids.associateWith { BookWish(never, System.currentTimeMillis()) }) }
 
     /** Other settings for between podcasts: the mix is made afresh. */
     fun setBetween(b: Between) = change { d -> if (d.between == b) d else d.copy(between = b, gap = d.gap.copy(drawn = emptyMap())) }
+
+    // ---------- The phone ----------
+
+    fun sendSongs(ids: Collection<String>, on: Boolean) = wish(ids.map(MusicFiles::songKey), on)
+
+    /** Keeps a playlist on the phone: what's added to it follows, what's taken out leaves. */
+    fun sendList(id: String, on: Boolean) = wish(listOf(MusicFiles.listKey(id)), on)
+
+    private fun wish(keys: Collection<String>, on: Boolean) = change { d -> d.copy(wishes = d.wishes + keys.associateWith { BookWish(on, System.currentTimeMillis()) }) }
+
+    internal fun sent(id: String, how: SentSong) = change { d -> d.copy(sent = d.sent + (id to how)) }
+
+    internal fun fromPhone(p: MusicPhone) = change { d ->
+        val both = d.shared.with(p.shared)
+        if (both.playlists.isNotEmpty()) made = true
+        d.copy(
+            playlists = both.playlists, gone = both.gone, wishes = both.wishes, marks = both.never, onPhone = p.have, phoneBytes = p.usedBytes, phoneAt = p.writtenAt,
+            phonePlays = MusicSync.keepPlays(d.phonePlays, p.plays), phoneDays = MusicSync.keepDays(d.phoneDays, p.days),
+        )
+    }
+
+    /** Names the list of songs the phone was last given. */
+    internal var catalogue: String
+        get() = catalogueSent
+        set(v) { catalogueSent = v; save() }
 
     fun changeGap(block: (GapState) -> GapState) = change { d -> d.copy(gap = block(d.gap)) }
 }

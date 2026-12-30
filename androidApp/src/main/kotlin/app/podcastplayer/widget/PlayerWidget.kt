@@ -140,7 +140,8 @@ private fun CompactHeader(data: WidgetData, open: Action) {
             }
         }
         Spacer(GlanceModifier.width(6.dp))
-        RoundButton(if (data.inAd) R.drawable.ic_w_skip_ad else R.drawable.ic_w_clip, if (data.inAd) "Skip ad" else "Clip last 30 seconds", 44.dp, Raised, if (data.inAd) AdOrange else TextMain, action(if (data.inAd) WidgetActions.SKIP_AD else WidgetActions.CLIP))
+        if (data.song) RoundButton(R.drawable.ic_w_skip_ad, "Next song", 44.dp, Raised, TextMain, action(WidgetActions.FORWARD))
+        else RoundButton(if (data.inAd) R.drawable.ic_w_skip_ad else R.drawable.ic_w_clip, if (data.inAd) "Skip ad" else "Clip last 30 seconds", 44.dp, Raised, if (data.inAd) AdOrange else TextMain, action(if (data.inAd) WidgetActions.SKIP_AD else WidgetActions.CLIP))
         Spacer(GlanceModifier.width(6.dp))
         PlayPause(data, 52.dp)
     }
@@ -158,6 +159,20 @@ private fun Progress(data: WidgetData) {
 
 @Composable
 private fun Controls(data: WidgetData) {
+    if (data.song) {
+        Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Pill("Back", WidgetActions.BACK)
+            Spacer(GlanceModifier.defaultWeight())
+            PlayPause(data, 56.dp)
+            Spacer(GlanceModifier.defaultWeight())
+            Pill("Next", WidgetActions.FORWARD)
+            if (data.between) {
+                Spacer(GlanceModifier.width(6.dp))
+                Pill("Podcast", WidgetActions.PODCAST)
+            }
+        }
+        return
+    }
     Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         RoundButton(R.drawable.ic_w_back, "Skip back", 48.dp, null, TextMain, action(WidgetActions.BACK))
         Spacer(GlanceModifier.defaultWeight())
@@ -183,6 +198,11 @@ private fun Controls(data: WidgetData) {
         }
     }
 }
+
+@Composable
+private fun Pill(label: String, what: String) = Box(
+    GlanceModifier.height(40.dp).cornerRadius(20.dp).background(Raised).padding(horizontal = 12.dp).clickable(action(what)), contentAlignment = Alignment.Center,
+) { Text(label, maxLines = 1, style = TextStyle(color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)) }
 
 @Composable
 private fun PlayPause(data: WidgetData, size: Dp) {
@@ -248,6 +268,7 @@ class WidgetActions : ActionCallback {
         val episode = parameters[KEY_EPISODE] ?: 0L
         val head = if (what == TOGGLE) app.repository.db.queue().ids().firstOrNull() else null
         app.books.ready()
+        app.music.ready()
         withContext(Dispatchers.Main) {
             val player = app.player
             if (!player.awaitConnected()) return@withContext
@@ -255,10 +276,11 @@ class WidgetActions : ActionCallback {
                 TOGGLE -> {
                     // Just started, nothing is loaded yet: what played last was a book, or else it's Up Next.
                     val book = app.books.last
-                    if (player.hasMedia) player.togglePlayPause() else if (book != null) player.playBook(book) else head?.let { player.play(it) }
+                    if (player.hasMedia) player.togglePlayPause() else if (book != null) player.playBook(book) else if (app.music.data.value.queue.loaded) player.playMusic() else head?.let { player.play(it) }
                 }
-                BACK -> player.skipBack()
-                FORWARD -> player.skipForward()
+                BACK -> if (player.state.value.songId != null) player.previousSong() else player.skipBack()
+                FORWARD -> if (player.state.value.songId != null) player.nextSong() else player.skipForward()
+                PODCAST -> player.nextEpisode()
                 CLIP -> player.clipLast(30)
                 SKIP_AD -> player.skipAd()
                 PLAY -> if (episode > 0) player.play(episode)
@@ -275,5 +297,6 @@ class WidgetActions : ActionCallback {
         const val CLIP = "clip"
         const val SKIP_AD = "skipAd"
         const val PLAY = "play"
+        const val PODCAST = "podcast"
     }
 }

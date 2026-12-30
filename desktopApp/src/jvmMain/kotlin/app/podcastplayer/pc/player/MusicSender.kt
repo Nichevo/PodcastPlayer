@@ -1,0 +1,132 @@
+package app.podcastplayer.pc.player
+
+import app.podcastplayer.core.export.ExportManifest
+import app.podcastplayer.core.music.MusicCatalogue
+import app.podcastplayer.core.music.MusicFiles
+import app.podcastplayer.core.music.MusicPc
+import app.podcastplayer.core.music.MusicPhone
+import app.podcastplayer.core.music.MusicSync
+import app.podcastplayer.core.music.SentSong
+import app.podcastplayer.core.books.BookServerInfo
+import app.podcastplayer.pc.AppFiles
+import app.podcastplayer.pc.Dropbox
+import app.podcastplayer.pc.Ffmpeg
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPOutputStream
+import kotlin.concurrent.thread
+
+/**
+ * The music's side of the exchange with the phone. Songs that are to go there are made ready one by
+ * one (measured, and copied if they're large or of a kind the phone can't play); the phone then
+ * fetches them from [BookServer] over the home network.
+ */
+class MusicSender(private val music: Music, private val server: () -> BookServerInfo?, private val soon: () -> Unit) {
+    private fun copy(id: String) = File(AppFiles.musicPhone, "$id.m4a")
+
+    /** What the phone gets for a song that was sent, if it's ready. */
+    fun file(id: String): File? {
+        val s = music.data.value.sent[id] ?: return null
+        val f = copy(id).takeIf { it.exists() } ?: music.file(id)
+        return f?.takeIf { it.length() == s.bytes }
+    }
+
+    fun picture(albumId: String): File? = File(AppFiles.musicCovers, "$albumId.jpg").takeIf { it.exists() }
+
+    /** Songs are waiting to be fetched. */
+    val wanted: Boolean get() = music.data.value.let { d -> d.wanted.any { it !in d.onPhone } }
+
+    // ---------- Making them ready ----------
+
+    @Volatile private var busy = false
+    /** Couldn't be read or copied: not tried again until the app is started anew. */
+    private val bad = HashSet<String>()
+
+    /** Starts on what isn't ready yet, in the background. */
+    @Synchronized
+    fun prepare() {
+        if (busy) return
+        val d = music.data.value
+        if (AppFiles.musicPhone.list().isNullOrEmpty() && d.wanted.all { it in d.sent || it in d.away || it in bad }) return
+        busy = true
+        thread(isDaemon = true, name = "music-for-phone") {
+            try { work() } catch (_: Exception) { /* Tried again with the next exchange. */ } finally { busy = false }
+        }
+    }
+
+    private fun work() {
+        val start = music.data.value
+        // Copies that did their job.
+        AppFiles.musicPhone.listFiles().orEmpty().forEach { f -> f.nameWithoutExtension.let { if (it in start.onPhone || it !in start.wanted) f.delete() } }
+        var fresh = 0
+        for (id in start.wanted) {
+            val d = music.data.value
+            if (id !in d.wanted || id in d.onPhone && id in d.sent || id in d.away || id in bad || file(id) != null) continue
+            // They take space here until the phone has them.
+            if (AppFiles.musicPhone.list().orEmpty().size >= MOST) break
+            val made = ready(id)
+            if (made == null) { bad += id; continue }
+            music.sent(id, made)
+            if (++fresh % 10 == 1) soon()
+        }
+        if (fresh > 0) soon()
+    }
+
+    private fun ready(id: String): SentSong? {
+        val song = music.data.value.byId[id] ?: return null
+        val from = music.file(id)?.takeIf { it.exists() } ?: return null
+        val gain = music.gain(id)
+        val ext = from.extension.lowercase()
+        if (MusicSync.asIs(ext, if (ext == "m4a" || ext == "ogg" || ext == "oga") codec(from) else null, from.length(), song.durationMs)) return SentSong(from.length(), ext, gain)
+        val to = copy(id)
+        val part = File(to.path + ".part")
+        val p = ProcessBuilder(
+            Ffmpeg.tool("ffmpeg"), "-nostdin", "-v", "error", "-y", "-i", from.absolutePath, "-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1",
+            "-ac", "2", "-af", "aformat=sample_rates=44100|48000", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", "-f", "mp4", part.absolutePath,
+        ).redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        val done = p.waitFor(5, TimeUnit.MINUTES)
+        if (!done) p.destroyForcibly()
+        if (!done || p.exitValue() != 0 || part.length() == 0L) { part.delete(); return null }
+        to.delete()
+        if (!part.renameTo(to)) return null
+        return SentSong(to.length(), "m4a", gain)
+    }
+
+    private fun codec(f: File): String? = runCatching {
+        val p = ProcessBuilder(Ffmpeg.tool("ffprobe"), "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0", f.absolutePath)
+            .redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        val text = p.inputStream.bufferedReader().use { it.readText() }
+        p.waitFor(30, TimeUnit.SECONDS)
+        text.trim().trim(',').lowercase().ifBlank { null }
+    }.getOrNull()
+
+    // ---------- The exchange ----------
+
+    private var lastSent: MusicPc? = null
+
+    /** Takes the phone's news about the music and gives it the PC's. */
+    fun sync(dropbox: Dropbox) {
+        MusicPhone.parse(dropbox.readText(MusicFiles.PHONE))?.let(music::fromPhone)
+        val d = music.data.value
+        if (d.songs.isEmpty() && d.phoneAt == 0L && music.catalogue.isEmpty()) return
+        // Half a library mustn't replace a whole one on the phone while the folders are being read.
+        if (d.scanning == null) {
+            val pictures = AppFiles.musicCovers.list().orEmpty().filter { it.endsWith("-s.jpg") }.mapTo(HashSet()) { it.removeSuffix("-s.jpg") }
+            val text = MusicCatalogue(songs = d.songs.sortedBy { it.id }, covers = d.songs.map { it.albumId }.filter { it in pictures }.toSortedSet()).toJson()
+            val hash = ExportManifest.hash(text)
+            if (hash != music.catalogue) {
+                dropbox.write(MusicFiles.CATALOGUE, ByteArrayOutputStream().also { b -> GZIPOutputStream(b).use { it.write(text.toByteArray()) } }.toByteArray())
+                music.catalogue = hash
+            }
+        }
+        prepare()
+        val ready = d.sent.filterKeys { it in d.wanted && (it in d.onPhone || file(it) != null) }
+        val out = MusicPc(catalogue = music.catalogue, shared = d.shared, ready = ready, server = server(), plays = d.mine, days = d.days)
+        if (out == lastSent) return
+        dropbox.write(MusicFiles.PC, out.copy(writtenAt = System.currentTimeMillis()).toJson())
+        lastSent = out
+    }
+
+    private companion object { const val MOST = 100 }
+}

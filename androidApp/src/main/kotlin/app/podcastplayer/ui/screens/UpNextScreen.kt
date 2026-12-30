@@ -82,6 +82,8 @@ fun UpNextScreen(
     topLabel: String = "Move to top",
     emptyTitle: String = "Up Next is empty",
     emptyBody: String = "Add episodes from a podcast page, or long-press several to queue them at once. Auto-add rules can fill it for you.",
+    /** Goes under an episode's row: the music after it. */
+    under: (@Composable (Long) -> Unit)? = null,
     navigationIcon: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
 ) {
@@ -167,6 +169,7 @@ fun UpNextScreen(
                             if (tracker.onSettledOpen() != null) onRemove(q.episode.id) else dismiss.reset()
                     }
                 }
+                Column(Modifier.zIndex(if (isDragging) 1f else 0f).graphicsLayer { translationY = if (isDragging) dragOffset else 0f }) {
                 SwipeToDismissBox(
                     state = dismiss,
                     enableDismissFromStartToEnd = !isPinned && index > 0,
@@ -186,9 +189,6 @@ fun UpNextScreen(
                             Text(if (toTop) topLabel else "Remove", color = fg, style = MaterialTheme.typography.labelLarge)
                         }
                     },
-                    modifier = Modifier
-                        .zIndex(if (isDragging) 1f else 0f)
-                        .graphicsLayer { translationY = if (isDragging) dragOffset else 0f },
                 ) {
                     QueueRow(
                         q = q,
@@ -231,6 +231,8 @@ fun UpNextScreen(
                             )
                         },
                     )
+                }
+                if (under != null) under(q.episode.id)
                 }
             }
         }

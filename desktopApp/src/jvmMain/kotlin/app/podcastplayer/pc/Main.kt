@@ -89,6 +89,7 @@ import app.podcastplayer.pc.player.BetweenPodcasts
 import app.podcastplayer.pc.player.Music
 import app.podcastplayer.pc.player.MusicDesk
 import app.podcastplayer.pc.player.MusicPlayer
+import app.podcastplayer.pc.player.MusicSender
 import app.podcastplayer.pc.player.NewEpisodes
 import app.podcastplayer.pc.player.Offline
 import app.podcastplayer.pc.player.Player
@@ -168,14 +169,18 @@ private fun runApp() = application {
     val songs = remember {
         val music = Music()
         music.foldersChanged = { desk.books.rescan() }
-        music.rescan()
+        music.rescan { syncRef[0]?.soon() }
         music.watchFolders()
         val musicPlayer = MusicPlayer(music, scope, turn)
-        MusicDesk(music, musicPlayer, BetweenPodcasts(music, musicPlayer, library, player, scope).also { it.start() }, turn)
+        val sender = MusicSender(music, desk.server::info) { syncRef[0]?.soon() }
+        desk.server.songs = sender::file
+        desk.server.pictures = sender::picture
+        desk.server.songsWanted = { sender.wanted }
+        MusicDesk(music, musicPlayer, BetweenPodcasts(music, musicPlayer, library, player, scope).also { it.start() }, turn, sender) { syncRef[0]?.soon() }
     }
     val statsData = remember { StatsData() }
     val sync = remember {
-        SyncLoop(library, { engine.ui.value.config }, { player.playingKey }, statsData, books = { d -> desk.books.sync(d); desk.shelves.sync(d); desk.room.sync(d) }).also { syncRef[0] = it; it.start(scope) }
+        SyncLoop(library, { engine.ui.value.config }, { player.playingKey }, statsData, books = { d -> desk.books.sync(d); desk.shelves.sync(d); desk.room.sync(d); songs.sender.sync(d) }).also { syncRef[0] = it; it.start(scope) }
     }
     val news = remember { NewEpisodes(library).also { it.start(scope) } }
     val videos = remember { Videos(library).also { it.start(scope) } }

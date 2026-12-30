@@ -14,18 +14,10 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.filled.CleaningServices
-import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.BarChart
-import androidx.compose.material.icons.filled.ContentCut
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Badge
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,7 +25,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,12 +32,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -68,27 +57,20 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PodcastsScreen(
+    home: PodcastsHome,
     podcasts: List<PodcastWithCounts>,
     onOpen: (Long) -> Unit,
-    onRefresh: () -> Unit,
-    onSearchTranscripts: () -> Unit = {},
-    onOpenClips: () -> Unit = {},
-    onOpenStats: () -> Unit = {},
-    onAdd: () -> Unit = {},
     sort: PodcastSort = PodcastSort.LATEST,
     onSort: (PodcastSort) -> Unit = {},
-    onDiscover: () -> Unit = {},
     /** Shows suggested for removal; the card shows when there are any. */
     tidyCount: Int = 0,
     tidyBytes: Long = 0,
     onTidy: () -> Unit = {},
     onHideTidy: () -> Unit = {},
-    onOpenSettings: () -> Unit = {},
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var folder by rememberSaveable { mutableStateOf<String?>(null) }
     var sortOpen by remember { mutableStateOf(false) }
-    var moreOpen by remember { mutableStateOf(false) }
     val byId = remember(podcasts) { podcasts.associateBy { it.podcast.id } }
     val summaries = remember(podcasts) {
         podcasts.map {
@@ -110,51 +92,20 @@ fun PodcastsScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text("Podcasts") },
-            actions = {
-                IconButton(onClick = onDiscover) { Icon(Icons.Filled.Explore, "Discover podcasts") }
-                IconButton(onClick = onAdd) { Icon(Icons.Filled.Add, "Add a podcast") }
-                Box {
-                    IconButton(onClick = { sortOpen = true }) { Icon(Icons.Filled.Sort, "Sort podcasts") }
-                    DropdownMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
-                        PodcastSort.entries.forEach { s ->
-                            DropdownMenuItem(
-                                text = { Text(if (s == sort) "✓  ${s.label}" else s.label) },
-                                onClick = { onSort(s); sortOpen = false },
-                            )
-                        }
-                    }
-                }
-                IconButton(onClick = onSearchTranscripts) { Icon(Icons.Filled.Search, "Search transcripts") }
-                IconButton(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, "Settings") }
-                Box {
-                    IconButton(onClick = { moreOpen = true }) { Icon(Icons.Filled.MoreVert, "More") }
-                    DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+        home.Bar {
+            Box {
+                IconButton(onClick = { sortOpen = true }) { Icon(Icons.AutoMirrored.Filled.Sort, "Sort podcasts") }
+                DropdownMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
+                    PodcastSort.entries.forEach { s ->
                         DropdownMenuItem(
-                            text = { Text("Listening stats") },
-                            leadingIcon = { Icon(Icons.Filled.BarChart, null) },
-                            onClick = { moreOpen = false; onOpenStats() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Clips") },
-                            leadingIcon = { Icon(Icons.Filled.ContentCut, null) },
-                            onClick = { moreOpen = false; onOpenClips() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Refresh feeds") },
-                            leadingIcon = { Icon(Icons.Filled.Refresh, null) },
-                            onClick = { moreOpen = false; onRefresh() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Shows you never play") },
-                            leadingIcon = { Icon(Icons.Filled.CleaningServices, null) },
-                            onClick = { moreOpen = false; onTidy() },
+                            text = { Text(if (s == sort) "✓  ${s.label}" else s.label) },
+                            onClick = { onSort(s); sortOpen = false },
                         )
                     }
                 }
-            },
-        )
+            }
+        }
+        home.Toggle()
         if (podcasts.isEmpty()) {
             EmptyState("No podcasts yet", "Tap + to search, paste a feed link, or import an OPML file from your old app.")
             return

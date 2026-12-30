@@ -88,6 +88,8 @@ import app.podcastplayer.data.ExportTargetKind
 import app.podcastplayer.export.DropboxTarget
 import app.podcastplayer.export.Exporter
 import app.podcastplayer.export.Exports
+import app.podcastplayer.export.StorageReport
+import app.podcastplayer.music.MusicActions
 
 private const val RECENT_LIMIT = 3000
 
@@ -147,6 +149,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         repo.removeFromUpNext(listOf(id))
         say("Removed from Up Next")
     }
+
+    // ----- Music -----
+
+    val music = MusicActions(podcastApp, ::say)
+
+    suspend fun storage() = StorageReport.of(podcastApp)
 
     // ----- Audiobooks -----
 

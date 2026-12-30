@@ -103,6 +103,18 @@ import app.podcastplayer.ui.screens.StatsScreen
 import app.podcastplayer.ui.screens.HistoryScreen
 import app.podcastplayer.ui.screens.RecapScreen
 import app.podcastplayer.ui.screens.UpNextScreen
+import app.podcastplayer.ui.screens.MusicPlaces
+import app.podcastplayer.ui.screens.MusicScreen
+import app.podcastplayer.ui.screens.SongListScreen
+import app.podcastplayer.ui.screens.BetweenScreen
+import app.podcastplayer.ui.screens.SongPlayerScreen
+import app.podcastplayer.ui.screens.GapLine
+import app.podcastplayer.ui.screens.PodcastsHome
+import app.podcastplayer.ui.screens.PodcastsPage
+import app.podcastplayer.ui.screens.recentFacts
+import app.podcastplayer.core.library.RecentFeed
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material.icons.filled.MusicNote
 import app.podcastplayer.ui.screens.RecentScreen
 import app.podcastplayer.data.SwipeAction
 import app.podcastplayer.core.stats.EpisodeOutcome
@@ -113,10 +125,9 @@ private data class Tab(val route: String, val label: String, val icon: androidx.
 
 private val tabs = listOf(
     Tab("upnext", "Up Next", Icons.AutoMirrored.Filled.QueueMusic),
-    Tab("recent", "New", Icons.Filled.NewReleases),
     Tab("podcasts", "Podcasts", Icons.Filled.Podcasts),
-    Tab("playlists", "Playlists", Icons.AutoMirrored.Filled.PlaylistPlay),
     Tab("audiobooks", "Audiobooks", Icons.Filled.Headphones),
+    Tab("music", "Music", Icons.Filled.MusicNote),
 )
 
 @Composable
@@ -166,6 +177,19 @@ fun AppRoot(
         }
     }
     val books by vm.books.data.collectAsStateWithLifecycle()
+    val music by vm.music.music.data.collectAsStateWithLifecycle()
+    val songCover: (String) -> String? = remember(music.pictures, music.loaded) { { vm.music.music.coverUrl(it) } }
+    val songPlaces = remember {
+        MusicPlaces(
+            album = { nav.navigate("music/album/" + android.net.Uri.encode(it)) { launchSingleTop = true } },
+            artist = { nav.navigate("music/artist?name=" + android.net.Uri.encode(it)) { launchSingleTop = true } },
+            playlist = { nav.navigate("music/list/$it") { launchSingleTop = true } },
+            between = { nav.navigate("music/between") { launchSingleTop = true } },
+            stats = { nav.navigate("stats?music=true") { launchSingleTop = true } },
+            space = { nav.navigate("settings?storage=true") { launchSingleTop = true } },
+            settings = { nav.navigate("settings") { launchSingleTop = true } },
+        )
+    }
     val openSettings = { nav.navigate("settings") { launchSingleTop = true } }
     val snackbar = remember { SnackbarHostState() }
 
@@ -208,6 +232,7 @@ fun AppRoot(
                             onOpen = { nav.navigate("player") { launchSingleTop = true } },
                             onPlayPause = vm.player::togglePlayPause,
                             onSkipBack = vm.player::skipBack,
+                            onNextSong = vm.player::nextSong,
                         )
                     }
                     NavigationBar {
@@ -233,11 +258,12 @@ fun AppRoot(
         Box(Modifier.padding(padding).fillMaxSize()) {
             NavHost(nav, startDestination = "upnext") {
                 composable("upnext") {
+                    val gaps by vm.music.between.gaps.collectAsStateWithLifecycle()
                     val upNext = @Composable {
                         UpNextScreen(
                             queue = queue,
-                            // The time left is at the podcasts' speed, not an audiobook's.
-                            player = if (player.bookId != null) player.copy(speed = settings.defaultSpeed) else player,
+                            // The time left is at the podcasts' speed, not an audiobook's or a song's.
+                            player = if (player.bookId != null || player.songId != null) player.copy(speed = settings.defaultSpeed) else player,
                             onPlay = vm::play,
                             onOpenEpisode = { nav.navigate("episode/$it") },
                             onRemove = { vm.removeFromUpNext(it) },
@@ -245,6 +271,7 @@ fun AppRoot(
                             onGetNow = { vm.download(listOf(it), getNow = true) },
                             pinnedId = player.episodeId,
                             topLabel = "Play next",
+                            under = if (gaps.isEmpty()) null else { id -> gaps[id.toString()]?.let { GapLine(id.toString(), it, music, vm.music) { songPlaces.between() } } },
                             actions = {
                                 IconButton(onClick = { nav.navigate("history") }) { Icon(Icons.Filled.History, "Listening history") }
                                 IconButton(onClick = openSettings) { Icon(Icons.Filled.Settings, "Settings") }
@@ -262,31 +289,89 @@ fun AppRoot(
                     }
                 }
                 composable("podcasts") {
+                    var page by rememberSaveable { mutableStateOf(PodcastsPage.NEW) }
                     val interests by vm.interests.collectAsStateWithLifecycle()
                     val choices by vm.discoverChoices.collectAsStateWithLifecycle()
-                    val tidy = remember(interests, podcasts) {
-                        val ids = interests?.values?.filter { it.tidy != null }?.map { it.podcastId }?.toSet().orEmpty()
-                        podcasts.filter { it.podcast.id in ids }
-                    }
-                    val cardHidden = choices.cardHiddenUntil > System.currentTimeMillis()
-                    PodcastsScreen(
-                        podcasts,
-                        sort = settings.podcastSort,
-                        onSort = { sort -> vm.updateSettings { it.copy(podcastSort = sort) } },
-                        onOpen = { nav.navigate("podcast/$it") },
-                        onRefresh = vm::refreshAll,
-                        onSearchTranscripts = { nav.navigate("search") },
-                        onOpenClips = { nav.navigate("clips") },
-                        onOpenStats = { nav.navigate("stats") },
+                    // New always looks back one week; the old range chips are gone.
+                    val opts = settings.recent.copy(window = RecentWindow.WEEK)
+                    val recent by remember(opts.window) { vm.recent(opts.window) }.collectAsStateWithLifecycle(null)
+                    val usualShows = remember(interests) { interests?.values?.filter { it.usual }?.map { it.podcastId }?.toSet() }
+                    val newCount = remember(recent, opts, upIds, inPlaylists, usualShows) { recent?.let { RecentFeed.arrange(it, opts, System.currentTimeMillis(), recentFacts(swipe, usualShows)).size } }
+                    val home = PodcastsHome(
+                        page, newCount, { page = it },
                         onAdd = { nav.navigate("add") { launchSingleTop = true } },
+                        onSearch = { nav.navigate("search") },
                         onDiscover = { nav.navigate("discover") { launchSingleTop = true } },
-                        tidyCount = if (cardHidden) 0 else tidy.size,
-                        tidyBytes = tidy.sumOf { it.downloadedBytes },
+                        onRefresh = vm::refreshAll,
+                        onStats = { nav.navigate("stats") },
+                        onClips = { nav.navigate("clips") },
                         onTidy = { nav.navigate("tidy") { launchSingleTop = true } },
-                        onHideTidy = vm::hideTidyCard,
-                        onOpenSettings = openSettings,
+                        onSwipes = { editSwipes = true },
+                        onSettings = openSettings,
                     )
+                    when (page) {
+                        PodcastsPage.NEW -> RecentScreen(
+                            home = home,
+                            loaded = recent,
+                            options = opts,
+                            swipe = swipe,
+                            onOptions = vm::updateRecent,
+                            onOpenEpisode = { nav.navigate("episode/$it") },
+                            onPlay = vm::play,
+                            onPlayNext = { vm.playNext(it) },
+                            onPlayLast = { vm.playLast(it) },
+                            onAddToPlaylist = { addToPlaylist = it },
+                            onSetPlayed = { ids, played -> vm.setPlayed(ids, played) },
+                            onDownload = { vm.download(it, getNow = false) },
+                            usualShows = usualShows,
+                        )
+                        PodcastsPage.SHOWS -> {
+                            val tidy = remember(interests, podcasts) {
+                                val ids = interests?.values?.filter { it.tidy != null }?.map { it.podcastId }?.toSet().orEmpty()
+                                podcasts.filter { it.podcast.id in ids }
+                            }
+                            val cardHidden = choices.cardHiddenUntil > System.currentTimeMillis()
+                            PodcastsScreen(
+                                home,
+                                podcasts,
+                                sort = settings.podcastSort,
+                                onSort = { sort -> vm.updateSettings { it.copy(podcastSort = sort) } },
+                                onOpen = { nav.navigate("podcast/$it") },
+                                tidyCount = if (cardHidden) 0 else tidy.size,
+                                tidyBytes = tidy.sumOf { it.downloadedBytes },
+                                onTidy = { nav.navigate("tidy") { launchSingleTop = true } },
+                                onHideTidy = vm::hideTidyCard,
+                            )
+                        }
+                        PodcastsPage.PLAYLISTS -> PlaylistsScreen(
+                            home,
+                            playlists = playlists,
+                            counts = playlistCounts,
+                            rules = rules,
+                            onOpen = { nav.navigate("playlist/${it.id}") },
+                            onOpenRules = { nav.navigate("rules") },
+                            onNewPlaylist = { name -> vm.createPlaylist(name, null) { id -> nav.navigate("playlist/$id") } },
+                            onNewSmartPlaylist = { nav.navigate("smart/0") },
+                        )
+                    }
                 }
+                composable("music") {
+                    MusicFresh(vm)
+                    MusicScreen(music, player, synced = settings.export.pcSync, cover = songCover, act = vm.music, go = songPlaces)
+                }
+                composable("music/list/{id}") { entry ->
+                    MusicFresh(vm)
+                    SongListScreen(music, player, songCover, vm.music, songPlaces, onBack = { nav.popBackStack() }, playlistId = entry.arguments?.getString("id"))
+                }
+                composable("music/album/{id}") { entry ->
+                    MusicFresh(vm)
+                    SongListScreen(music, player, songCover, vm.music, songPlaces, onBack = { nav.popBackStack() }, albumId = entry.arguments?.getString("id"))
+                }
+                composable("music/artist?name={name}", arguments = listOf(navArgument("name") { type = NavType.StringType; defaultValue = "" })) { entry ->
+                    MusicFresh(vm)
+                    SongListScreen(music, player, songCover, vm.music, songPlaces, onBack = { nav.popBackStack() }, artist = entry.arguments?.getString("name"))
+                }
+                composable("music/between") { BetweenScreen(music, vm.music) { nav.popBackStack() } }
                 composable("discover") {
                     val page by vm.discover.collectAsStateWithLifecycle()
                     val discoverBusy by vm.discoverBusy.collectAsStateWithLifecycle()
@@ -327,32 +412,7 @@ fun AppRoot(
                         onUnkeep = vm::unkeepShow,
                     )
                 }
-                composable("recent") {
-                    // The New tab always looks back one week; the old range chips are gone.
-                    val opts = settings.recent.copy(window = RecentWindow.WEEK)
-                    val recent by remember(opts.window) { vm.recent(opts.window) }.collectAsStateWithLifecycle(null)
-                    val interests by vm.interests.collectAsStateWithLifecycle()
-                    val usualShows = remember(interests) { interests?.values?.filter { it.usual }?.map { it.podcastId }?.toSet() }
-                    RecentScreen(
-                        loaded = recent,
-                        options = opts,
-                        swipe = swipe,
-                        onOptions = vm::updateRecent,
-                        onEditSwipes = { editSwipes = true },
-                        onOpenEpisode = { nav.navigate("episode/$it") },
-                        onPlay = vm::play,
-                        onPlayNext = { vm.playNext(it) },
-                        onPlayLast = { vm.playLast(it) },
-                        onAddToPlaylist = { addToPlaylist = it },
-                        onSetPlayed = { ids, played -> vm.setPlayed(ids, played) },
-                        onDownload = { vm.download(it, getNow = false) },
-                        onRefresh = vm::refreshAll,
-                        onAddPodcast = { nav.navigate("add") { launchSingleTop = true } },
-                        usualShows = usualShows,
-                        onOpenSettings = openSettings,
-                    )
-                }
-                composable("stats") {
+                composable("stats?music={music}", arguments = listOf(navArgument("music") { type = NavType.BoolType; defaultValue = false })) { entry ->
                     val stats by vm.stats.collectAsStateWithLifecycle()
                     val statsError by vm.statsError.collectAsStateWithLifecycle()
                     StatsScreen(
@@ -365,6 +425,9 @@ fun AppRoot(
                         onExportCsv = vm::exportStatsZip,
                         books = remember(books.books, books.states, books.days, books.pcDays) { BookHistory(books.books, books.states, books.days + books.pcDays) },
                         onOpenBook = { nav.navigate("book/$it") },
+                        music = remember(music.days, music.pcDays) { music.days + music.pcDays },
+                        songs = music.byId,
+                        startOnMusic = entry.arguments?.getBoolean("music") == true,
                         onOpenHistory = { nav.navigate("history") },
                     )
                 }
@@ -403,18 +466,6 @@ fun AppRoot(
                         year = entry.arguments?.getInt("year") ?: 0,
                         onBack = { nav.popBackStack() },
                         onOpenEpisode = { nav.navigate("episode/$it") },
-                    )
-                }
-                composable("playlists") {
-                    PlaylistsScreen(
-                        playlists = playlists,
-                        counts = playlistCounts,
-                        rules = rules,
-                        onOpen = { nav.navigate("playlist/${it.id}") },
-                        onOpenRules = { nav.navigate("rules") },
-                        onNewPlaylist = { name -> vm.createPlaylist(name, null) { id -> nav.navigate("playlist/$id") } },
-                        onNewSmartPlaylist = { nav.navigate("smart/0") },
-                        onOpenSettings = openSettings,
                     )
                 }
                 composable("playlist/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { entry ->
@@ -493,7 +544,7 @@ fun AppRoot(
                                     podcasts = podcastEntities,
                                     preview = vm::previewSmart,
                                     onSave = { name, q -> vm.saveSmartPlaylist(p, name, q); nav.popBackStack() },
-                                    onDelete = { vm.deletePlaylist(id); nav.popBackStack("playlists", inclusive = false) },
+                                    onDelete = { vm.deletePlaylist(id); nav.popBackStack("podcasts", inclusive = false) },
                                     onBack = { nav.popBackStack() },
                                 )
                             }
@@ -542,14 +593,16 @@ fun AppRoot(
                         onFindGuest = { nav.navigate("guest") },
                     )
                 }
-                composable("settings") {
+                composable("settings?storage={storage}", arguments = listOf(navArgument("storage") { type = NavType.BoolType; defaultValue = false })) { entry ->
+                    val storage by androidx.compose.runtime.produceState<app.podcastplayer.core.sync.PhoneStorage?>(null, downloadedBytes, books.have, music.usedBytes) { value = vm.storage() }
                     // A new transcript for an episode that has one already doesn't show in the database.
                     val live by app.podcastplayer.transcribe.Transcription.live.collectAsStateWithLifecycle()
                     SettingsScreen(
                         settings = settings,
                         downloadedBytes = downloadedBytes,
-                        podcasts = podcasts,
                         eventCount = eventCount,
+                        storage = storage,
+                        toStorage = entry.arguments?.getBoolean("storage") == true,
                         onUpdate = { vm.updateSettings(it) },
                         onUpdateDownloads = { vm.updateDownloadRules(it) },
                         onUpdateTranscription = { vm.updateTranscription(it) },
@@ -816,6 +869,20 @@ private fun BooksFresh(vm: MainViewModel) {
     }
 }
 
+/** The same for the music. */
+@Composable
+private fun MusicFresh(vm: MainViewModel) {
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                vm.music.refresh()
+                delay(20_000)
+            }
+        }
+    }
+}
+
 @Composable
 private fun Player(
     vm: MainViewModel,
@@ -844,6 +911,17 @@ private fun Player(
             onSleep = vm.player::sleep,
             onBookmark = { vm.player.clipLast() },
             onPutAway = vm.player::closeBook,
+        )
+        return
+    }
+    if (player.songId != null) {
+        val music by vm.music.music.data.collectAsStateWithLifecycle()
+        val nextId = player.nextEpisodeId
+        val next by remember(nextId) { vm.episode(nextId ?: -1L) }.collectAsStateWithLifecycle(null)
+        SongPlayerScreen(
+            d = music, state = player, cover = remember(music.pictures) { { vm.music.music.coverUrl(it) } }, next = next.takeIf { nextId != null }, onClose = onClose,
+            onPlayPause = vm.player::togglePlayPause, onNext = vm.player::nextSong, onPrevious = vm.player::previousSong, onSeek = vm.player::seekTo, onSleep = vm.player::sleep,
+            onGoToPodcast = vm.player::nextEpisode, onPutAway = vm.player::closeMusic, onSongAt = vm.player::songAt, onBetween = { nav("music/between") }, act = vm.music,
         )
         return
     }

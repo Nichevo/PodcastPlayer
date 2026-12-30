@@ -21,7 +21,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Switch
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -50,6 +49,7 @@ import kotlinx.coroutines.delay
 import app.podcastplayer.core.playback.RememberedVolume
 import app.podcastplayer.core.playback.Speed
 import app.podcastplayer.core.stats.StatsText
+import app.podcastplayer.core.sync.PhoneStorage
 import kotlin.math.roundToInt
 import app.podcastplayer.core.transcript.TranscribePlan
 import app.podcastplayer.transcribe.TranscribeStatus
@@ -58,7 +58,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.podcastplayer.core.transcript.WhisperModel
 import app.podcastplayer.core.transcript.WhisperModels
 import app.podcastplayer.data.AppSettings
-import app.podcastplayer.data.PodcastWithCounts
 import app.podcastplayer.ui.components.Format
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -94,7 +93,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import app.podcastplayer.data.ExportTargetKind
-import kotlin.math.max
 
 private const val GB = 1024L * 1024 * 1024
 
@@ -158,7 +156,6 @@ private val SETTINGS_INDEX: List<Pair<String, SettingsPage>> = listOf(
 fun SettingsScreen(
     settings: AppSettings,
     downloadedBytes: Long,
-    podcasts: List<PodcastWithCounts>,
     eventCount: Int,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     /** For the settings that say when to download, so what's already waiting goes by them too. */
@@ -193,11 +190,16 @@ fun SettingsScreen(
     onForgetVolume: (String) -> Unit = {},
     onForgetAllVolumes: () -> Unit = {},
     onShowCrashReport: () -> Unit = {},
+    /** What the app takes on the phone; null while it's being added up. */
+    storage: PhoneStorage? = null,
+    /** Opened from elsewhere to see the space used: "back" goes back there. */
+    toStorage: Boolean = false,
     onBack: () -> Unit = {},
 ) {
-    var pageName by rememberSaveable { mutableStateOf<String?>(null) }
+    var pageName by rememberSaveable { mutableStateOf(if (toStorage) SettingsPage.DOWNLOADS.name else null) }
     val page = pageName?.let { n -> SettingsPage.entries.firstOrNull { it.name == n } }
-    BackHandler(enabled = page != null) { pageName = null }
+    val up = { if (toStorage) onBack() else pageName = null }
+    BackHandler(enabled = page != null, onBack = up)
 
     if (page == null) {
         SettingsHome(
@@ -213,7 +215,7 @@ fun SettingsScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        TopAppBar(title = { Text(page.title) }, navigationIcon = { BackButton { pageName = null } })
+        TopAppBar(title = { Text(page.title) }, navigationIcon = { BackButton(up) })
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
             when (page) {
                 SettingsPage.PLAYBACK -> PlaybackPage(settings, onUpdate)
@@ -227,7 +229,7 @@ fun SettingsScreen(
                         onForgetAll = onForgetAllVolumes,
                     ) }
                 }
-                SettingsPage.DOWNLOADS -> DownloadsPage(settings, downloadedBytes, podcasts, onUpdate, onUpdateDownloads, onCleanUp, onPauseAutoDownloads)
+                SettingsPage.DOWNLOADS -> DownloadsPage(settings, downloadedBytes, storage, onUpdate, onUpdateDownloads, onCleanUp, onPauseAutoDownloads)
                 SettingsPage.TRANSCRIPTS -> TranscriptsPage(
                     settings, onUpdate, onUpdateTranscription, transcribedCount, transcribingNow, installedModels, modelDownload,
                     onDownloadModel, onCancelModelDownload, onDeleteModel, onStopTranscription,
@@ -496,7 +498,7 @@ private fun PlayerPage(settings: AppSettings, onUpdate: ((AppSettings) -> AppSet
 private fun DownloadsPage(
     settings: AppSettings,
     downloadedBytes: Long,
-    podcasts: List<PodcastWithCounts>,
+    storage: PhoneStorage?,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onUpdateRules: ((AppSettings) -> AppSettings) -> Unit,
     onCleanUp: () -> Unit,
@@ -504,6 +506,24 @@ private fun DownloadsPage(
 ) {
     val d = settings.download
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { PauseAutoDownloads(d.autoPausedUntil, onPauseAutoDownloads) }
+    SettingsCard("Storage") {
+        if (storage != null) StorageSplit(storage)
+        Column(Inset) {
+            NumberSlider((d.storageCapBytes / GB).toInt(), 1..256, label = { "Podcasts may take $it GB" }, detail = "${Format.bytes(downloadedBytes)} of it used") { v ->
+                onUpdate { it.copy(download = it.download.copy(storageCapBytes = v * GB)) }
+            }
+            NumberSlider((d.minFreeBytes / GB).toInt(), 0..32, label = { "Always leave $it GB free on the phone" }) { v ->
+                onUpdate { it.copy(download = it.download.copy(minFreeBytes = v * GB)) }
+            }
+        }
+        Text(
+            "Clean up now",
+            Modifier.fillMaxWidth().clickable(onClick = onCleanUp).padding(horizontal = 16.dp, vertical = 12.dp),
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
     SettingsCard("When to download") {
         Column(Inset) {
             Text("New episodes over", style = MaterialTheme.typography.bodyLarge)
@@ -537,24 +557,6 @@ private fun DownloadsPage(
             ) { v -> onUpdateRules { it.copy(download = it.download.copy(keepLatestPerPodcast = v)) } }
         }
     }
-    SettingsCard("Storage") {
-        StorageBar(downloadedBytes, d.storageCapBytes, d.minFreeBytes, podcasts)
-        Column(Inset) {
-            NumberSlider((d.storageCapBytes / GB).toInt(), 1..256, label = { "Storage cap: $it GB" }) { v ->
-                onUpdate { it.copy(download = it.download.copy(storageCapBytes = v * GB)) }
-            }
-            NumberSlider((d.minFreeBytes / GB).toInt(), 0..32, label = { "Always leave $it GB free on the phone" }) { v ->
-                onUpdate { it.copy(download = it.download.copy(minFreeBytes = v * GB)) }
-            }
-        }
-        Text(
-            "Clean up now",
-            Modifier.fillMaxWidth().clickable(onClick = onCleanUp).padding(horizontal = 16.dp, vertical = 12.dp),
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.primary,
-        )
-    }
 }
 
 /** A whole number picked with a slider. It's saved once, on release, so the thumb doesn't fight saves in flight. */
@@ -570,52 +572,6 @@ private fun NumberSlider(value: Int, range: IntRange, steps: Int = 0, label: (In
         valueRange = range.first.toFloat()..range.last.toFloat(),
         steps = steps,
     )
-}
-
-/** Used space as one bar split by podcast (the biggest few, then everything else). */
-@Composable
-private fun StorageBar(used: Long, cap: Long, minFree: Long, podcasts: List<PodcastWithCounts>) {
-    val colors = seriesColors()
-    val rest = MaterialTheme.colorScheme.outline
-    val byPodcast = podcasts.filter { it.downloadedBytes > 0 }.sortedByDescending { it.downloadedBytes }
-    val top = byPodcast.take(4)
-    val others = byPodcast.drop(4).sumOf { it.downloadedBytes }
-    val total = max(cap, used).coerceAtLeast(1)
-    Column(Inset) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text("${Format.bytes(used)} of ${Format.bytes(cap)}", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-            Text("leave ${minFree / GB} GB free", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(vertical = 8.dp).height(10.dp).clip(RoundedCornerShape(5.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            val parts = top.mapIndexed { i, p -> p.downloadedBytes to colors[i % colors.size] } + listOfNotNull(others.takeIf { it > 0 }?.let { it to rest })
-            parts.forEach { (bytes, color) ->
-                val f = bytes.toFloat() / total
-                if (f > 0.002f) Box(Modifier.weight(f).fillMaxSize().background(color))
-            }
-            val free = 1f - parts.sumOf { it.first }.toFloat() / total
-            if (free > 0.002f) Spacer(Modifier.weight(free))
-        }
-        if (top.isNotEmpty()) {
-            top.forEachIndexed { i, p ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(10.dp).clip(CircleShape).background(colors[i % colors.size]))
-                    Text(p.podcast.title, Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(Format.bytes(p.downloadedBytes), style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            if (others > 0) {
-                Row(Modifier.fillMaxWidth().padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(10.dp).clip(CircleShape).background(rest))
-                    Text("${byPodcast.size - top.size} others", Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.bodySmall)
-                    Text(Format.bytes(others), style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-    }
 }
 
 @Composable

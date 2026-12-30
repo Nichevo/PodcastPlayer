@@ -5,6 +5,7 @@ import app.podcastplayer.core.export.ExportManifest
 import kotlinx.serialization.Serializable
 
 /** A song, as its file describes it. */
+@Serializable
 data class Song(
     /** The same after the file is moved, and for a second copy of it. */
     val id: String,

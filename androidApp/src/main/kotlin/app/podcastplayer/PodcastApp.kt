@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import app.podcastplayer.widget.PlayerWidgets
 import app.podcastplayer.playback.PlayerConnection
+import app.podcastplayer.music.BetweenPodcasts
+import app.podcastplayer.music.MusicStore
 
 class PodcastApp : Application() {
     /** For short app-wide jobs that shouldn't be tied to a screen. */
@@ -29,6 +31,10 @@ class PodcastApp : Application() {
         private set
     lateinit var books: BookStore
         private set
+    lateinit var music: MusicStore
+        private set
+    lateinit var between: BetweenPodcasts
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -36,6 +42,8 @@ class PodcastApp : Application() {
         repository = Repository(this, AppDatabase.build(this), SettingsStore(this))
         player = PlayerConnection(this)
         books = BookStore(this, appScope)
+        music = MusicStore(this, appScope)
+        between = BetweenPodcasts(music, repository, appScope).also { it.start() }
         Downloads.schedulePeriodicSync(this)
         appScope.launch { Exports.schedule(this@PodcastApp, repository.settings.current().export) }
         repairImportedPlayedOnce()

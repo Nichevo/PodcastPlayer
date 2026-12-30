@@ -12,6 +12,7 @@ platforms can reuse the core later.
 - **Downloads**: Wi-Fi only / Wi-Fi + cellular / never, per-podcast override, optional
   charging-only, and a per-episode **Get now** that downloads once on any network.
   Keep rule: latest N episodes of each podcast (default 3) plus everything in Up Next.
+  Settings shows what podcasts, audiobooks and music each take and the shows taking the most, and so does the PC app.
   Storage cap, minimum free space, delete-after-played, favourites protected. A download you delete
   or cancel yourself stays away (the episode streams) until you tap Download or queue it anew.
   **Pause auto-downloads** (for plane or hotel Wi-Fi) from Settings, a Quick Settings tile or
@@ -34,29 +35,34 @@ platforms can reuse the core later.
   from day one for future statistics.
 - Large screens and unfolded foldables show Up Next and the player side by side.
 
-## New episodes tab
+## Podcasts tab
+
+One tab with **New**, **Shows** and **Playlists**, picked at the top. Discover, stats, clips and Settings are in its ⋮ menu.
 
 - **New**: recent episodes from every podcast in one list, grouped under Today / Yesterday /
   weekday headings with the publish time on each row. Sort newest first (default), oldest first,
   shortest, longest, or by podcast; show the last 24 hours, 3 days, week, month or everything;
   hide played episodes and ones already added.
-- **Swipe actions** (New tab, podcast pages, smart playlists): by default swipe right to play
+- **Swipe actions** (New, podcast pages, smart playlists): by default swipe right to play
   next (top of Up Next) and swipe left to add to the end of Up Next. Swiping an episode that's
   already in Up Next removes it. Either direction can instead add to a playlist (ask each time or a
-  default playlist) or do nothing; change them in Settings or the New tab menu. Rows show whether an
+  default playlist) or do nothing; change them in Settings or the tab's ⋮ menu. Rows show whether an
   episode is already in Up Next or a playlist. Long-press to pick several and queue, add, mark or
   download them.
-- Adding a podcast moved from its own tab to the + button on the Podcasts tab.
+- The + button adds a podcast.
 
 ## Music
 
-- **A page of its own in the PC app**: your music from any folders on the PC or a network drive, as playlists,
+- **A page of its own in the PC app, and a tab on the phone**: your music from any folders on the PC or a network drive, as playlists,
   songs, albums, artists and genres. The table sorts by any column; genre, years, how often and when a song
   was played, and when it was added are filters.
 - **Playlists** you make yourself, ones that fill themselves by filters, and ones from `.m3u` files.
 - **Music between podcasts**: when an episode ends, a few songs play and then the next episode starts. A random
   mix of what you choose or a playlist in its order, one to five songs or some minutes, after every episode or now and then.
   Up Next shows what comes, and it can be changed for one episode. Off until you switch it on.
+- **On the phone**: choose songs, albums or playlists on the PC, or ask for them from the phone, and they come over your home
+  Wi-Fi. A playlist can be kept on the phone and stays in step. Nothing goes there by itself. Android Auto, the lock screen and
+  the widgets play it too, and the setting for music between podcasts is separate from the PC's.
 - Songs play at about the loudness of podcasts, and have their own tab in the stats. See [docs/PC-HELPER.md](docs/PC-HELPER.md#music).
 
 ## Audiobooks

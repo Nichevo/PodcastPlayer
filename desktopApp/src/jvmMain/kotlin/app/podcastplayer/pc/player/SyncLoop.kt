@@ -73,6 +73,7 @@ class SyncLoop(
                     stats.sync(dropbox)
                     runCatching { phoneTranscripts(dropbox) }
                     runCatching { VoiceNames.sync(dropbox) }
+                    runCatching { PhoneSpace.sync(dropbox) }
                     books(dropbox)
                     _status.value = _status.value.copy(busy = false)
                 } catch (e: Exception) {

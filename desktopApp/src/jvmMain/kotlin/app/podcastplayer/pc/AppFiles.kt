@@ -32,6 +32,8 @@ object AppFiles {
     val bookCovers: File get() = File(dir, "book-covers").apply { mkdirs() }
     /** Pictures of albums, named like the book covers. */
     val musicCovers: File get() = File(dir, "music-covers").apply { mkdirs() }
+    /** Songs on their way to the phone, as smaller copies. */
+    val musicPhone: File get() = File(dir, "music-phone").apply { mkdirs() }
     val configFile: File get() = File(dir, "config.json")
     val doneFile: File get() = File(dir, "done.json")
     val logFile: File get() = File(dir, "helper.log")

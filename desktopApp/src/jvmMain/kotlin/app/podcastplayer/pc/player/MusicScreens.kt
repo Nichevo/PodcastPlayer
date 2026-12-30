@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -103,15 +104,17 @@ import kotlinx.coroutines.withContext
 private val Border = Color(0xFFE6E3F5)
 private val Red = Color(0xFFB3261E)
 
-enum class MusicTab(val label: String) { PLAYLISTS("Playlists"), SONGS("Songs"), ALBUMS("Albums"), ARTISTS("Artists"), GENRES("Genres") }
+enum class MusicTab(val label: String) { PLAYLISTS("Playlists"), SONGS("Songs"), ALBUMS("Albums"), ARTISTS("Artists"), GENRES("Genres"), PHONE("On the phone") }
 
 private fun songs(n: Int) = "%,d %s".format(n, if (n == 1) "song" else "songs")
 
 /** What the music screens work with, and the page as it was left. */
-class MusicDesk(val music: Music, val player: MusicPlayer, val between: BetweenPodcasts, private val turn: Turn) {
+class MusicDesk(val music: Music, val player: MusicPlayer, val between: BetweenPodcasts, private val turn: Turn, val sender: MusicSender, val syncSoon: () -> Unit) {
     /** The keys, the tray and the player bar belong to the music until something else is started. */
     val inFront: Boolean get() = player.now.value.song != null && turn.sound == Turn.Who.MUSIC
 
+    /** There's a way to reach the phone (Dropbox is connected). */
+    var linked by mutableStateOf(false)
     var query by mutableStateOf("")
     var playlist by mutableStateOf<String?>(null)
     /** The picked album, artist and genre, by id or name. */
@@ -148,6 +151,35 @@ class MusicDesk(val music: Music, val player: MusicPlayer, val between: BetweenP
         say("${songs(ids.size).replaceFirstChar { it.uppercase() }} will play after \"${e.title}\"")
     }
 
+    fun send(ids: List<String>, on: Boolean) {
+        val was = music.data.value.wishes
+        music.sendSongs(ids, on)
+        sender.prepare()
+        syncSoon()
+        val d = music.data.value
+        val stay = if (on) emptyList() else ids.filter { it in d.wanted }
+        say(
+            when {
+                on -> "${songs(ids.size).replaceFirstChar { it.uppercase() }} will go to the phone over your home Wi-Fi"
+                stay.isNotEmpty() -> "Still there for a playlist that's kept on the phone"
+                else -> "${songs(ids.size).replaceFirstChar { it.uppercase() }} will leave the phone"
+            },
+        ) { ids.groupBy { was["song:$it"]?.onPhone == true }.forEach { (before, some) -> music.sendSongs(some, before) }; syncSoon() }
+    }
+
+    fun sendList(p: Playlist, on: Boolean) {
+        music.sendList(p.id, on)
+        sender.prepare()
+        syncSoon()
+    }
+
+    /** "Send to phone" and the like, for a menu; null without a phone. */
+    fun sendItem(ids: List<String>, d: MusicData): Pair<String, () -> Unit>? = when {
+        !linked || ids.isEmpty() -> null
+        ids.all { it in d.wanted } -> "Take off the phone" to { send(ids, false) }
+        else -> ids.filter { it !in d.wanted }.let { rest -> (if (rest.size < ids.size) "Send the other ${rest.size} to the phone" else "Send to the phone") to { send(rest, true) } }
+    }
+
     fun addTo(p: Playlist, ids: List<String>) {
         val new = ids.filter { it !in p.songs }
         music.changePlaylist(p.id) { it.with(new) }
@@ -178,6 +210,7 @@ class MusicDesk(val music: Music, val player: MusicPlayer, val between: BetweenP
             add(ContextMenuItem("Add to the end of what's playing") { player.addToQueue(ids) })
             add(ContextMenuItem("Add to a playlist") { adding = ids })
             add(ContextMenuItem("Play after the current podcast") { afterPodcast(ids) })
+            sendItem(ids, d)?.let { (label, act) -> add(ContextMenuItem(label, act)) }
             val never = ids.all { it in d.never }
             add(ContextMenuItem(if (never) "Allow in random mixes" else "Never in random mixes") { music.setNever(ids, !never) })
             if (inList != null && !inList.fillsItself) {
@@ -284,7 +317,7 @@ fun MusicPage(desk: MusicDesk) {
             if (desk.foldersShown || from == 0) MusicFolders(desk, d, prefs) { desk.foldersShown = false }
             if (desk.betweenShown) BetweenPanel(desk, d, prefs) { desk.betweenShown = false }
             Row(Modifier.padding(top = 10.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MusicTab.entries.forEach { t -> Pill(t.label, t == tab) { desk.tab(t) } }
+                MusicTab.entries.filter { it != MusicTab.PHONE || desk.linked || tab == it }.forEach { t -> Pill(t.label + if (t == MusicTab.PHONE && d.onPhone.isNotEmpty()) " ${"%,d".format(d.onPhone.size)}" else "", t == tab) { desk.tab(t) } }
                 val note = desk.said
                 Text(note?.first.orEmpty(), color = Indigo, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
                 note?.second?.let { undo -> Text("Undo", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { undo(); desk.said = null }) }
@@ -299,6 +332,7 @@ fun MusicPage(desk: MusicDesk) {
                     val order = desk.listOrder
                     remember(own, found, desk.query, d.songs, order) { if (found) SongRule(words = desk.query).apply(d.songs, d.plays, nowMs) else order?.sorted(own, d.plays) ?: own }
                 }
+                MusicTab.PHONE -> remember(d.songs, d.wanted, d.onPhone, desk.query, rule.sort, rule.down) { SongRule(words = desk.query, sort = rule.sort, down = rule.down).apply(d.songs.filter { it.id in d.wanted || it.id in d.onPhone }, d.plays, nowMs) }
                 else -> emptyList()
             }
             Box(Modifier.weight(1f)) {
@@ -306,10 +340,32 @@ fun MusicPage(desk: MusicDesk) {
                     MusicTab.SONGS -> {
                         LaunchedEffect(rule) { desk.songList.scrollToItem(0) }
                         LazyColumn(Modifier.fillMaxSize(), state = desk.songList) {
-                            item(key = "head") { Head(SongCol.SONGS, rule) { s -> Prefs.change { it.copy(musicView = it.musicView.sortBy(s)) } } }
-                            songRows(desk, d, now, shown, SongCol.SONGS)
+                            item(key = "head") { Head(SongCol.songs(desk.linked), rule) { s -> Prefs.change { it.copy(musicView = it.musicView.sortBy(s)) } } }
+                            songRows(desk, d, now, shown, SongCol.songs(desk.linked))
                         }
                         if (shown.isEmpty() && d.songs.isNotEmpty()) Text("No songs fit.", color = Quiet, modifier = Modifier.padding(top = 50.dp))
+                    }
+                    MusicTab.PHONE -> LazyColumn(Modifier.fillMaxSize()) {
+                        item(key = "about") {
+                            Text(
+                                when {
+                                    !desk.linked -> "Connect Dropbox in Settings first: that's how the PC and the phone find each other."
+                                    shown.isEmpty() && desk.query.isBlank() -> "Nothing yet. Switch on \"Keep on the phone\" for a playlist, or right click a song, album or artist and send it."
+                                    else -> phoneSummary(d)
+                                },
+                                color = Quiet, fontSize = 13.sp, modifier = Modifier.padding(vertical = 6.dp),
+                            )
+                            val space by PhoneSpace.state.collectAsState()
+                            var spaceShown by remember { mutableStateOf(false) }
+                            space?.let { s ->
+                                TextButton(onClick = { spaceShown = true }, contentPadding = PaddingValues(0.dp)) { Text("Space on the phone: ${PhoneSpace.size(s.used)} used, ${PhoneSpace.size(s.free)} free", fontSize = 13.sp) }
+                                if (spaceShown) PhoneSpaceDialog(s) { spaceShown = false }
+                            }
+                        }
+                        if (shown.isNotEmpty()) {
+                            item(key = "head") { Head(SongCol.list(true), rule) { s -> Prefs.change { it.copy(musicView = it.musicView.sortBy(s)) } } }
+                            songRows(desk, d, now, shown, SongCol.list(true))
+                        }
                     }
                     MusicTab.PLAYLISTS -> PlaylistsBody(desk, d, now, playlist, shown, found)
                     MusicTab.ALBUMS -> {
@@ -342,6 +398,7 @@ fun MusicPage(desk: MusicDesk) {
             tab == MusicTab.ALBUMS -> remember(d.songs, desk.album) { Songs.albums(d.songs.filter { it.albumId == desk.album }).firstOrNull() }?.let { a ->
                 key(a.id) { GroupPane(desk, d, now, a.title, listOfNotNull(a.artist.ifBlank { null }, a.year?.toString()), a.songs, album = true) }
             }
+            tab == MusicTab.PHONE -> {}
             else -> {
                 val artists = tab == MusicTab.ARTISTS
                 val id = if (artists) desk.artist else desk.genre
@@ -394,14 +451,34 @@ private fun MusicDialogs(desk: MusicDesk, d: MusicData) {
     }
 }
 
+// ---------- The phone ----------
+
+/** "On phone", "Waiting", or null if it's only here. */
+private fun phoneLabel(id: String, d: MusicData): String? = when {
+    id in d.wanted -> if (id in d.onPhone) "On phone" else "Waiting"
+    id in d.onPhone -> "Leaving"
+    else -> null
+}
+
+/** What songs take on the phone: as they were sent, or about what a copy will be. */
+private fun phoneBytes(list: List<Song>, d: MusicData): Long = list.sumOf { s -> d.sent[s.id]?.bytes ?: minOf(s.bytes, s.durationMs * 33) }
+
+private fun phoneSize(list: List<Song>, d: MusicData): String = phoneBytes(list, d).let { if (it >= 1_000_000_000) "%.1f GB".format(it / 1e9) else "${(it / 1_000_000).coerceAtLeast(1)} MB" }
+
+private fun phoneSummary(d: MusicData): String {
+    val waiting = d.wanted.count { it !in d.onPhone }
+    val there = "${songs(d.onPhone.size)} on the phone" + if (d.phoneBytes > 0) ", " + (if (d.phoneBytes >= 1_000_000_000) "%.1f GB".format(d.phoneBytes / 1e9) else "${d.phoneBytes / 1_000_000} MB") else ""
+    return "$there." + if (waiting > 0) " ${songs(waiting)} waiting: they go while the phone is on your home Wi-Fi. If Windows asks, allow private networks." else ""
+}
+
 // ---------- Tables ----------
 
-private enum class SongCol(val sort: SongSort, val weight: Float) {
-    TITLE(SongSort.TITLE, 2.4f), ARTIST(SongSort.ARTIST, 1.8f), ALBUM(SongSort.ALBUM, 1.8f), GENRE(SongSort.GENRE, 1.1f), YEAR(SongSort.YEAR, 0.6f), LENGTH(SongSort.LENGTH, 0.7f), PLAYS(SongSort.PLAYS, 0.6f);
+private enum class SongCol(val sort: SongSort?, val weight: Float) {
+    TITLE(SongSort.TITLE, 2.4f), ARTIST(SongSort.ARTIST, 1.8f), ALBUM(SongSort.ALBUM, 1.8f), GENRE(SongSort.GENRE, 1.1f), YEAR(SongSort.YEAR, 0.6f), LENGTH(SongSort.LENGTH, 0.7f), PLAYS(SongSort.PLAYS, 0.6f), PHONE(null, 0.8f);
 
     companion object {
-        val SONGS = entries.toList()
-        val LIST = listOf(TITLE, ARTIST, ALBUM, LENGTH, PLAYS)
+        fun songs(phone: Boolean) = entries.filter { it != PHONE || phone }
+        fun list(phone: Boolean) = listOf(TITLE, ARTIST, ALBUM, LENGTH, PLAYS) + listOfNotNull(PHONE.takeIf { phone })
     }
 }
 
@@ -410,10 +487,10 @@ private fun Head(cols: List<SongCol>, order: SongRule?, onSort: (SongSort) -> Un
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Spacer(Modifier.width(56.dp))
         cols.forEach { c ->
-            val on = order?.sort == c.sort
+            val on = c.sort != null && order?.sort == c.sort
             Text(
-                c.sort.label + if (on) (if (order.down) " ↓" else " ↑") else "", color = if (on) Indigo else Quiet, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1,
-                modifier = Modifier.weight(c.weight).clickable { onSort(c.sort) }.padding(vertical = 4.dp),
+                (c.sort?.label ?: "Phone") + if (on) (if (order.down) " ↓" else " ↑") else "", color = if (on) Indigo else Quiet, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1,
+                modifier = Modifier.weight(c.weight).clickable(enabled = c.sort != null) { c.sort?.let(onSort) }.padding(vertical = 4.dp),
             )
         }
     }
@@ -465,6 +542,7 @@ private fun SongLine(desk: MusicDesk, d: MusicData, now: MusicNow, s: Song, list
                     SongCol.YEAR -> s.year?.toString().orEmpty()
                     SongCol.LENGTH -> clock(s.durationMs)
                     SongCol.PLAYS -> "${d.plays[s.id]?.count ?: 0}"
+                    SongCol.PHONE -> phoneLabel(s.id, d).orEmpty()
                 }
                 Row(Modifier.weight(c.weight).padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -496,6 +574,7 @@ private fun ChosenSongs(desk: MusicDesk, d: MusicData, shown: List<Song>, inList
         OutlinedButton(onClick = { desk.player.play(ids, shuffle = false); desk.chosen = emptySet() }) { Text("Play") }
         OutlinedButton(onClick = { desk.player.playNext(ids); desk.chosen = emptySet() }) { Text("Play next") }
         OutlinedButton(onClick = { desk.afterPodcast(ids); desk.chosen = emptySet() }) { Text("After the podcast") }
+        desk.sendItem(ids, d)?.let { (label, act) -> OutlinedButton(onClick = { act(); desk.chosen = emptySet() }) { Text(label) } }
         if (inList != null && !inList.fillsItself) {
             if (desk.listOrder == null) {
                 OutlinedButton(onClick = { desk.music.changePlaylist(inList.id) { it.moved(ids.toSet(), -1) } }) { Text("↑") }
@@ -528,14 +607,14 @@ private fun PlaylistsBody(desk: MusicDesk, d: MusicData, now: MusicNow, picked: 
                     if (!found && desk.listOrder != null) Text("Its own order", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.clickable { desk.listOrder = null })
                 }
             }
-            if (shown.isNotEmpty()) item(key = "head") { Head(SongCol.LIST, desk.listOrder.takeIf { !found }) { s -> if (!found) desk.listOrder = desk.listOrder?.sortBy(s) ?: SongRule(sort = s, down = s.downFirst) } }
+            if (shown.isNotEmpty()) item(key = "head") { Head(SongCol.list(desk.linked), desk.listOrder.takeIf { !found }) { s -> if (!found) desk.listOrder = desk.listOrder?.sortBy(s) ?: SongRule(sort = s, down = s.downFirst) } }
             else item(key = "none") {
                 Text(
                     if (found) "No songs fit." else if (picked!!.fillsItself) "No songs fit its filters now." else "Nothing in it yet. Pick songs on the Songs page, then \"Add to playlist\".",
                     color = Quiet, modifier = Modifier.padding(vertical = 10.dp),
                 )
             }
-            songRows(desk, d, now, shown, SongCol.LIST, picked.takeIf { !found })
+            songRows(desk, d, now, shown, SongCol.list(desk.linked), picked.takeIf { !found })
         }
         item { Spacer(Modifier.height(12.dp)) }
     }
@@ -552,7 +631,8 @@ private fun PlaylistTile(desk: MusicDesk, d: MusicData, p: Playlist, picked: Boo
             }
             Text(p.name, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
             Text(if (p.fillsItself) "Fills itself · ${"%,d".format(list.size)}" else songs(list.size), color = Quiet, fontSize = 12.sp, maxLines = 1)
-            if (d.between.uses(p.id)) Text("Between podcasts", color = Accent, fontSize = 11.sp, maxLines = 1)
+            val marks = listOfNotNull("On the phone".takeIf { d.shared.keeps(p.id) }, "Between podcasts".takeIf { d.between.uses(p.id) })
+            if (marks.isNotEmpty()) Text(marks.joinToString(" · "), color = Accent, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     } }
 }
@@ -596,6 +676,21 @@ private fun PlaylistPane(desk: MusicDesk, d: MusicData, p: Playlist) = Pane {
             DropdownMenu(more, onDismissRequest = { more = false }) { playlistMenu(desk, p, list).forEach { (label, act) -> DropdownMenuItem(text = { Text(label) }, onClick = { more = false; act() }) } }
         }
     }
+    if (desk.linked) {
+        val keep = d.shared.keeps(p.id)
+        val there = list.count { it.id in d.onPhone }
+        Column(Modifier.fillMaxWidth().padding(top = 14.dp).background(Soft, RoundedCornerShape(12.dp)).padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Keep on the phone", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Switch(keep, onCheckedChange = { desk.sendList(p, it) })
+            }
+            Text(
+                if (keep) "$there of ${list.size} songs are there. Songs you add follow by themselves over your home Wi-Fi, and ones you take out leave the phone."
+                else "About ${phoneSize(list, d)} on the phone. Lossless files go as smaller copies.",
+                color = Quiet, fontSize = 13.sp,
+            )
+        }
+    }
     val b = d.between
     Column(Modifier.fillMaxWidth().padding(top = 14.dp).background(Soft, RoundedCornerShape(12.dp)).padding(horizontal = 14.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -615,7 +710,7 @@ private fun <T> Tiles(list: List<T>, id: (T) -> String, tile: @Composable (T) ->
 
 @Composable
 private fun GroupTile(desk: MusicDesk, d: MusicData, name: String, about: String, list: List<Song>, picked: Boolean, album: Boolean, onClick: () -> Unit) =
-    ContextMenuArea(items = { groupMenu(desk, list).map { (label, act) -> ContextMenuItem(label, act) } }) {
+    ContextMenuArea(items = { groupMenu(desk, d, list).map { (label, act) -> ContextMenuItem(label, act) } }) {
         Column(Modifier.clip(RoundedCornerShape(12.dp)).background(if (picked) Soft else Color.Transparent).clickable(onClick = onClick).padding(8.dp)) {
             Box {
                 if (album) Cover(desk.music, list.first(), d.coversMade, Modifier.fillMaxWidth().aspectRatio(1f), small = false, round = 10)
@@ -627,13 +722,14 @@ private fun GroupTile(desk: MusicDesk, d: MusicData, name: String, about: String
         }
     }
 
-private fun groupMenu(desk: MusicDesk, list: List<Song>): List<Pair<String, () -> Unit>> {
+private fun groupMenu(desk: MusicDesk, d: MusicData, list: List<Song>): List<Pair<String, () -> Unit>> {
     val ids = list.map { it.id }
-    return listOf(
+    return listOfNotNull(
         "Play" to { desk.player.play(ids) },
         "Play next" to { desk.player.playNext(ids) },
         "Add to the end of what's playing" to { desk.player.addToQueue(ids) },
         "Add to a playlist" to { desk.adding = ids },
+        desk.sendItem(ids, d),
         "Never in random mixes" to { desk.music.setNever(ids, true); desk.say("${songs(ids.size)} left out of random mixes") { desk.music.setNever(ids, false) } },
     )
 }
@@ -652,7 +748,7 @@ private fun GroupPane(desk: MusicDesk, d: MusicData, now: MusicNow, name: String
     PlayRow(desk, list.map { it.id }) {
         Box {
             TextButton(onClick = { more = true }) { Text("⋯") }
-            DropdownMenu(more, onDismissRequest = { more = false }) { groupMenu(desk, list).drop(1).forEach { (label, act) -> DropdownMenuItem(text = { Text(label) }, onClick = { more = false; act() }) } }
+            DropdownMenu(more, onDismissRequest = { more = false }) { groupMenu(desk, d, list).drop(1).forEach { (label, act) -> DropdownMenuItem(text = { Text(label) }, onClick = { more = false; act() }) } }
         }
     }
     val ids = remember(list) { list.map { it.id } }

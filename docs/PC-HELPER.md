@@ -344,7 +344,21 @@ MP3, M4A, FLAC, OGG, Opus, WAV, WMA, AIFF, APE and WavPack. The files are only r
 - Space plays and pauses, the arrows jump, and Shift with an arrow is the song before or the next one.
 - Playlists and settings are in `music.json`, what was read from the files in `music-files.json`, listening by
   day in `music-days.json`, in the app's own folder.
-  Nothing about the music leaves the PC.
+
+### Music on the phone
+
+- *Send to the phone* on songs, albums and artists, and *Keep on the phone* on a playlist, choose what goes there. The phone can
+  ask for songs and playlists too. **On the phone** lists them. A song that's taken off, or falls out of every kept playlist, leaves the phone.
+- The files go straight from the PC to the phone over the home network, as audiobooks do, while the app runs here. Lossless files,
+  and kinds the phone can't play (WMA, ALAC, APE), go as AAC copies of 256 kbit/s; the copies are removed once the phone has them.
+- Playlists, songs that stay out of random mixes, plays and listening time go both ways. Music between podcasts is set on each device.
+- Through Dropbox go the list of songs (`sync/music.json.gz`: titles, artists, albums, lengths, no file names or folders),
+  `sync/music-pc.json` and `sync/music-phone.json`.
+
+### Space on the phone
+
+**Phone space**, at the foot of the menu, shows what podcasts, audiobooks and music take on the phone, the shows taking the most and what's
+free, as the phone last told it (`sync/storage-phone.json`).
 
 ## Library, Ebooks and Read next
 

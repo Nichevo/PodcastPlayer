@@ -21,13 +21,17 @@ data class Sending(val fraction: Float, val at: Long)
 /**
  * Hands books to the phone over the home network. It only starts once a book is to be sent (that's
  * when Windows asks about its firewall), and only answers requests signed with the secret the phone
- * gets through Dropbox: for audiobooks that were chosen, and for any ebook the phone asks for.
+ * gets through Dropbox: for audiobooks and songs that were chosen, and for any ebook the phone asks for.
  */
 class BookServer(private val books: Books, private val firstPort: Int = 47812) {
     private var server: HttpServer? = null
     /** The file of an ebook the phone may have, and if it wants any. */
     var ebooks: (String) -> File? = { null }
     var ebooksWanted: () -> Boolean = { false }
+    /** The music that was sent (see [MusicSender]): a song's file, and an album's picture. */
+    var songs: (String) -> File? = { null }
+    var pictures: (String) -> File? = { null }
+    var songsWanted: () -> Boolean = { false }
     private val _sending = MutableStateFlow<Map<String, Sending>>(emptyMap())
     val sending: StateFlow<Map<String, Sending>> = _sending
     private val _error = MutableStateFlow<String?>(null)
@@ -36,7 +40,7 @@ class BookServer(private val books: Books, private val firstPort: Int = 47812) {
     /** Starts it if a book is to be sent, and says where it is; null while there's no need. */
     @Synchronized
     fun info(): BookServerInfo? {
-        if (server == null && (books.sendingWanted || ebooksWanted())) start()
+        if (server == null && (books.sendingWanted || ebooksWanted() || songsWanted())) start()
         val s = server ?: return null
         return BookServerInfo(addresses(), s.address.port, books.secret)
     }
@@ -81,6 +85,14 @@ class BookServer(private val books: Books, private val firstPort: Int = 47812) {
             val file = ebooks(m.groupValues[1])?.takeIf { it.exists() } ?: return ex.sendResponseHeaders(404, -1)
             return give(ex, file, range) { }
         }
+        SONG.matchEntire(path)?.let { m ->
+            val file = songs(m.groupValues[1])?.takeIf { it.exists() } ?: return ex.sendResponseHeaders(404, -1)
+            return give(ex, file, range) { }
+        }
+        ALBUM.matchEntire(path)?.let { m ->
+            val file = pictures(m.groupValues[1])?.takeIf { it.exists() } ?: return ex.sendResponseHeaders(404, -1)
+            return give(ex, file, range) { }
+        }
         val m = PATH.matchEntire(path) ?: return ex.sendResponseHeaders(404, -1)
         val id = m.groupValues[1]
         val index = m.groupValues[2].toInt()
@@ -121,6 +133,8 @@ class BookServer(private val books: Books, private val firstPort: Int = 47812) {
 
     private companion object {
         val EBOOK = Regex("""/ebook/([0-9a-f]{16})""")
+        val SONG = Regex("""/song/([0-9a-f]{16})""")
+        val ALBUM = Regex("""/album/([0-9a-f]{16})""")
         val PATH = Regex("""/book/([0-9a-f]{16})/(\d{1,4})""")
         val VIRTUAL = Regex("virtual|vethernet|vmware|hyper-v|docker|wsl|vpn|tailscale|zerotier|tap|tun", RegexOption.IGNORE_CASE)
     }
