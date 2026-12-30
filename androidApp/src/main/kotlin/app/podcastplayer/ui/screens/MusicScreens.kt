@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ArrowDropUp
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -256,6 +257,7 @@ private fun PlayButtons(enabled: Boolean, onPlay: () -> Unit, onShuffle: () -> U
 @Composable
 private fun GenreButton(pool: List<Song>, d: PhoneMusic, genre: String?, onGenre: (String?) -> Unit) {
     var open by remember { mutableStateOf(false) }
+    var inside by remember { mutableStateOf<String?>(null) }
     val options = remember(pool, genre) { SongRule(picked = genre?.let { mapOf(SongFacet.GENRE to setOf(it)) }.orEmpty()).options(pool, d.plays, 0).getValue(SongFacet.GENRE) }
     Box {
         FilterChip(
@@ -264,7 +266,14 @@ private fun GenreButton(pool: List<Song>, d: PhoneMusic, genre: String?, onGenre
         )
         DropdownMenu(open, { open = false }) {
             DropdownMenuItem(text = { Text("All genres") }, onClick = { onGenre(null); open = false })
-            options.take(40).forEach { o -> DropdownMenuItem(text = { Text("${o.label}  ${o.count}") }, onClick = { onGenre(o.key); open = false }) }
+            // The big groups; the arrow shows the genres in one.
+            val within = options.mapNotNullTo(HashSet()) { it.under }
+            options.filter { it.under == null || it.under == inside }.forEach { o ->
+                DropdownMenuItem(
+                    text = { Text("${o.label}  ${o.count}", Modifier.padding(start = if (o.under != null) 16.dp else 0.dp)) }, onClick = { onGenre(o.key); open = false },
+                    trailingIcon = if (o.key !in within) null else { { IconButton(onClick = { inside = if (inside == o.key) null else o.key }) { Icon(if (inside == o.key) Icons.Filled.ArrowDropUp else Icons.Filled.ArrowDropDown, "Genres in ${o.label}") } } },
+                )
+            }
         }
     }
 }

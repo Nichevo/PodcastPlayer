@@ -1,14 +1,27 @@
 package app.podcastplayer.core.music
 
 import app.podcastplayer.core.books.BookText
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlin.math.roundToInt
 
 enum class SongSort(val label: String) {
     TITLE("Song"), ARTIST("Artist"), ALBUM("Album"), GENRE("Genre"), YEAR("Year"), LENGTH("Length"), PLAYS("Plays"),
-    ADDED("Added"), HEARD("Last played");
+    ADDED("Added"), HEARD("Last played"), BPM("BPM");
 
     /** Numbers and dates are first shown with the most on top. */
     val downFirst: Boolean get() = this == YEAR || this == PLAYS || this == ADDED || this == HEARD
+}
+
+/** How fast a song is, in beats a minute. */
+enum class Speed(val label: String, internal val said: String, private val from: Int, private val below: Int) {
+    SLOW("Slow (under 90)", "slow", 0, 90), MEDIUM("Medium (90 to 119)", "medium speed", 90, 120), FAST("Fast (120 to 149)", "fast", 120, 150), FASTEST("Very fast (150 and up)", "very fast", 150, 1_000);
+
+    /** As it's shown: 119.6 is 120. */
+    fun fits(bpm: Double): Boolean = bpm.roundToInt() in from until below
 }
 
 private const val DAY = 86_400_000L
@@ -30,12 +43,12 @@ enum class Added(val label: String, private val days: Int) {
     fun fits(at: Long, now: Long): Boolean = at > 0 && now - at <= days * DAY
 }
 
-enum class SongFacet(val label: String) { GENRE("Genre"), YEARS("Years"), PLAYED("Played"), ADDED("Added") }
+enum class SongFacet(val label: String) { GENRE("Genre"), SPEED("Speed (BPM)"), YEARS("Years"), PLAYED("Played"), ADDED("Added") }
 
-data class SongOption(val key: String, val label: String, val count: Int, val on: Boolean)
+data class SongOption(val key: String, val label: String, val count: Int, val on: Boolean, /** The big group it's in: a genre under "Rock". */ val under: String? = null)
 
 /** Which songs, in what order: the Songs page as it's set, and what a playlist that fills itself goes by. */
-@Serializable
+@Serializable(with = SongRuleFile::class)
 data class SongRule(
     val words: String = "",
     /** By facet name: the ticked keys. Within a facet any will do, between facets all must fit. */
@@ -50,33 +63,56 @@ data class SongRule(
         listOfNotNull(words.trim().ifBlank { null }?.let { "\"$it\"" }) + SongFacet.entries.mapNotNull { f ->
             val on = picked[f].orEmpty()
             when (f) {
-                SongFacet.GENRE -> on.map { if (it == NONE) "no genre" else it.replaceFirstChar { c -> c.uppercase() } }
+                SongFacet.GENRE -> on.map { if (it == NONE) "no genre" else GenreFamily.of(it)?.label ?: it.replaceFirstChar { c -> c.uppercase() } }
                 SongFacet.YEARS -> on.sorted().map { if (it == NONE) "no year" else "${it}s" }
                 SongFacet.PLAYED -> Played.entries.filter { it.name in on }.map { it.said }
                 SongFacet.ADDED -> Added.entries.filter { it.name in on }.map { "added " + it.label.lowercase() }
+                SongFacet.SPEED -> Speed.entries.filter { it.name in on }.map { it.said } + listOfNotNull("no BPM".takeIf { NONE in on })
             }.joinToString(" or ").ifEmpty { null }
         } + listOfNotNull(limit?.let { "at most $it" })
     ).joinToString(" · ").replaceFirstChar { it.uppercase() }.ifEmpty { "All your music" }
 
     val filtering: Boolean get() = words.isNotBlank() || picked.isNotEmpty()
 
+    /**
+     * The ticked keys, as songs have them. A playlist from before genres were split still has "pop, rock" for one:
+     * that's now either of the two.
+     */
+    private val wanted: Map<SongFacet, Set<String>> by lazy {
+        picked.mapValues { (f, on) -> if (f != SongFacet.GENRE) on else on.flatMapTo(HashSet()) { if (it == NONE || GenreFamily.of(it) != null) listOf(it) else Genres.split(it).map(Genres::plain) } }
+    }
+
     fun toggle(f: SongFacet, key: String): SongRule {
-        val now = picked[f].orEmpty().let { if (key in it) it - key else it + key }
+        val on = picked[f].orEmpty()
+        val now = if (f == SongFacet.GENRE) toggleGenre(on, key) else if (key in on) on - key else on + key
         return copy(picked = if (now.isEmpty()) picked - f else picked + (f to now))
+    }
+
+    /** A big group stands for all that's in it. Ticking one of its genres instead leaves only that. */
+    private fun toggleGenre(on: Set<String>, key: String): Set<String> {
+        fun same(k: String) = k == key || GenreFamily.of(k).let { it != null && it == GenreFamily.of(key) } || GenreFamily.of(k) == null && GenreFamily.of(key) == null && k != NONE && key != NONE && Genres.plain(k) == Genres.plain(key)
+        if (on.any(::same)) return on.filterNotTo(LinkedHashSet(), ::same)
+        val group = GenreFamily.of(key)
+        return when {
+            key == NONE -> on
+            group != null -> on.filterTo(LinkedHashSet()) { it == NONE || GenreFamily.of(it) != null || Genres.family(it) != group }
+            else -> on - Genres.family(key).key
+        } + key
     }
 
     /** A click on a column: by it, or the other way round. */
     fun sortBy(s: SongSort): SongRule = if (s == sort) copy(down = !down) else copy(sort = s, down = s.downFirst)
 
-    private fun keys(f: SongFacet, s: Song, p: SongPlays?, now: Long): List<String> = when (f) {
-        SongFacet.GENRE -> s.genres.map { it.lowercase() }.ifEmpty { listOf(NONE) }
+    private fun keys(f: SongFacet, s: Song, p: SongPlays?, now: Long): Collection<String> = when (f) {
+        SongFacet.GENRE -> s.genreKeys
         SongFacet.YEARS -> listOf(s.year?.let { "${it / 10 * 10}" } ?: NONE)
         SongFacet.PLAYED -> Played.entries.filter { it.fits(p, now) }.map { it.name }
         SongFacet.ADDED -> Added.entries.filter { it.fits(s.addedAt, now) }.map { it.name }
+        SongFacet.SPEED -> listOf(s.bpm?.let { b -> Speed.entries.first { it.fits(b) }.name } ?: NONE)
     }
 
     private fun fits(s: Song, p: SongPlays?, now: Long, except: SongFacet? = null): Boolean =
-        picked.all { (f, on) -> f == except || keys(f, s, p, now).any { it in on } }
+        wanted.all { (f, on) -> f == except || keys(f, s, p, now).any { it in on } }
 
     private fun found(songs: List<Song>): List<Song> {
         val want = BookText.plain(words).split(' ').filter { it.isNotEmpty() }
@@ -99,6 +135,8 @@ data class SongRule(
             SongSort.PLAYS -> compareBy { plays[it.id]?.count ?: 0 }
             SongSort.ADDED -> compareBy { it.addedAt }
             SongSort.HEARD -> compareBy { plays[it.id]?.lastAt ?: 0L }
+            // The ones that aren't measured are at the end either way.
+            SongSort.BPM -> compareBy { it.bpm ?: if (down) 0.0 else 1_000.0 }
         }
         // What's the same stays in album order, whichever way the list goes.
         return songs.sortedWith((if (down) by.reversed() else by).thenBy { it.byArtist }.thenBy { it.byAlbum }.then(Songs.ALBUM_ORDER))
@@ -108,26 +146,70 @@ data class SongRule(
     fun options(songs: List<Song>, plays: Map<String, SongPlays>, now: Long): Map<SongFacet, List<SongOption>> {
         val found = found(songs)
         return SongFacet.entries.associateWith { f ->
-            val on = picked[f].orEmpty()
+            val on = wanted[f].orEmpty()
             val counts = HashMap<String, Int>()
             val names = HashMap<String, String>()
             // Genres are in the order of how many songs they have in all: ticking one doesn't move the others about.
             val whole = HashMap<String, Int>()
             for (s in found) {
-                if (f == SongFacet.GENRE) for (g in s.genres) { names.getOrPut(g.lowercase()) { g }; whole[g.lowercase()] = (whole[g.lowercase()] ?: 0) + 1 }
+                if (f == SongFacet.GENRE) { for (g in s.genres) names.getOrPut(Genres.plain(g)) { g }; for (k in s.genreKeys) whole[k] = (whole[k] ?: 0) + 1 }
                 if (fits(s, plays[s.id], now, except = f)) for (k in keys(f, s, plays[s.id], now)) counts[k] = (counts[k] ?: 0) + 1
             }
             fun option(key: String, label: String) = SongOption(key, label, counts[key] ?: 0, key in on)
             when (f) {
-                SongFacet.GENRE -> (counts.keys + on - NONE).sortedWith(compareBy({ -(whole[it] ?: 0) }, { it })).map { option(it, names[it] ?: it) } + option(NONE, "No genre")
+                SongFacet.GENRE -> genreOptions(counts, whole, names, on)
                 SongFacet.YEARS -> (counts.keys + on - NONE).sortedDescending().map { option(it, "${it}s") } + option(NONE, "No year")
                 SongFacet.PLAYED -> Played.entries.map { option(it.name, it.label) }
                 SongFacet.ADDED -> Added.entries.map { option(it.name, it.label) }
+                SongFacet.SPEED -> Speed.entries.map { option(it.name, it.label) } + option(NONE, "Not measured")
             }.filter { it.count > 0 || it.on }
         }
     }
 
+    /** The big groups, each followed by what's in it. Where there's only one genre in a group, that stands for it. */
+    private fun genreOptions(counts: Map<String, Int>, whole: Map<String, Int>, names: Map<String, String>, on: Set<String>): List<SongOption> {
+        val inside = (counts.keys + on).filter { it != NONE && GenreFamily.of(it) == null }.groupBy(Genres::family)
+        val groups = inside.keys + on.mapNotNull(GenreFamily::of)
+        return groups.sortedWith(compareBy({ it == GenreFamily.OTHER }, { -(whole[it.key] ?: 0) }, { it.label })).flatMap { g ->
+            val some = inside[g].orEmpty().sortedWith(compareBy({ -(whole[it] ?: 0) }, { it }))
+            // As many as the group has in all the music, not only in what the other filters leave.
+            val alone = names.keys.filter { Genres.family(it) == g }.singleOrNull()
+            fun option(k: String, label: String, under: String?) = SongOption(k, label, counts[k] ?: 0, k in on || under == null && g.key in on, under)
+            if (alone != null) listOf(option(alone, names.getValue(alone), null))
+            else listOf(SongOption(g.key, g.label, counts[g.key] ?: 0, g.key in on)) + some.map { option(it, Genres.label(names[it] ?: it, g), g.key) }
+        } + SongOption(NONE, "No genre", counts[NONE] ?: 0, NONE in on)
+    }
+
     companion object { const val NONE = "-" }
+}
+
+/**
+ * How a rule is written down. An app from before a filter or an order was there can't read a name it doesn't know,
+ * and then none of the playlists: what came later is kept apart, where such an app passes over it.
+ */
+internal object SongRuleFile : KSerializer<SongRule> {
+    @Serializable
+    private class Written(
+        val words: String = "", val picked: Map<String, Set<String>> = emptyMap(), val sort: String = SongSort.TITLE.name, val down: Boolean = false, val limit: Int? = null,
+        val alsoPicked: Map<String, Set<String>> = emptyMap(), val sortNow: String? = null,
+    )
+
+    private val LATER = setOf(SongFacet.SPEED.name, SongSort.BPM.name)
+    override val descriptor: SerialDescriptor get() = Written.serializer().descriptor
+
+    override fun serialize(encoder: Encoder, value: SongRule) {
+        val picked = value.picked.mapKeys { it.key.name }
+        val later = value.sort.name in LATER
+        encoder.encodeSerializableValue(Written.serializer(), Written(
+            value.words, picked - LATER, if (later) SongSort.TITLE.name else value.sort.name, value.down, value.limit, picked.filterKeys { it in LATER }, value.sort.name.takeIf { later },
+        ))
+    }
+
+    override fun deserialize(decoder: Decoder): SongRule {
+        val w = decoder.decodeSerializableValue(Written.serializer())
+        val picked = (w.picked + w.alsoPicked).mapNotNull { (k, v) -> SongFacet.entries.firstOrNull { it.name == k }?.let { it to v } }.toMap()
+        return SongRule(w.words, picked, SongSort.entries.firstOrNull { it.name == (w.sortNow ?: w.sort) } ?: SongSort.TITLE, w.down, w.limit)
+    }
 }
 
 @Serializable

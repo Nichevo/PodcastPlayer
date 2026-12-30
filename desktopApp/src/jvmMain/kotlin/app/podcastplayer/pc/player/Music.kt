@@ -4,6 +4,8 @@ import app.podcastplayer.core.books.BookWish
 import app.podcastplayer.core.export.ExportManifest
 import app.podcastplayer.core.music.Between
 import app.podcastplayer.core.music.GapState
+import app.podcastplayer.core.music.ImportedList
+import app.podcastplayer.core.music.ListedSong
 import app.podcastplayer.core.music.Loudness
 import app.podcastplayer.core.music.M3u
 import app.podcastplayer.core.music.MusicDay
@@ -16,8 +18,11 @@ import app.podcastplayer.core.music.SentSong
 import app.podcastplayer.core.music.SharedMusic
 import app.podcastplayer.core.music.Song
 import app.podcastplayer.core.music.SongBuilder
+import app.podcastplayer.core.music.SongFinder
+import app.podcastplayer.core.music.SongLists
 import app.podcastplayer.core.music.SongPlays
 import app.podcastplayer.core.music.SongRule
+import app.podcastplayer.core.music.Tempo
 import app.podcastplayer.core.sync.SyncFiles
 import app.podcastplayer.pc.AppFiles
 import app.podcastplayer.pc.Ffmpeg
@@ -26,8 +31,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import java.io.File
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.nio.file.Files
@@ -39,6 +47,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /** What the Music page shows. */
@@ -74,6 +83,10 @@ data class MusicData(
     val folders: Map<String, Int> = emptyMap(),
     /** Songs in the folders that aren't there now. */
     val away: Set<String> = emptySet(),
+    /** By playlist: the list from Spotify it was made from. Only on this PC. */
+    val imports: Map<String, ImportedList> = emptyMap(),
+    /** "120 of 2,184" while the songs' beats are being counted. */
+    val counting: String? = null,
     /** Goes up when a cover is made, so pictures load again. */
     val coversMade: Int = 0,
 ) {
@@ -85,6 +98,9 @@ data class MusicData(
     val wanted: Set<String> by lazy { if (wishes.isEmpty()) emptySet() else shared.onPhone(byId, plays, System.currentTimeMillis()) }
 
     fun playlist(id: String?): Playlist? = playlists.firstOrNull { it.id == id }
+
+    /** What's on the list a playlist was made from, but not in your music. */
+    fun missing(id: String?): List<ListedSong> = imports[id]?.missing(byId).orEmpty()
 
     fun songs(p: Playlist): List<Song> = p.songs(byId, plays, System.currentTimeMillis())
 }
@@ -125,12 +141,15 @@ class Music {
         val sent: Map<String, SentSong> = emptyMap(),
         /** The list of songs that was last sent to Dropbox. */
         val catalogue: String = "",
+        val imports: Map<String, ImportedList> = emptyMap(),
     )
 
     private val cacheFile get() = File(AppFiles.dir, "music-files.json")
     /** Apart from the rest: it grows, and is written while music plays. */
     private val daysFile get() = File(AppFiles.dir, "music-days.json")
     private val phoneDaysFile get() = File(AppFiles.dir, "music-days-phone.json")
+    /** How fast each song is, as measured; 0 when it has no beat to go by. */
+    private val speedFile get() = File(AppFiles.dir, "music-bpm.json")
     private val savedFile get() = File(AppFiles.dir, "music.json")
     private var cache: Map<String, Cached> = emptyMap()
     private var made: Boolean
@@ -138,6 +157,7 @@ class Music {
     /** Where each song is. */
     @Volatile private var files: Map<String, File> = emptyMap()
     private val gains = ConcurrentHashMap<String, Double>()
+    private val speeds = ConcurrentHashMap<String, Double>()
 
     private val _data = MutableStateFlow(MusicData())
     val data: StateFlow<MusicData> = _data
@@ -150,6 +170,7 @@ class Music {
         cache = runCatching { SyncFiles.json.decodeFromString(CacheFile.serializer(), cacheFile.readText()) }.getOrDefault(CacheFile()).files.associateBy { it.file.path }
         made = saved.playlists != null
         gains += saved.gains
+        speeds += runCatching { SyncFiles.json.decodeFromString(SPEEDS, speedFile.readText()) }.getOrDefault(emptyMap())
         catalogueSent = saved.catalogue
         fun days(f: File) = runCatching { SyncFiles.json.decodeFromString(ListSerializer(MusicDay.serializer()), f.readText()) }.getOrDefault(emptyList())
         _data.value = MusicData(
@@ -157,6 +178,8 @@ class Music {
             marks = saved.marks.ifEmpty { saved.never.associateWith { BookWish(true, 1) } }, gone = saved.gone, wishes = saved.wishes,
             onPhone = saved.onPhone, phoneBytes = saved.phoneBytes, phoneAt = saved.phoneAt, sent = saved.sent,
             between = saved.between, gap = saved.gap,
+            // A list whose playlist was removed was only kept for taking that back.
+            imports = saved.imports.filterKeys { id -> saved.playlists.orEmpty().any { it.id == id } },
         )
         show(cache.values.filter { it.folder in folders() }, emptyList())
     }
@@ -250,8 +273,10 @@ class Music {
         AppFiles.writeAtomic(cacheFile, SyncFiles.json.encodeToString(CacheFile.serializer(), CacheFile(kept)))
         show(kept, missing)
         _data.update { it.copy(locked = locked) }
+        fillImports()
         scannedAt = System.currentTimeMillis()
         covers(mine)
+        countBeats()
     }
 
     private fun read(folder: String, f: File): Cached? {
@@ -272,9 +297,11 @@ class Music {
         }
         if (to.isEmpty()) return
         fun id(s: String) = to[s] ?: s
+        for ((was, now) in to) speeds.remove(was)?.let { speeds[now] = it }
         change { d ->
             d.copy(
                 playlists = d.playlists.map { p -> if (p.songs.none { it in to }) p else p.copy(songs = p.songs.map(::id).distinct(), changedAt = System.currentTimeMillis()) },
+                imports = d.imports.mapValues { (_, l) -> l.copy(songs = l.songs.map { s -> if (s.song in to) s.copy(song = to[s.song]) else s }) },
                 mine = d.mine.mapKeys { id(it.key) }, days = d.days.map { it.copy(id = id(it.id)) }, marks = d.marks.mapKeys { id(it.key) },
                 wishes = d.wishes.mapKeys { (k, _) -> if (k.startsWith("song:")) MusicFiles.songKey(id(k.removePrefix("song:"))) else k },
                 gap = d.gap.copy(heard = d.gap.heard.mapTo(HashSet(), ::id), next = d.gap.next?.let(::id), drawn = d.gap.drawn.mapValues { it.value.map(::id) }, byHand = d.gap.byHand.mapValues { it.value.map(::id) }),
@@ -287,12 +314,13 @@ class Music {
         val where = HashMap<String, File>()
         val away = HashSet<String>()
         val count = HashMap<String, Int>()
+        val listed = listedSpeeds(_data.value.imports)
         // Of two copies of a song, the one that's there now.
         for (c in list.sortedBy { it.folder in missing }) {
             val s = c.song()
             count[c.folder] = (count[c.folder] ?: 0) + 1
             if (s.id in songs) continue
-            songs[s.id] = s
+            songs[s.id] = if (s.bpm != null) s else s.copy(bpm = listed[s.id] ?: speeds[s.id]?.takeIf { it > 0 })
             where[s.id] = c.file
             if (c.folder in missing) away += s.id
         }
@@ -316,6 +344,57 @@ class Music {
         if (todo.isNotEmpty()) AppFiles.writeAtomic(none, without.joinToString("\n"))
     }
 
+    // ---------- Beats a minute ----------
+
+    private fun listedSpeeds(imports: Map<String, ImportedList>): Map<String, Double> =
+        imports.values.flatMap { it.songs }.mapNotNull { s -> s.bpm?.let { b -> s.song?.let { it to b } } }.toMap()
+
+    /** Puts what's measured by now, and what the lists from Spotify say, with the songs. A file's own word goes first. */
+    private fun showSpeeds() = _data.update { d ->
+        val listed = listedSpeeds(d.imports)
+        var other = false
+        val songs = d.songs.map { s ->
+            val bpm = listed[s.id] ?: speeds[s.id]?.takeIf { it > 0 }
+            if (s.bpm != null || bpm == null) s else { other = true; s.copy(bpm = bpm) }
+        }
+        if (other) d.copy(songs = songs, byId = songs.associateByTo(LinkedHashMap()) { it.id }) else d
+    }
+
+    private val counting = AtomicBoolean(false)
+
+    /** Counts the beats of the songs that nothing says it of, one at a time in the background. */
+    private fun countBeats() {
+        if (!counting.compareAndSet(false, true)) return
+        thread(isDaemon = true, name = "music-bpm", priority = Thread.MIN_PRIORITY) {
+            try {
+                var shownAt = System.currentTimeMillis()
+                fun keep() {
+                    runCatching { AppFiles.writeAtomic(speedFile, SyncFiles.json.encodeToString(SPEEDS, HashMap(speeds))) }
+                    showSpeeds()
+                    shownAt = System.currentTimeMillis()
+                }
+                val failed = HashSet<String>()
+                var done = 0
+                while (true) {
+                    // Anew each time: folders come and go meanwhile.
+                    val d = _data.value
+                    val todo = d.songs.filter { it.bpm == null && !speeds.containsKey(it.id) && it.id !in failed && it.id !in d.away }
+                    val s = todo.firstOrNull() ?: break
+                    _data.update { it.copy(counting = "%,d of %,d".format(done + 1, done + todo.size)) }
+                    val f = file(s.id)?.takeIf { it.exists() }
+                    val bpm = f?.let { runCatching { MusicSpeed.measure(it, s.durationMs) }.getOrNull() }
+                    if (bpm != null) speeds[s.id] = bpm else failed += s.id
+                    done++
+                    if (System.currentTimeMillis() - shownAt > 30_000) keep()
+                }
+                if (done > 0) keep()
+            } finally {
+                counting.set(false)
+                _data.update { it.copy(counting = null) }
+            }
+        }
+    }
+
     // ---------- Loudness ----------
 
     /** How much louder or softer to play a song, in dB. Measures it the first time, which takes a moment. */
@@ -336,7 +415,8 @@ class Music {
         val now = _data.value
         if (
             was.playlists != now.playlists || was.mine != now.mine || was.marks != now.marks || was.between != now.between || was.gap != now.gap ||
-            was.gone != now.gone || was.wishes != now.wishes || was.onPhone != now.onPhone || was.phonePlays != now.phonePlays || was.sent != now.sent || was.phoneAt != now.phoneAt
+            was.gone != now.gone || was.wishes != now.wishes || was.onPhone != now.onPhone || was.phonePlays != now.phonePlays || was.sent != now.sent || was.phoneAt != now.phoneAt ||
+            was.imports != now.imports
         ) save()
         fun write(f: File, days: List<MusicDay>) = runCatching { AppFiles.writeAtomic(f, SyncFiles.json.encodeToString(ListSerializer(MusicDay.serializer()), days)) }
         if (was.days != now.days) write(daysFile, now.days)
@@ -347,7 +427,7 @@ class Music {
     private fun save() {
         val d = _data.value
         val s = Saved(d.playlists.takeIf { made || it.isNotEmpty() }, d.mine, emptySet(), d.between, d.gap, HashMap(gains),
-            d.marks, d.gone, d.wishes, d.onPhone, d.phoneBytes, d.phoneAt, d.phonePlays, d.sent, catalogueSent)
+            d.marks, d.gone, d.wishes, d.onPhone, d.phoneBytes, d.phoneAt, d.phonePlays, d.sent, catalogueSent, d.imports)
         runCatching { AppFiles.writeAtomic(savedFile, SyncFiles.json.encodeToString(Saved.serializer(), s)) }
     }
 
@@ -388,6 +468,55 @@ class Music {
         val found = M3u.match(here, songs, files.mapValues { it.value.path }).filterNotNull().distinct()
         val id = if (found.isEmpty()) null else newPlaylist(file.nameWithoutExtension, found)
         return Loaded(id, found.size, lines.size - found.size)
+    }
+
+    /** What came of a list from Spotify. */
+    class Imported(val id: String, val found: Int, val missing: Int)
+
+    /** Makes a playlist of a list from Spotify, or brings the one it made before up to date. Null if the file isn't such a list. */
+    fun importList(file: File): Imported? {
+        val listed = SongLists.parse(text(file.readBytes()))?.ifEmpty { null } ?: return null
+        val name = SongLists.name(file.nameWithoutExtension)
+        val before = _data.value.let { d -> d.imports.entries.firstOrNull { it.value.from.equals(name, ignoreCase = true) && d.playlist(it.key) != null }?.key }
+        val id = before ?: newPlaylist(name)
+        val finder = SongFinder(_data.value.songs)
+        change { d ->
+            val old = d.imports[id]
+            val list = old?.renewed(listed) ?: ImportedList(name, listed)
+            // What was taken off the list in Spotify leaves the playlist too. Songs you put in yourself stay.
+            val left = old?.songs.orEmpty().mapNotNull { it.song }.toSet() - list.songs.mapNotNull { it.song }.toSet()
+            d.filled(id, list) { list.fill(it - left, finder, d.byId) }
+        }
+        showSpeeds()
+        val d = _data.value
+        val missing = d.missing(id).size
+        return Imported(id, d.imports.getValue(id).songs.count { it.song in d.byId }, missing)
+    }
+
+    /** New files may be songs that a list from Spotify was waiting for. */
+    private fun fillImports() {
+        val now = _data.value
+        if (now.imports.isEmpty()) return
+        val finder = SongFinder(now.songs)
+        change { d -> d.imports.entries.fold(d) { all, (id, list) -> all.filled(id, list) { list.fill(it, finder, all.byId) } } }
+        showSpeeds()
+    }
+
+    private fun MusicData.filled(id: String, list: ImportedList, fill: (List<String>) -> Pair<ImportedList, List<String>>): MusicData {
+        val p = playlist(id) ?: return this
+        val (now, songs) = fill(p.songs)
+        return copy(imports = imports + (id to now), playlists = if (songs == p.songs) playlists else playlists.map { if (it.id == id) p.copy(songs = songs, changedAt = System.currentTimeMillis()) else it })
+    }
+
+    /** [song] is the one that's called something else on the list. */
+    fun haveIt(playlist: String, key: String, song: String) {
+        change { d -> d.imports[playlist]?.let { l -> d.filled(playlist, l) { l.chosen(key, song, it, d.byId) } } ?: d }
+        showSpeeds()
+    }
+
+    fun hideMissing(playlist: String, keys: Set<String>, hidden: Boolean) = change { d ->
+        val l = d.imports[playlist] ?: return@change d
+        d.copy(imports = d.imports + (playlist to l.copy(songs = l.songs.map { if (it.key in keys) it.copy(hidden = hidden) else it })))
     }
 
     private fun text(bytes: ByteArray): String =
@@ -431,6 +560,8 @@ class Music {
         get() = catalogueSent
         set(v) { catalogueSent = v; save() }
 
+    private companion object { val SPEEDS = MapSerializer(String.serializer(), Double.serializer()) }
+
     fun changeGap(block: (GapState) -> GapState) = change { d -> d.copy(gap = block(d.gap)) }
 }
 
@@ -452,5 +583,23 @@ internal object MusicLevel {
         } finally {
             out.delete()
         }
+    }
+}
+
+/** Counts a song's beats, with the ffmpeg that comes with the app. */
+internal object MusicSpeed {
+    /** Beats a minute, from a minute around the middle; 0 when it has no clear beat, null when it can't be read. */
+    fun measure(file: File, durationMs: Long): Double? {
+        val from = (durationMs / 2 - 30_000).coerceAtLeast(0) / 1000.0
+        val p = ProcessBuilder(
+            Ffmpeg.tool("ffmpeg"), "-nostdin", "-v", "quiet", "-threads", "1", "-ss", String.format(Locale.ROOT, "%.2f", from), "-t", "60",
+            "-i", file.absolutePath, "-vn", "-ac", "1", "-ar", "${Tempo.RATE}", "-f", "s16le", "-",
+        ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        // A drive that stops answering mustn't hold up the rest.
+        thread(isDaemon = true, name = "music-bpm-limit") { if (!p.waitFor(60, TimeUnit.SECONDS)) p.destroyForcibly() }
+        val bytes = p.inputStream.use { it.readBytes() }
+        if (p.waitFor() != 0 || bytes.size < 2) return null
+        val pcm = ShortArray(bytes.size / 2).also { ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(it) }
+        return Tempo.of(pcm) ?: 0.0
     }
 }
