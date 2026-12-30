@@ -12,6 +12,19 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 import java.io.File
 
+/** Pausing when another program on the PC plays something. */
+@Serializable
+data class AutoPausePrefs(
+    val on: Boolean = false,
+    /** Podcasts and audiobooks too, not just music. */
+    val all: Boolean = false,
+    /** Start again by itself after this many seconds without sound. */
+    val again: Boolean = true,
+    val seconds: Int = 60,
+    /** Programs that may play at the same time, by the name they're shown with. */
+    val alongside: Set<String> = emptySet(),
+)
+
 /** The PC player's own settings (the Settings page). */
 @Serializable
 data class PlayerPrefs(
@@ -83,6 +96,7 @@ data class PlayerPrefs(
     val musicView: SongRule = SongRule(),
     /** Songs play at about the loudness of podcasts, whatever they were made at. */
     val musicLevel: Boolean = true,
+    val autoPause: AutoPausePrefs = AutoPausePrefs(),
 ) {
     /** How many Up Next episodes get an offline copy (and so their sound and voices measured). */
     val upNextKept: Int get() = keepUpNext ?: if (offlineKeep < 5) offlineKeep else ALL

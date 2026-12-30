@@ -85,6 +85,8 @@ import app.podcastplayer.pc.player.Picker
 import app.podcastplayer.pc.player.Prefs
 import app.podcastplayer.pc.player.YouTube
 import app.podcastplayer.pc.player.YouTubeAccount
+import app.podcastplayer.pc.player.AutoPause
+import app.podcastplayer.pc.player.AutoPauseSettings
 import app.podcastplayer.pc.player.BetweenPodcasts
 import app.podcastplayer.pc.player.Music
 import app.podcastplayer.pc.player.MusicDesk
@@ -144,6 +146,7 @@ fun main(args: Array<String>) = when (args.firstOrNull()) {
     // A second copy that reads a book aloud into a file, for the first one.
     Reciter.WORD -> Reciter.run(File(args[1]))
     BookMaker.TRIAL -> BookMaker.trial(File(args[1]), Reader.valueOf(args.getOrElse(2) { "EMMA" }))
+    AutoPause.TRIAL -> AutoPause.trial(File(args[1]), args[2].toInt())
     FileWindows.TRIAL -> FileWindows.trial(File(args[1]))
     else -> if (OnlyCopy.claim()) runApp() else Unit
 }
@@ -177,6 +180,16 @@ private fun runApp() = application {
         desk.server.pictures = sender::picture
         desk.server.songsWanted = { sender.wanted }
         MusicDesk(music, musicPlayer, BetweenPodcasts(music, musicPlayer, library, player, scope).also { it.start() }, turn, sender) { syncRef[0]?.soon() }
+    }
+    val auto = remember {
+        AutoPause(
+            listOf(
+                AutoPause.Plays(Turn.Who.MUSIC, { songs.player.now.value.playing }, { songs.player.now.value.song?.id }, songs.player::toggle),
+                AutoPause.Plays(Turn.Who.PODCAST, { player.now.value.playing }, { player.now.value.episode?.key }, player::toggle),
+                AutoPause.Plays(Turn.Who.BOOK, { desk.player.now.value.playing }, { desk.player.now.value.book?.id }, desk.player::toggle),
+            ),
+            turn, { player.videoOn },
+        ).also { it.start() }
     }
     val statsData = remember { StatsData() }
     val sync = remember {
@@ -328,9 +341,9 @@ private fun runApp() = application {
                 else -> null
             }
             PlayerApp(
-                library, player, sync, news, statsData, videos, videoServer, discover, youtube, desk, songs, updater, ui.config.dropboxConnected, label,
+                library, player, sync, news, statsData, videos, videoServer, discover, youtube, desk, songs, auto, updater, ui.config.dropboxConnected, label,
                 processing = { HelperScreen(engine, ui) },
-                settings = { SettingsScreen(engine, ui, youtube, updater, ::update) },
+                settings = { SettingsScreen(engine, ui, youtube, updater, auto, ::update) },
             )
         }
     }
@@ -397,7 +410,7 @@ private fun HelperScreen(engine: Engine, ui: HelperUi) {
 }
 
 @Composable
-private fun SettingsScreen(engine: Engine, ui: HelperUi, youtube: YouTube, updater: Updater, onUpdate: () -> Unit) {
+private fun SettingsScreen(engine: Engine, ui: HelperUi, youtube: YouTube, updater: Updater, auto: AutoPause, onUpdate: () -> Unit) {
     val prefs by Prefs.flow.collectAsState()
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(24.dp),
@@ -411,6 +424,7 @@ private fun SettingsScreen(engine: Engine, ui: HelperUi, youtube: YouTube, updat
             Choice("Keep on this PC", prefs.upNextKept, listOf(PlayerPrefs.ALL, 25, 10, 5, 3, 0), { if (it == 0) "none" else if (it >= PlayerPrefs.ALL) "all of Up Next" else "top $it of Up Next" }) { v -> Prefs.change { it.copy(keepUpNext = v) } }
             Text("Speed follows the phone: each show's own speed, else the phone's default. Shift+← / → changes it while playing.", color = Quiet, fontSize = 12.sp)
         }
+        Section("Auto-pause") { AutoPauseSettings(auto) }
         Section("New page") {
             Choice("Look back", prefs.newDays, listOf(3, 7, 14, 30), { "$it days" }) { v -> Prefs.change { it.copy(newDays = v) } }
             Choice("\"My usual shows\" means heard in the last", prefs.usualDays, listOf(14, 30, 60, 90), { "$it days" }) { v -> Prefs.change { it.copy(usualDays = v) } }
