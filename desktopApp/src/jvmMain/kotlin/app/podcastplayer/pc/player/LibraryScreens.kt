@@ -161,14 +161,14 @@ class ShelfDesk(val shelves: Shelves, val room: ReadingRoom, val maker: BookMake
         shelves.watchItem(b)?.let(::add)
         ReadStatus.entries.filter { it != b.status }.forEach { s -> add(ContextMenuItem(action(s)) { shelves.setStatus(listOf(b), s) }) }
         add(ContextMenuItem("Show it in the Library") { onOpen(b) })
-        if (!b.have) lookFor(b.title, b.author, b.isbn)
+        if (!b.have) lookFor(b.title, b.author, b.isbn, null)
         add(ContextMenuItem("Copy title and author") { copyText(listOf(b.title, b.author).filter { it.isNotBlank() }.joinToString(", ")) })
     }
 
-    /** The shop and Goodreads, in the browser. */
-    private fun MutableList<ContextMenuItem>.lookFor(title: String, author: String, isbn: String?) {
+    /** The shops and Goodreads, in the browser. */
+    private fun MutableList<ContextMenuItem>.lookFor(title: String, author: String, isbn: String?, link: String?) {
         fun words(s: String) = java.net.URLEncoder.encode(s, Charsets.UTF_8)
-        add(ContextMenuItem("Look for it on Amazon") { browse("https://www.amazon.com/s?k=" + words("$title $author".trim())) })
+        addAll(buyItems(title, author, link, shelves.data.value.buy[BookLibrary.key(title, author)]))
         add(ContextMenuItem("Look for it on Goodreads") { browse("https://www.goodreads.com/search?q=" + words(isbn ?: "$title $author".trim())) })
     }
 
@@ -191,7 +191,7 @@ class ShelfDesk(val shelves: Shelves, val room: ReadingRoom, val maker: BookMake
         n.link?.let { url -> add(ContextMenuItem("Open its link") { browse(url) }) }
         if (n.title.isNotBlank() || l != null) (l?.title ?: n.title).let { title ->
             val author = l?.author ?: n.author
-            if (!have) lookFor(title, author, l?.isbn ?: n.isbn)
+            if (!have) lookFor(title, author, l?.isbn ?: n.isbn, n.link)
             if (listed) add(ContextMenuItem("Show it in the Library") { onOpen(l!!) })
             if (canMakeOf(l)) add(ContextMenuItem("Make an audiobook") { making = l!!.id; onOpen(l) })
             if (listed) add(ContextMenuItem("Look up cover and details again") { shelves.lookAgain(listOf(l!!)) })
@@ -711,6 +711,11 @@ private fun Pane(desk: ShelfDesk, b: LibraryBook, d: ShelvesData, onListen: (Str
         making.firstOrNull { it.job.key == b.id }.let { m -> if (m != null) MakingLine(desk.maker, m, Modifier.padding(top = 6.dp), title = false) else if (desk.canMake(b)) TextButton(onClick = { desk.making = b.id }) { Text("Make an audiobook", fontSize = 12.sp) } }
         if (b.opens == null && BookForm.KINDLE in b.forms) Text(if (b.ebooks.any { it.locked }) "Its file is copy-protected: read it on the Kindle." else "Read it on the Kindle.", color = Amber, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
 
+        if (!b.have) {
+            title("Where to buy")
+            WhereToBuy(shelves, b.title, b.author, d.next.firstOrNull { it.second?.id == b.id }?.first?.link, d.buy[BookLibrary.key(b.title, b.author)])
+        }
+
         if (fixing) Fix(shelves, b) { fixing = false }
         else Text("Change title, author, series, year or pages", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.clickable { fixing = true }.padding(top = 10.dp))
 
@@ -819,14 +824,14 @@ fun ReadNextPage(desk: ShelfDesk, onListen: (String) -> Unit, onOpen: (LibraryBo
     val v = prefs.nextView
     fun change(n: NextView) = Prefs.change { it.copy(nextView = n) }
     val bets = remember(d.books) { Bets(d.books) }
-    val all = remember(bets, d.next) { val month = java.time.LocalDate.now().minusMonths(1).toString(); d.next.map { (n, l) -> NextList.row(n, l, bets, month) } }
+    val all = remember(bets, d.next, d.buy) { val month = java.time.LocalDate.now().minusMonths(1).toString(); d.next.map { (n, l) -> NextList.row(n, l, bets, month, d.buying(n, l)) } }
     // What's typed to add a book also finds it on the list.
     val query = desk.adding.trim().takeIf { !BookLink.isLink(it) }.orEmpty()
     val page = remember(all, v, query, desk.phone) { NextList.page(all, v, query) { desk.phone[it.id] } }
-    val others = remember(bets, d.next, v.view, v.why) {
+    val others = remember(bets, d.next, v.view, v.why, v.drmFree) {
         val list = bets.others(d.books, d.next.mapNotNull { it.second?.id }.toSet())
         val fit = LibraryShelf.page(list.map { it.first }, v.view).sections.flatMap { it.books }.map { it.id }.toSet()
-        list.filter { (b, _) -> b.id in fit && v.why.all { it == NextWhy.SERIES || it == NextWhy.AUTHOR || it == NextWhy.READERS && (b.average ?: 0.0) >= 4 } }
+        list.filter { (b, _) -> !v.drmFree && b.id in fit && v.why.all { it == NextWhy.SERIES || it == NextWhy.AUTHOR || it == NextWhy.READERS && (b.average ?: 0.0) >= 4 } }
     }
     var allOthers by remember { mutableStateOf(false) }
     // One wrong click in a long menu can be taken back.
@@ -835,8 +840,12 @@ fun ReadNextPage(desk: ShelfDesk, onListen: (String) -> Unit, onOpen: (LibraryBo
     Row(Modifier.fillMaxSize()) {
     if (v.open && d.next.isNotEmpty()) Filters(
         desk, page.facets.mapValues { (f, l) -> if (f == Facet.COPY) l.map { if (it.key == LibraryShelf.UNKNOWN) it.copy(label = "To buy") else it } else l }, v.view, NextList.FACETS,
-        { change(v.copy(view = it)) }, more = v.why.isNotEmpty(), onClear = { change(v.copy(view = v.view.copy(picked = emptyMap()), why = emptySet())) },
+        { change(v.copy(view = it)) }, more = v.why.isNotEmpty() || v.drmFree, onClear = { change(v.copy(view = v.view.copy(picked = emptyMap()), why = emptySet(), drmFree = false)) },
     ) {
+        if (page.drmFree > 0 || v.drmFree) {
+            Text("To buy", color = Indigo, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
+            FilterLine(FacetOption("free", "DRM-free", page.drmFree, v.drmFree)) { change(v.copy(drmFree = !v.drmFree)) }
+        }
         Text("Why it's there", color = Indigo, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
         page.why.forEach { (w, n) -> if (n > 0 || w in v.why) FilterLine(FacetOption(w.name, w.label, n, w in v.why)) { change(v.copy(why = if (w in v.why) v.why - w else v.why + w)) } }
     }
@@ -997,6 +1006,8 @@ private fun NextLine(desk: ShelfDesk, d: ShelvesData, n: NextBook, l: LibraryBoo
     var noting by remember { mutableStateOf<String?>(null) }
     val have = l?.have == true
     var problem by remember { mutableStateOf<String?>(null) }
+    var buying by remember { mutableStateOf(false) }
+    val buy = d.buying(n, l)
     fun menu() = desk.nextMenu(n, l, { noting = n.note }, { problem = it }, onListen, onOpen, onOff)
     ContextMenuArea(items = ::menu) { Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         if (movable) Column { Text("▲", color = Quiet, fontSize = 11.sp, modifier = Modifier.clickable { shelves.moveNext(n.at, -1) }.padding(4.dp)); Text("▼", color = Quiet, fontSize = 11.sp, modifier = Modifier.clickable { shelves.moveNext(n.at, 1) }.padding(4.dp)) }
@@ -1005,6 +1016,7 @@ private fun NextLine(desk: ShelfDesk, d: ShelvesData, n: NextBook, l: LibraryBoo
             if (n.title.isBlank()) NameIt(shelves, n)
             else Text(l?.title ?: n.title, fontWeight = FontWeight.Medium, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(listOfNotNull((l?.author ?: n.author).ifBlank { null }, l?.seriesLabel, l?.pages?.let { "$it pages" }).joinToString(" · "), color = Quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!have) BuyWord(buy)
             bet?.let { Why(it) }
             val text = noting
             if (text != null) Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1017,8 +1029,9 @@ private fun NextLine(desk: ShelfDesk, d: ShelvesData, n: NextBook, l: LibraryBoo
         if (l?.status == ReadStatus.READING) Chip("Reading", Accent, Soft)
         else if (have && l!!.opens != null) Pill(openWord(l), true) { problem = desk.open(l) }
         else if (have && BookForm.KINDLE in l!!.forms) Chip("Read on Kindle", Amber, AmberSoft)
-        n.link?.let { url -> if (!have) Pill("Open link", false) { browse(url) } }
+        if (!have) { if (n.title.isNotBlank() || l != null) Pill(if (buying) "Close" else "Where to buy", false) { buying = !buying } else n.link?.let { url -> Pill("Open link", false) { browse(url) } } }
         Picker("⋯", menu().map { it to it.label }) { it.onClick() }
     } }
+    if (buying && !have) WhereToBuy(shelves, l?.title ?: n.title, l?.author ?: n.author, n.link, buy, Modifier.padding(start = 60.dp, bottom = 10.dp).background(Color.White, RoundedCornerShape(12.dp)).border(1.dp, Line, RoundedCornerShape(12.dp)).padding(12.dp))
     Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
 }

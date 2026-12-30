@@ -10,6 +10,8 @@ import app.podcastplayer.core.books.LibraryCheck
 import app.podcastplayer.core.books.BookName
 import app.podcastplayer.core.books.BookNotes
 import app.podcastplayer.core.books.BookText
+import app.podcastplayer.core.books.Buy
+import app.podcastplayer.core.books.Buying
 import app.podcastplayer.core.books.Catalogue
 import app.podcastplayer.core.books.Covers
 import app.podcastplayer.core.books.Ebook
@@ -95,7 +97,10 @@ data class ShelvesData(
     val goodreads: Int = 0,
     /** The series you're waiting for, the ones with news first. */
     val watched: List<WatchRow> = emptyList(),
+    /** What's known about buying a book, by [Buy.key]. */
+    val buy: Map<String, Buying> = emptyMap(),
 ) {
+    fun buying(n: NextBook, l: LibraryBook?): Buying? = if (l?.have == true || buy.isEmpty()) null else buy[Buy.key(n, l)]
     val have: Int get() = books.count { it.have }
     val fresh: Int get() = folders.values.sumOf { it.fresh }
 }
@@ -107,7 +112,7 @@ data class FoundBook(val title: String, val author: String, val year: String? = 
  * The library: every book you have in any form, and the ones on Goodreads without a copy. It finds
  * the ebooks in the same folders as the audiobooks, and keeps what you say about a book.
  */
-class Shelves(private val books: Books, private val get: (String) -> String = Net::text, private val today: () -> LocalDate = LocalDate::now, private val getBytes: (String) -> ByteArray = Net::bytes, /** Between two questions to the catalogue. */ private val pause: Long = 1_000, val watcher: SeriesWatcher = SeriesWatcher()) {
+class Shelves(private val books: Books, private val get: (String) -> String = Net::text, private val today: () -> LocalDate = LocalDate::now, private val getBytes: (String) -> ByteArray = Net::bytes, /** Between two questions to the catalogue. */ private val pause: Long = 1_000, val watcher: SeriesWatcher = SeriesWatcher(), private val prices: ShopPrices = ShopPrices()) {
     @Serializable
     private data class Cached(val folder: String, val path: String, val bytes: Long, val modifiedAt: Long, /** When it was first seen here. */ val foundAt: Long, val book: Ebook)
 
@@ -169,6 +174,7 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         scope.launch(Dispatchers.Default) {
             combine(books.data.map(::audioSide).distinctUntilChanged(), books.goodreadsList, saved, cache, details) { audio, goodreads, s, c, more -> { put(audio, goodreads, s, c, more) } }.collectLatest { it() }
         }
+        scope.launch(Dispatchers.Default) { prices.found.collect { f -> _data.update { it.copy(buy = f) } } }
         scope.launch(Dispatchers.Default) {
             combine(data.map { it.books }.distinctUntilChanged(), saved.map { it.watched }.distinctUntilChanged(), watcher.found, dayNow) { b, w, f, day -> SeriesWatch.rows(w, f, b, day) }
                 .collectLatest { rows -> _data.update { it.copy(watched = rows) } }
@@ -530,6 +536,28 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
     /** You have a book that isn't in the library: it's kept like one from your own list. */
     fun got(b: SeriesBook, form: BookForm) = save { it.copy(listed = LibraryFiles.add(it.listed, listOf(ListedBook(b.title, b.author, form, gotOn = day())))) }
 
+    // ---------- Where to buy ----------
+
+    /** Looks up prices for as long as the app is open: at once for a book that's new on the list, then now and then. */
+    fun startPricing(scope: CoroutineScope) {
+        scope.launch(Dispatchers.IO) {
+            data.first { it.ready }
+            while (true) {
+                delay(30_000)
+                // A shop that doesn't answer is left alone for an hour.
+                if (Prefs.value.bookPrices && !lookForPrices()) delay(60 * 60_000)
+            }
+        }
+    }
+
+    internal fun lookForPrices(): Boolean = prices.refresh(data.value.next.filter { (_, l) -> l?.have != true }.map { (n, l) -> ToBuy(Buy.key(n, l), l?.title ?: n.title, l?.author ?: n.author) }) { Prefs.value.bookPrices }
+
+    /** Asks about one book that's looked at now, if it isn't known. */
+    fun askShops(title: String, author: String) {
+        val b = ToBuy(BookLibrary.key(title, author), title, author)
+        if (Prefs.value.bookPrices && title.isNotBlank() && author.isNotBlank() && prices.due(b.key)) runCatching { prices.ask(b) }
+    }
+
     // ---------- Read next ----------
 
     /** Adds a whole list, and says how many are new on it. One that was on it before, or that you've read, isn't put on again. */
@@ -640,7 +668,7 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         val shown = d.books.map { it.id }.toSet()
         val pictures = (d.books + d.next.mapNotNull { it.second }).distinctBy { it.id }.mapNotNull { b -> covers(b, small = true).firstOrNull { it.exists() }?.let { b.id to it } }.toMap()
         fun one(b: LibraryBook) = PhoneBook.of(b, pictures[b.id]?.name?.removeSuffix("-s.jpg"))
-        val text = LibraryPc(d.books.map(::one), d.next.mapNotNull { it.second }.filter { it.id !in shown }.distinctBy { it.id }.map(::one), d.next.map { (n, b) -> PhoneNext(n, b?.id) },
+        val text = LibraryPc(d.books.map(::one), d.next.mapNotNull { it.second }.filter { it.id !in shown }.distinctBy { it.id }.map(::one), d.next.map { (n, b) -> PhoneNext(n, b?.id, d.buying(n, b)?.let { it.copy(at = minOf(it.at, 1)) }) },
             // Not when it was asked: that changes every day.
             saved.value.watched, watcher.found.value.mapValues { (_, f) -> f.copy(at = 0) }).toJson()
         val hash = ExportManifest.hash(text)

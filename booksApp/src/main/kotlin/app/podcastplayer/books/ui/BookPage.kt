@@ -76,6 +76,10 @@ fun BookPage(store: LibraryStore, shelf: PhoneShelf, b: LibraryBook, onOpen: (Li
             if (!b.have) Text("No copy known. It may still be on a shelf.", style = MaterialTheme.typography.bodySmall, color = muted)
             day(b.addedOn)?.takeIf { b.have }?.let { Text("Since $it", style = MaterialTheme.typography.bodySmall, color = muted) }
         }
+        if (!b.have) item {
+            Heading("Where to buy")
+            Shops(b.title, b.author, line?.link, line?.let { shelf.buy[it.at] })
+        }
         item {
             Heading("Reading")
             Choice(ReadStatus.entries.map { it to it.label }, b.status) { if (it != b.status) store.setStatus(about, it) }

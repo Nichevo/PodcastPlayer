@@ -1,6 +1,5 @@
 package app.podcastplayer.books.ui
 
-import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -8,10 +7,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -67,7 +69,6 @@ import kotlinx.coroutines.launch
 private enum class Show(val label: String) { ALL("All"), HAVE("I have it"), BUY("To buy") }
 
 fun openLink(context: Context, link: String): Boolean = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
-private fun search(context: Context, words: String) = runCatching { context.startActivity(Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager.QUERY, words).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
 
 /** The one list of what to buy and what to read, the same as on the PC. Hold a book to move it. */
 @Composable
@@ -158,6 +159,8 @@ private fun Line(store: LibraryStore, shelf: PhoneShelf, n: NextBook, b: Library
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     var menu by remember { mutableStateOf(false) }
     var noting by remember { mutableStateOf(false) }
+    var buying by remember { mutableStateOf(false) }
+    val buy = shelf.buy[n.at]
     val title = b?.title ?: n.title.ifBlank { n.link.orEmpty() }
     val author = b?.author ?: n.author
     val about = b?.let(::About) ?: LibraryStore.about(n.title, n.author, n.isbn)
@@ -169,9 +172,9 @@ private fun Line(store: LibraryStore, shelf: PhoneShelf, n: NextBook, b: Library
             Text(listOfNotNull(author.ifBlank { null }, b?.seriesLabel, b?.pages?.let { "$it pages" }).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             bet?.reasons?.let { r -> r.filter { it.good }.take(2) + r.filter { !it.good }.take(1) }?.forEach { Text(it.text, style = MaterialTheme.typography.bodySmall, color = if (it.good) goodTone.text else askTone.text, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             if (n.note.isNotBlank()) Text(n.note, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 when {
-                    b?.have != true -> Tag("To buy")
+                    b?.have != true -> { Tag("To buy"); if (buy?.drmFree == true) Tag("DRM-free", goodTone); buy?.price?.let { Tag(it) } }
                     b.forms == setOf(BookForm.KINDLE) -> Tag("Read on Kindle", askTone)
                     else -> Tag(forms(b), goodTone)
                 }
@@ -187,13 +190,18 @@ private fun Line(store: LibraryStore, shelf: PhoneShelf, n: NextBook, b: Library
                     entry("I've read it") { store.setStatus(about, ReadStatus.READ) }
                     if (b?.have != true) { entry("I bought it on paper") { store.setForm(about, BookForm.PAPER, true) }; entry("I bought it for Kindle") { store.setForm(about, BookForm.KINDLE, true) } }
                 }
-                if (n.link != null) entry("Open its page") { openLink(context, n.link!!) } else if (b?.have != true) entry("Search the web for it") { search(context, "$title $author book") }
+                if (n.link != null) entry("Open its page") { openLink(context, n.link!!) } 
+                if (b?.have != true && n.title.isNotBlank()) entry("Where to buy") { buying = true }
                 entry(if (n.later) "Move to Next" else "Move to Later") { store.changeNext(n.copy(later = !n.later)) }
                 entry(if (n.note.isBlank()) "Add a note" else "Change the note") { noting = true }
                 entry("Take it off the list") { store.removeNext(n) }
             }
         }
     }
+    if (buying) AlertDialog(
+        { buying = false }, title = { Text(title, maxLines = 2) }, text = { Box(Modifier.verticalScroll(rememberScrollState())) { Shops(title, author, n.link, buy) } },
+        confirmButton = { TextButton({ buying = false }) { Text("Close") } },
+    )
     if (noting) {
         var text by remember { mutableStateOf(n.note) }
         AlertDialog(

@@ -154,7 +154,7 @@ private fun runApp() = application {
         val books = Books()
         val server = BookServer(books)
         books.server = server::info
-        val shelves = Shelves(books).also { it.start(scope); it.startLooking(scope); it.startWatching(scope) }
+        val shelves = Shelves(books).also { it.start(scope); it.startLooking(scope); it.startWatching(scope); it.startPricing(scope) }
         books.alsoLook = shelves::rescan
         books.rescan { syncRef[0]?.soon() }
         books.watchSeries()

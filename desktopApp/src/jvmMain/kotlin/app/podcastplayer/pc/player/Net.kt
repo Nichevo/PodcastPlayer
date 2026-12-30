@@ -24,6 +24,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.util.Locale
+import java.util.zip.GZIPInputStream
 
 /** Feeds, artwork and saved transcripts for the player. */
 object Net {
@@ -33,17 +34,18 @@ object Net {
     private class Reply(val body: InputStream, val size: Long, val type: String?)
 
     /** GET with redirects followed by hand (podcast hosts hop between https and http). */
-    private fun open(url: String): Reply {
+    private fun open(url: String, packed: Boolean = false): Reply {
         var uri = address(url)
         repeat(10) {
             val r = http.send(
-                HttpRequest.newBuilder(uri).header("User-Agent", "PodcastPlayer").timeout(Duration.ofSeconds(60)).GET().build(),
+                HttpRequest.newBuilder(uri).header("User-Agent", "PodcastPlayer").also { if (packed) it.header("Accept-Encoding", "gzip") }.timeout(Duration.ofSeconds(60)).GET().build(),
                 HttpResponse.BodyHandlers.ofInputStream(),
             )
             val loc = r.headers().firstValue("Location").orElse(null)
             if (r.statusCode() in 300..399 && loc != null) { r.body().close(); uri = uri.resolve(address(loc)); return@repeat }
             if (r.statusCode() !in 200..299) { r.body().close(); throw IOException("HTTP ${r.statusCode()}") }
-            return Reply(Stalls.guard(r.body()), r.headers().firstValueAsLong("Content-Length").orElse(-1), r.headers().firstValue("Content-Type").orElse(null))
+            val body = Stalls.guard(r.body()).let { if (r.headers().firstValue("Content-Encoding").orElse("") == "gzip") GZIPInputStream(it, 64 * 1024) else it }
+            return Reply(body, r.headers().firstValueAsLong("Content-Length").orElse(-1), r.headers().firstValue("Content-Type").orElse(null))
         }
         throw IOException("Too many redirects")
     }
@@ -57,6 +59,9 @@ object Net {
     }
 
     fun bytes(url: String, maxBytes: Long = 64L * 1024 * 1024): ByteArray = open(url).body.use { it.readNBytes(maxBytes.toInt()) }
+
+    /** A big file that the server packs for the way here. The one who asks closes it. */
+    fun packed(url: String): InputStream = open(url, packed = true).body
 
     fun text(url: String): String = bytes(url, 16L * 1024 * 1024).toString(Charsets.UTF_8)
 

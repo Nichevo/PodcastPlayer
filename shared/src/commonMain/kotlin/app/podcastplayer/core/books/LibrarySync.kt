@@ -70,7 +70,7 @@ data class PhoneBook(
 }
 
 /** A line of Read next, with the book it is. */
-@Serializable data class PhoneNext(val next: NextBook, val book: String? = null)
+@Serializable data class PhoneNext(val next: NextBook, val book: String? = null, /** What's known about buying it. */ val buy: Buying? = null)
 
 /** `sync/library.json`: every book, and Read next in your order. */
 @Serializable
@@ -140,7 +140,7 @@ data class LibraryPhone(val changes: List<PhoneChange> = emptyList(), val writte
 }
 
 /** What the books app shows. */
-data class PhoneShelf(val books: List<LibraryBook> = emptyList(), val next: List<Pair<NextBook, LibraryBook?>> = emptyList(), /** The covers' names, by [LibraryBook.id]. */ val pictures: Map<String, String> = emptyMap(), val watched: List<WatchedSeries> = emptyList(), val found: Map<String, SeriesFound> = emptyMap())
+data class PhoneShelf(val books: List<LibraryBook> = emptyList(), val next: List<Pair<NextBook, LibraryBook?>> = emptyList(), /** The covers' names, by [LibraryBook.id]. */ val pictures: Map<String, String> = emptyMap(), val watched: List<WatchedSeries> = emptyList(), val found: Map<String, SeriesFound> = emptyMap(), /** What's known about buying a line of Read next, by [NextBook.at]. */ val buy: Map<Long, Buying> = emptyMap())
 
 object LibrarySync {
     /** The PC's library with your own later changes on top, so the phone shows them at once and without a connection. */
@@ -169,7 +169,7 @@ object LibrarySync {
         }
         val all = if (changes.isEmpty()) books.values.toList() else BookLibrary.placed(books.values.toList())
         val shown = all.associateBy { it.id }
-        return PhoneShelf(all, next.map { (n, b) -> n to b?.let { shown[it] ?: others[it] } }.filter { (n, b) -> !BookLibrary.finished(n, b) }, (pc.books + pc.others).mapNotNull { b -> b.picture?.let { b.id to it } }.toMap(), watched, pc.found)
+        return PhoneShelf(all, next.map { (n, b) -> n to b?.let { shown[it] ?: others[it] } }.filter { (n, b) -> !BookLibrary.finished(n, b) }, (pc.books + pc.others).mapNotNull { b -> b.picture?.let { b.id to it } }.toMap(), watched, pc.found, pc.next.mapNotNull { n -> n.buy?.let { n.next.at to it } }.toMap())
     }
 
     /** The same line: put there on the PC and on the phone, or read from the file twice. */

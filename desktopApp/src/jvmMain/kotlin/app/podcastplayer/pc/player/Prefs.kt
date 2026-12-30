@@ -62,6 +62,8 @@ data class PlayerPrefs(
     val bookSeries: Boolean = true,
     /** Ask Open Library, Audible's catalogue and Amazon's pictures for the authors, series, page counts, covers and genres your books don't give. */
     val bookDetails: Boolean = true,
+    /** Look up what the books you don't have cost, and which come without copy protection, at Apple's shop and Smashwords. */
+    val bookPrices: Boolean = true,
     /** Whose voice reads the audiobooks that are made here. */
     val bookReader: Reader = Reader.EMMA,
     /** The Library and Ebooks pages as they were left. */
