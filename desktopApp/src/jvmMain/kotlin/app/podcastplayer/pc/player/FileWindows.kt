@@ -26,7 +26,7 @@ import kotlin.coroutines.resume
 
 /** What kinds of files a window shows: a name for them and their endings, as in "*.csv". */
 internal enum class FileKind(val label: String, val endings: String) {
-    CSV("Lists (*.csv)", "*.csv"), PAGE("Web pages (*.html, *.htm)", "*.html;*.htm")
+    CSV("Lists (*.csv)", "*.csv"), PAGE("Web pages (*.html, *.htm)", "*.html;*.htm"), PLAYLIST("Playlists (*.m3u, *.m3u8)", "*.m3u;*.m3u8")
 }
 
 /**

@@ -76,6 +76,7 @@ import app.podcastplayer.core.export.HtmlText
 import app.podcastplayer.core.feed.ParsedEpisode
 import app.podcastplayer.core.feed.ParsedPodcast
 import app.podcastplayer.core.insights.AutoChapter
+import app.podcastplayer.core.music.Gap
 import app.podcastplayer.core.pc.LlmPass
 import app.podcastplayer.core.pc.PcAd
 import app.podcastplayer.core.pc.PcFiles
@@ -117,6 +118,9 @@ class EpisodeActions(
     val sync: SyncLoop,
     val select: (SyncEpisode) -> Unit,
     val openShow: (String) -> Unit,
+    /** Choose the songs that play after an episode. */
+    val songsAfter: (SyncEpisode) -> Unit = {},
+    val hasMusic: () -> Boolean = { false },
 ) {
     fun menu(e0: SyncEpisode): List<ContextMenuItem> {
         val e = lib.episode(e0.key) ?: e0
@@ -137,6 +141,7 @@ class EpisodeActions(
                 if (d.upNext.lastOrNull() != e.key) add(ContextMenuItem("Move to bottom of Up Next") { lib.moveInUpNext(e.key, d.upNext.size); done() })
                 add(ContextMenuItem("Remove from Up Next") { lib.removeFromUpNext(e.key); done() })
             }
+            if (queued && hasMusic()) add(ContextMenuItem("Choose songs to play after it") { songsAfter(e) })
             if (e.played) add(ContextMenuItem("Mark unplayed") { lib.remember(e); lib.markPlayed(e.key, false); lib.log(e.key, "MARKED_UNPLAYED", 0); done() })
             else add(ContextMenuItem("Mark played") {
                 if (nowKey == e.key) player.markPlayedAndNext()
@@ -188,11 +193,12 @@ fun EpisodeMenu(e: SyncEpisode, content: @Composable () -> Unit) {
 
 enum class Tab(val label: String) {
     UP_NEXT("Up Next"), NEW("New"), VIDEOS("Videos"), PODCASTS("Podcasts"),
-    LIBRARY("Library"), READ_NEXT("Read next"), AUDIOBOOKS("Audiobooks"), EBOOKS("Ebooks"), DISCOVER("Discover"),
+    LIBRARY("Library"), READ_NEXT("Read next"), AUDIOBOOKS("Audiobooks"), EBOOKS("Ebooks"), MUSIC("Music"), DISCOVER("Discover"),
     HISTORY("History"), STATS("Stats"), PROCESSING("Processing"), SETTINGS("Settings"),
 }
 
-private val BOOK_TABS = setOf(Tab.LIBRARY, Tab.READ_NEXT, Tab.AUDIOBOOKS, Tab.EBOOKS)
+/** Pages without the episode pane. */
+private val BOOK_TABS = setOf(Tab.LIBRARY, Tab.READ_NEXT, Tab.AUDIOBOOKS, Tab.EBOOKS, Tab.MUSIC)
 
 /** The whole player window: navigation, the page, the episode pane and the player bar. */
 @Composable
@@ -207,6 +213,7 @@ fun PlayerApp(
     discover: Discover,
     youtube: YouTube,
     desk: BookDesk,
+    songs: MusicDesk,
     updater: Updater,
     dropboxConnected: Boolean,
     processingLabel: String?,
@@ -217,6 +224,11 @@ fun PlayerApp(
     val data by lib.data.collectAsState()
     val now by player.now.collectAsState()
     val bookNow by desk.player.now.collectAsState()
+    val musicNow by songs.player.now.collectAsState()
+    val musicData by songs.music.data.collectAsState()
+    val gaps by songs.between.gaps.collectAsState()
+    // The episode that songs are being chosen for.
+    var songsAfter by remember { mutableStateOf<SyncEpisode?>(null) }
     val bookData by desk.books.data.collectAsState()
     val shelfData by desk.shelves.data.collectAsState()
     val syncStatus by sync.status.collectAsState()
@@ -280,12 +292,13 @@ fun PlayerApp(
     val shelfDesk = remember { ShelfDesk(desk.shelves, desk.room, desk.maker) }
     val actions = remember(lib, player, videos, videoServer, sync) {
         EpisodeActions(lib, player, videos, videoServer, sync, select = { select(it) },
-            openShow = { feed -> lib.data.value.podcasts.firstOrNull { it.feedUrl == feed }?.let { podcast = it; tab = Tab.PODCASTS } })
+            openShow = { feed -> lib.data.value.podcasts.firstOrNull { it.feedUrl == feed }?.let { podcast = it; tab = Tab.PODCASTS } },
+            songsAfter = { songsAfter = it }, hasMusic = { songs.music.data.value.songs.isNotEmpty() })
     }
     CompositionLocalProvider(LocalEpisodeActions provides actions) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(Modifier.weight(1f).fillMaxWidth()) {
-            Nav(tab, data, bookData.books.size, shelfData, newState, processingLabel, syncStatus, dropboxConnected, updateUi, onSync = { sync.soon() }) {
+            Nav(tab, data, bookData.books.size, musicData.songs.size, shelfData, newState, processingLabel, syncStatus, dropboxConnected, updateUi, onSync = { sync.soon() }) {
                 tab = it
                 if (it == Tab.PODCASTS || it == Tab.DISCOVER) podcast = null
                 if (it == Tab.STATS) { recapYear = null; selected = null }
@@ -293,7 +306,8 @@ fun PlayerApp(
             }
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 when (tab) {
-                    Tab.UP_NEXT -> UpNextPage(data, now, onSelect = { select(it) }, onPlay = { player.play(it) }, lib = lib, sync = sync)
+                    Tab.UP_NEXT -> UpNextPage(data, now, onSelect = { select(it) }, onPlay = { player.play(it) }, lib = lib, sync = sync, songs = songs, gaps = gaps) { songs.betweenShown = true; songs.foldersShown = false; tab = Tab.MUSIC }
+                    Tab.MUSIC -> MusicPage(songs)
                     Tab.VIDEOS -> VideosPage(videos, youtube, now, onSelect = { select(it) }, onWatch = { e ->
                         val start = if (YouTube.isYouTubeOnly(e)) videos.positionOf(e.key) else (lib.episode(e.key) ?: e).let { if (it.played) 0 else it.positionMs }
                         videoServer.open(e, start)
@@ -311,7 +325,7 @@ fun PlayerApp(
                         val y = recapYear
                         if (y != null) RecapScreen(statsState.stats, y, onBack = { recapYear = null }, onOpenEpisode = ::openFromStats)
                         else StatsScreen(
-                            stats = statsState.stats,
+                            podcasts = statsState.stats,
                             error = statsState.error.takeIf { statsState.stats == null },
                             note = statsState.writtenAt.takeIf { it > 0 }?.let { "From the phone, ${ago(it)}" },
                             onRetry = { statsData.refreshSoon(); sync.soon() },
@@ -319,6 +333,7 @@ fun PlayerApp(
                             onOpenRecap = { recapYear = it },
                             books = remember(bookData.books, bookData.states, bookData.days, bookData.phoneDays) { BookHistory(bookData.books, bookData.states, bookData.days + bookData.phoneDays) },
                             onOpenBook = { desk.picked = it; tab = Tab.AUDIOBOOKS },
+                            songs = musicData.byId, musicDays = musicData.days,
                         )
                     }
                     Tab.PROCESSING -> Column(Modifier.fillMaxSize()) { processing() }
@@ -364,15 +379,17 @@ fun PlayerApp(
             )
         }
         // Read again whenever either player changes.
-        if (bookNow.book != null && desk.inFront) BookBar(desk, bookNow) else PlayerBar(now, player)
+        if (musicNow.song != null && songs.inFront) MusicBar(songs, musicNow) { songs.queueShown = !(songs.queueShown && tab == Tab.MUSIC); tab = Tab.MUSIC }
+        else if (bookNow.book != null && desk.inFront) BookBar(desk, bookNow) else PlayerBar(now, player)
     }
+    songsAfter?.let { e -> PickSongs(songs, musicData, e, gaps[e.key]?.songs.orEmpty()) { songsAfter = null } }
     }
 }
 
 // ---------- Navigation ----------
 
 @Composable
-private fun Nav(tab: Tab, data: LibraryData, books: Int, shelf: ShelvesData, news: NewState, processingLabel: String?, sync: SyncStatus, connected: Boolean, update: UpdateUi, onSync: () -> Unit, onTab: (Tab) -> Unit) {
+private fun Nav(tab: Tab, data: LibraryData, books: Int, songs: Int, shelf: ShelvesData, news: NewState, processingLabel: String?, sync: SyncStatus, connected: Boolean, update: UpdateUi, onSync: () -> Unit, onTab: (Tab) -> Unit) {
     Column(Modifier.width(220.dp).fillMaxHeight().background(Color(0xFFF7F6FD)).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(28.dp).background(Indigo, RoundedCornerShape(7.dp)))
@@ -388,6 +405,7 @@ private fun Nav(tab: Tab, data: LibraryData, books: Int, shelf: ShelvesData, new
                     Tab.NEW -> news.episodes.count { e -> !(data.episodes[e.key]?.played ?: e.played) && e.key !in data.upNext }.takeIf { it > 0 }?.toString()
                     Tab.PODCASTS -> data.podcasts.size.takeIf { it > 0 }?.toString()
                     Tab.AUDIOBOOKS -> books.takeIf { it > 0 }?.toString()
+                    Tab.MUSIC -> songs.takeIf { it > 0 }?.let { "%,d".format(it) }
                     Tab.LIBRARY -> shelf.have.takeIf { it > 0 }?.toString()
                     Tab.READ_NEXT -> shelf.next.size.takeIf { it > 0 }?.toString()
                     Tab.EBOOKS -> shelf.books.count { isEbook(it) }.takeIf { it > 0 }?.toString()
@@ -490,7 +508,7 @@ private fun SyncIcon(color: Color) = Canvas(Modifier.size(17.dp)) {
 // ---------- Up Next ----------
 
 @Composable
-private fun UpNextPage(data: LibraryData, now: NowPlaying, onSelect: (SyncEpisode) -> Unit, onPlay: (SyncEpisode) -> Unit, lib: Library, sync: SyncLoop) {
+private fun UpNextPage(data: LibraryData, now: NowPlaying, onSelect: (SyncEpisode) -> Unit, onPlay: (SyncEpisode) -> Unit, lib: Library, sync: SyncLoop, songs: MusicDesk, gaps: Map<String, Gap>, onBetween: () -> Unit) {
     val queue = data.queue()
     val speed = data.phone?.defaultSpeed ?: 1f
     val leftMs = queue.sumOf { e -> ((e.durationMs ?: 0) - e.positionMs).coerceAtLeast(0) }
@@ -501,9 +519,11 @@ private fun UpNextPage(data: LibraryData, now: NowPlaying, onSelect: (SyncEpisod
             else "${queue.size} episodes · ${hm((leftMs / speed).toLong())} at ${speedLabel(speed)}",
             color = Quiet, fontSize = 13.sp,
         )
+        BetweenLine(songs, onBetween)
         Spacer(Modifier.height(12.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             items(queue, key = { it.key }) { e ->
+                Column {
                 EpisodeRow(
                     e, now, onClick = { onSelect(e) }, onPlay = { onPlay(e) },
                     actions = listOf(
@@ -512,6 +532,8 @@ private fun UpNextPage(data: LibraryData, now: NowPlaying, onSelect: (SyncEpisod
                         "✕" to { lib.removeFromUpNext(e.key); sync.soon() },
                     ),
                 )
+                gaps[e.key]?.let { GapRow(songs, e, it) }
+                }
             }
         }
     }

@@ -246,7 +246,7 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         val kept = ArrayList(old.files.filter { it.folder in folders && it.folder !in here })
         val fresh = ArrayList<Pair<String, File>>()
         val seen = HashSet<String>()
-        for (folder in here.sortedByDescending { it.length }) for (f in EbookScan.files(File(folder))) {
+        for (folder in here.sortedByDescending { it.length }) for (f in EbookScan.files(File(folder), skip = Prefs.value.musicFolders.toSet())) {
             if (!seen.add(f.path)) continue
             val c = known[f.path]
             // PDFs from before their pages were counted are read once more.

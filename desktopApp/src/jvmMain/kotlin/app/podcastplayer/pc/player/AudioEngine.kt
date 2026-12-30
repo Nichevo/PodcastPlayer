@@ -27,7 +27,7 @@ data class AudioState(
  * wanted point and changes speed without changing pitch (atempo), and Java Sound plays the
  * result. Pausing, seeking and changing speed restart ffmpeg at the current position.
  */
-class AudioEngine {
+class AudioEngine(/** What is played, in what it says when that fails. */ private val what: String = "episode") {
     private val _state = MutableStateFlow(AudioState())
     val state: StateFlow<AudioState> = _state
 
@@ -40,11 +40,14 @@ class AudioEngine {
     @Volatile private var line: SourceDataLine? = null
     @Volatile private var startMs = 0L
     @Volatile private var generation = 0
+    /** What else is done to the sound, given where it starts: ffmpeg filters (loudness, fades). */
+    @Volatile private var filters: (Long) -> List<String> = { emptyList() }
 
     /** Loads [source] at [positionMs]; starts playing if [play]. */
     @Synchronized
-    fun load(source: String, positionMs: Long, speed: Float, play: Boolean) {
+    fun load(source: String, positionMs: Long, speed: Float, play: Boolean, filters: (Long) -> List<String> = { emptyList() }) {
         stopOutput()
+        this.filters = filters
         _state.value = AudioState(source = source, positionMs = positionMs, speed = speed)
         if (play) start(positionMs)
     }
@@ -118,7 +121,8 @@ class AudioEngine {
                 add("-i"); add(web?.address ?: src)
             }
             add("-vn")
-            if (speed != 1f) { add("-af"); add(tempo(speed)) }
+            val change = filters(fromMs) + if (speed != 1f) listOf(tempo(speed)) else emptyList()
+            if (change.isNotEmpty()) { add("-af"); add(change.joinToString(",")) }
             add("-f"); add("s16le"); add("-ac"); add("2"); add("-ar"); add(RATE.toString()); add("-")
         }
         val p = try {
@@ -224,7 +228,7 @@ class AudioEngine {
                     positionMs = end,
                     ended = !failed && !broke,
                     error = when {
-                        failed -> "Couldn't play this episode's audio"
+                        failed -> "Couldn't play this $what's audio"
                         broke -> "The audio stopped early (connection lost?). Press play to carry on."
                         else -> null
                     },

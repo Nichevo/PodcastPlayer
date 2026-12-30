@@ -211,7 +211,7 @@ class Books(private val finder: SeriesFinder = SeriesFinder()) {
         // One chosen folder inside another: its files are only taken once.
         val seen = HashSet<String>()
         for (folder in here) {
-            val found = BookScan.files(File(folder))
+            val found = BookScan.files(File(folder), skip = Prefs.value.musicFolders.toSet())
             locked += found.locked
             for (f in found.audio) {
                 if (!seen.add(f.path)) continue
