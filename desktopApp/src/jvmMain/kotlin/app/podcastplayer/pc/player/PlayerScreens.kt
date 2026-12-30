@@ -325,7 +325,7 @@ fun PlayerApp(
                         val y = recapYear
                         if (y != null) RecapScreen(statsState.stats, y, onBack = { recapYear = null }, onOpenEpisode = ::openFromStats)
                         else StatsScreen(
-                            stats = statsState.stats,
+                            podcasts = statsState.stats,
                             error = statsState.error.takeIf { statsState.stats == null },
                             note = statsState.writtenAt.takeIf { it > 0 }?.let { "From the phone, ${ago(it)}" },
                             onRetry = { statsData.refreshSoon(); sync.soon() },
@@ -333,6 +333,7 @@ fun PlayerApp(
                             onOpenRecap = { recapYear = it },
                             books = remember(bookData.books, bookData.states, bookData.days, bookData.phoneDays) { BookHistory(bookData.books, bookData.states, bookData.days + bookData.phoneDays) },
                             onOpenBook = { desk.picked = it; tab = Tab.AUDIOBOOKS },
+                            songs = musicData.byId, musicDays = musicData.days,
                         )
                     }
                     Tab.PROCESSING -> Column(Modifier.fillMaxSize()) { processing() }

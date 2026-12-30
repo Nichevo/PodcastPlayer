@@ -1,5 +1,6 @@
 package app.podcastplayer.pc.player
 
+import app.podcastplayer.core.books.BookMeter
 import app.podcastplayer.core.music.Between
 import app.podcastplayer.core.music.Gap
 import app.podcastplayer.core.music.GapState
@@ -56,6 +57,9 @@ class MusicPlayer(
     /** Songs in a row that couldn't be played. */
     private var failed = 0
     private var wasPlaying = false
+    private val meter = BookMeter()
+    /** Listening that isn't written down yet. */
+    private var listenedMs = 0L
 
     /** Music between two podcasts, and what was in the player before it. */
     private class Pause(val before: MusicNow, val plain: List<String>, val onSong: (String) -> Unit, val done: () -> Unit)
@@ -83,6 +87,7 @@ class MusicPlayer(
     @Synchronized
     fun play(ids: List<String>, first: String? = null, shuffle: Boolean = _now.value.shuffle) {
         if (ids.isEmpty()) return
+        writeDown()
         pause = null
         failed = 0
         plain = ids
@@ -134,6 +139,7 @@ class MusicPlayer(
         val n = _now.value
         val id = n.queue.getOrNull(index) ?: return
         val song = music.data.value.byId[id]
+        writeDown()
         audio.close()
         val mine = ++opening
         starting = play
@@ -178,6 +184,7 @@ class MusicPlayer(
     }
 
     private fun hold() {
+        writeDown()
         starting = false
         audio.pause()
         wasPlaying = false
@@ -237,6 +244,7 @@ class MusicPlayer(
     /** Puts the music away: the podcasts or the book have the player bar again. */
     @Synchronized
     fun close() {
+        writeDown()
         opening++
         starting = false
         pause = null
@@ -251,6 +259,7 @@ class MusicPlayer(
     @Synchronized
     fun between(ids: List<String>, then: String, onSong: (String) -> Unit, done: () -> Unit) {
         val at = current()
+        writeDown()
         pause = Pause(_now.value.copy(playing = false, positionMs = at), plain, onSong, done)
         failed = 0
         _now.value = MusicNow(queue = ids, then = then, shuffle = _now.value.shuffle, repeat = _now.value.repeat)
@@ -271,6 +280,7 @@ class MusicPlayer(
     /** What was in the player before the podcast is there again, waiting. */
     private fun leavePause() {
         val p = pause ?: return
+        writeDown()
         pause = null
         opening++
         starting = false
@@ -281,13 +291,23 @@ class MusicPlayer(
 
     // ---------- Each moment ----------
 
-    /** Half of it, or four minutes, counts as played. */
+    /** The time since the moment before. Half a song, or four minutes, makes it a play. */
     private fun count() {
         val n = _now.value
         val song = n.song ?: return
-        if (counted || current() < minOf(song.durationMs / 2, 240_000)) return
-        counted = true
-        music.played(song.id)
+        listenedMs += meter.beat(true, System.nanoTime() / 1_000_000)
+        if (!counted && current() >= minOf(song.durationMs / 2, 240_000)) writeDown(play = true)
+        else if (listenedMs > 60_000) writeDown()
+    }
+
+    /** Before anything changes about what's playing, so the time goes to the right song. */
+    private fun writeDown(play: Boolean = false) {
+        // Still playing up to here when it's paused or changed between two moments.
+        listenedMs += meter.beat(play || audio.state.value.playing, System.nanoTime() / 1_000_000)
+        val id = _now.value.song?.id
+        if (play) counted = true
+        if (id != null && (listenedMs > 0 || play)) music.listened(id, listenedMs, play, between = pause != null)
+        listenedMs = 0
     }
 
     private fun leaveSong() {
@@ -320,7 +340,7 @@ class MusicPlayer(
         wasPlaying = false
         when {
             s.ended -> {
-                if (!counted) { counted = true; music.played(n.song.id) }
+                writeDown(play = !counted)
                 leaveSong()
                 if (n.repeat == Repeat.ONE && pause == null) open(n.index) else forward(byHand = false)
             }

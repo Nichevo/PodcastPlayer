@@ -339,9 +339,11 @@ MP3, M4A, FLAC, OGG, Opus, WAV, WMA, AIFF, APE and WavPack. The files are only r
   starting another one goes straight on. If no song can be played, the next episode starts at once.
 - Music plays at its own speed. Its loudness is measured (or read from ReplayGain tags) and brought to about that of podcasts;
   that can be switched off under **Between podcasts**. The first and last song between two podcasts fade in and out.
-- Playing counts after half a song or four minutes. Music isn't part of the podcast stats.
+- Stats has a **Music** tab, apart from podcasts and books: time by day and month, how much was between podcasts, and the songs,
+  artists, albums and genres heard most. A play counts after half a song or four minutes.
 - Space plays and pauses, the arrows jump, and Shift with an arrow is the song before or the next one.
-- Playlists and settings are in `music.json`, what was read from the files in `music-files.json`, in the app's own folder.
+- Playlists and settings are in `music.json`, what was read from the files in `music-files.json`, listening by
+  day in `music-days.json`, in the app's own folder.
   Nothing about the music leaves the PC.
 
 ## Library, Ebooks and Read next

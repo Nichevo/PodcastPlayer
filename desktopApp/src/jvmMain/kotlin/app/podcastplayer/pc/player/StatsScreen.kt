@@ -63,6 +63,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.podcastplayer.core.books.BookHistory
 import app.podcastplayer.core.books.BookStats
+import app.podcastplayer.core.music.MusicDay
+import app.podcastplayer.core.music.MusicStats
+import app.podcastplayer.core.music.Song
 import app.podcastplayer.core.stats.EpisodeHistory
 import app.podcastplayer.core.stats.Habits
 import app.podcastplayer.core.stats.ListeningInsights
@@ -85,6 +88,7 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import java.util.TimeZone
 import kotlin.math.sin
 
 private val RANGE_LABELS = mapOf(PeriodKind.WEEK to "Week", PeriodKind.MONTH to "Month", PeriodKind.YEAR to "Year", PeriodKind.ALL to "All time")
@@ -93,7 +97,7 @@ private val STATS_TABS = listOf("Overview", "Rhythm", "Shows", "Habits")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StatsScreen(
-    stats: ListeningStats?,
+    podcasts: ListeningStats?,
     error: String? = null,
     note: String? = null,
     onRetry: () -> Unit = {},
@@ -102,12 +106,19 @@ fun StatsScreen(
     /** Audiobooks get a tab of their own, if there are any. */
     books: BookHistory = BookHistory(),
     onOpenBook: (String) -> Unit = {},
+    /** Music too, once there is any. */
+    songs: Map<String, Song> = emptyMap(),
+    musicDays: List<MusicDay> = emptyList(),
 ) {
     var kind by rememberSaveable { mutableStateOf(PeriodKind.MONTH) }
     var offset by rememberSaveable { mutableIntStateOf(0) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    val onBooks = tab == STATS_TABS.size
-    if (onBooks && books.books.isEmpty()) tab = 0
+    val tabs = STATS_TABS + listOfNotNull("Books".takeIf { books.books.isNotEmpty() }, "Music".takeIf { songs.isNotEmpty() || musicDays.isNotEmpty() })
+    if (tab > tabs.lastIndex) tab = 0
+    val onBooks = tabs[tab] == "Books"
+    val onMusic = tabs[tab] == "Music"
+    // Books and music are counted here: they don't wait for the phone's listening history.
+    val stats = podcasts ?: remember(onBooks || onMusic) { if (onBooks || onMusic) ListeningStats(emptyList(), emptyMap(), { TimeZone.getDefault().getOffset(it).toLong() }, System.currentTimeMillis()) else null }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Listening stats", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -115,11 +126,11 @@ fun StatsScreen(
             TextButton(onClick = onRetry) { Text("Refresh") }
         }
         PrimaryTabRow(selectedTabIndex = tab) {
-            (if (books.books.isEmpty()) STATS_TABS else STATS_TABS + "Books").forEachIndexed { i, title ->
+            tabs.forEachIndexed { i, title ->
                 Tab(selected = tab == i, onClick = { tab = i }, text = { Text(title, maxLines = 1) })
             }
         }
-        if (error != null) {
+        if (error != null && !onBooks && !onMusic) {
             Column(Modifier.fillMaxWidth().padding(16.dp)) {
                 Text("Couldn't work out the stats", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error)
                 Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -147,7 +158,9 @@ fun StatsScreen(
         val previous = remember(stats, period) { Periods.previous(period, stats.today)?.let { stats.report(it.fromDay, it.toDay) } }
         val bookReport = remember(books, period, onBooks) { if (onBooks) BookStats.report(books, period, stats.zone) else null }
         val bookPrevious = remember(books, period, onBooks) { if (onBooks) Periods.previous(period, stats.today)?.let { BookStats.report(books, it, stats.zone) } else null }
-        val firstDay = if (onBooks) BookStats.firstDay(books, stats.zone) else stats.firstDay
+        val musicReport = remember(musicDays, songs, period, onMusic) { if (onMusic) MusicStats.report(musicDays, songs, period) else null }
+        val musicPrevious = remember(musicDays, songs, period, onMusic) { if (onMusic) Periods.previous(period, stats.today)?.let { MusicStats.report(musicDays, songs, it) } else null }
+        val firstDay = if (onMusic) musicDays.minOfOrNull { it.day } else if (onBooks) BookStats.firstDay(books, stats.zone) else stats.firstDay
         val canGoBack = period.fromDay != null && (firstDay ?: stats.today) < period.fromDay!!
 
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -179,6 +192,7 @@ fun StatsScreen(
                 }
             }
             if (bookReport != null) bookItems(books, bookReport, bookPrevious, period, stats, onOpenBook)
+            else if (musicReport != null) musicItems(musicDays, musicReport, musicPrevious, period, stats.today)
             else if (report.isEmpty) {
                 item {
                     Text(

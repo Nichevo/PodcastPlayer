@@ -5,6 +5,8 @@ import app.podcastplayer.core.music.Between
 import app.podcastplayer.core.music.GapState
 import app.podcastplayer.core.music.Loudness
 import app.podcastplayer.core.music.M3u
+import app.podcastplayer.core.music.MusicDay
+import app.podcastplayer.core.music.MusicDays
 import app.podcastplayer.core.music.Playlist
 import app.podcastplayer.core.music.Song
 import app.podcastplayer.core.music.SongBuilder
@@ -17,12 +19,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
+import java.time.LocalDate
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Callable
@@ -37,6 +41,8 @@ data class MusicData(
     val byId: Map<String, Song> = emptyMap(),
     val playlists: List<Playlist> = emptyList(),
     val plays: Map<String, SongPlays> = emptyMap(),
+    /** Listening by day, for the stats. */
+    val days: List<MusicDay> = emptyList(),
     /** Never in random mixes. */
     val never: Set<String> = emptySet(),
     val between: Between = Between(),
@@ -86,6 +92,8 @@ class Music {
     )
 
     private val cacheFile get() = File(AppFiles.dir, "music-files.json")
+    /** Apart from the rest: it grows, and is written while music plays. */
+    private val daysFile get() = File(AppFiles.dir, "music-days.json")
     private val savedFile get() = File(AppFiles.dir, "music.json")
     private var cache: Map<String, Cached> = emptyMap()
     private var made: Boolean
@@ -104,7 +112,8 @@ class Music {
         cache = runCatching { SyncFiles.json.decodeFromString(CacheFile.serializer(), cacheFile.readText()) }.getOrDefault(CacheFile()).files.associateBy { it.file.path }
         made = saved.playlists != null
         gains += saved.gains
-        _data.value = MusicData(playlists = saved.playlists.orEmpty(), plays = saved.plays, never = saved.never, between = saved.between, gap = saved.gap)
+        val days = runCatching { SyncFiles.json.decodeFromString(ListSerializer(MusicDay.serializer()), daysFile.readText()) }.getOrDefault(emptyList())
+        _data.value = MusicData(days = days, playlists = saved.playlists.orEmpty(), plays = saved.plays, never = saved.never, between = saved.between, gap = saved.gap)
         show(cache.values.filter { it.folder in folders() }, emptyList())
     }
 
@@ -221,7 +230,7 @@ class Music {
         change { d ->
             d.copy(
                 playlists = d.playlists.map { p -> p.copy(songs = p.songs.map(::id).distinct()) },
-                plays = d.plays.mapKeys { id(it.key) }, never = d.never.mapTo(HashSet(), ::id),
+                plays = d.plays.mapKeys { id(it.key) }, days = d.days.map { it.copy(id = id(it.id)) }, never = d.never.mapTo(HashSet(), ::id),
                 gap = d.gap.copy(heard = d.gap.heard.mapTo(HashSet(), ::id), next = d.gap.next?.let(::id), drawn = d.gap.drawn.mapValues { it.value.map(::id) }, byHand = d.gap.byHand.mapValues { it.value.map(::id) }),
             )
         }
@@ -280,6 +289,7 @@ class Music {
         _data.update(block)
         val now = _data.value
         if (was.playlists != now.playlists || was.plays != now.plays || was.never != now.never || was.between != now.between || was.gap != now.gap) save()
+        if (was.days != now.days) runCatching { AppFiles.writeAtomic(daysFile, SyncFiles.json.encodeToString(ListSerializer(MusicDay.serializer()), now.days)) }
     }
 
     @Synchronized
@@ -331,7 +341,13 @@ class Music {
     private fun text(bytes: ByteArray): String =
         runCatching { Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString() }.getOrElse { String(bytes, Charset.forName("windows-1252")) }
 
-    fun played(id: String) = change { d -> d.copy(plays = d.plays + (id to (d.plays[id] ?: SongPlays()).let { SongPlays(it.count + 1, System.currentTimeMillis()) })) }
+/** Writes down [ms] of listening to a song, and whether that made it a play. */
+    fun listened(id: String, ms: Long, play: Boolean, between: Boolean) = change { d ->
+        d.copy(
+            days = MusicDays.add(d.days, LocalDate.now().toEpochDay(), id, ms, if (play) 1 else 0, between),
+            plays = if (play) d.plays + (id to SongPlays((d.plays[id]?.count ?: 0) + 1, System.currentTimeMillis())) else d.plays,
+        )
+    }
 
     fun setNever(ids: Collection<String>, never: Boolean) = change { d -> d.copy(never = if (never) d.never + ids else d.never - ids.toSet()) }
 

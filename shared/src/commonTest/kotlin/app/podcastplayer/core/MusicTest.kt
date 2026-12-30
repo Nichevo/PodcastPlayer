@@ -7,6 +7,8 @@ import app.podcastplayer.core.music.GapEvery
 import app.podcastplayer.core.music.GapState
 import app.podcastplayer.core.music.Gaps
 import app.podcastplayer.core.music.M3u
+import app.podcastplayer.core.music.MusicDays
+import app.podcastplayer.core.music.MusicStats
 import app.podcastplayer.core.music.Played
 import app.podcastplayer.core.music.Playlist
 import app.podcastplayer.core.music.Song
@@ -16,6 +18,8 @@ import app.podcastplayer.core.music.SongPlays
 import app.podcastplayer.core.music.SongRule
 import app.podcastplayer.core.music.SongSort
 import app.podcastplayer.core.music.Songs
+import app.podcastplayer.core.stats.PeriodKind
+import app.podcastplayer.core.stats.Periods
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -116,6 +120,22 @@ class MusicTest {
         val lines = M3u.parse("\uFEFF#EXTM3U\r\n#EXTINF:200,B - The Ferry\r\nE:\\Old\\ferry.mp3\r\n\r\n2.mp3\r\nD:\\Music\\3.mp3\r\ngone.mp3")
         val places = some.associate { it.id to "D:\\Music\\${some.indexOf(it) + 1}.mp3" }
         assertEquals(listOf(some[0].id, some[1].id, some[2].id, null), M3u.match(lines, some, places))
+    }
+
+    @Test
+    fun statsOfTheirOwn() {
+        var days = MusicDays.add(emptyList(), 20_000, some[0].id, 60_000, 0, between = false)
+        days = MusicDays.add(days, 20_000, some[0].id, 40_000, 1, between = true)
+        days = MusicDays.add(days, 20_001, some[2].id, 30_000, 1, between = false)
+        days = MusicDays.add(days, 20_001, "gone", 10_000, 0, between = false)
+        assertEquals(3, days.size)
+        val r = MusicStats.report(days, some.associateBy { it.id }, Periods.of(PeriodKind.ALL, 0, 20_002))
+        assertEquals(listOf(140_000L, 40_000L), listOf(r.ms, r.betweenMs))
+        assertEquals(listOf(2, 3, 2), listOf(r.plays, r.different, r.daysListened))
+        assertEquals(listOf("The Ferry", "Coins", "A song that's no longer here"), r.songs.map { it.name })
+        // "Folk" and "folk" are one genre.
+        assertEquals(listOf(130_000L), r.genres.map { it.ms })
+        assertEquals(listOf(0L, 140_000L), MusicStats.months(days, 20_002, 2).map { it.listenedMs })
     }
 
     // ---------- Between podcasts ----------
