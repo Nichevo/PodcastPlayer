@@ -131,9 +131,10 @@ object Songs {
         SongGroup(list.first().under, byAlbum(list))
     }.sortedWith(compareBy({ it.name.isBlank() }, { MusicText.order(it.name) }))
 
+    /** "Pop-Rock" and "Pop Rock" are one genre. */
     fun genres(songs: List<Song>): List<SongGroup> =
-        songs.flatMap { s -> s.genres.ifEmpty { listOf("") }.map { it to s } }.groupBy({ it.first.lowercase() }, { it }).values
-            .map { list -> SongGroup(list.first().first, list.map { it.second }.sortedWith(compareBy({ it.byArtist }, { it.byAlbum }, { it.disc }, { it.track }, { it.byTitle }))) }
+        songs.flatMap { s -> s.genres.ifEmpty { listOf("") }.map { it to s } }.groupBy({ BookText.plain(it.first) }, { it }).values
+            .map { list -> SongGroup(list.first().first, list.map { it.second }.distinct().sortedWith(compareBy({ it.byArtist }, { it.byAlbum }, { it.disc }, { it.track }, { it.byTitle }))) }
             .sortedWith(compareBy({ it.name.isBlank() }, { it.name.lowercase() }))
 
     private fun byAlbum(songs: List<Song>): List<Song> = songs.groupBy { it.albumId }.values.map { it.sortedWith(ALBUM_ORDER) }

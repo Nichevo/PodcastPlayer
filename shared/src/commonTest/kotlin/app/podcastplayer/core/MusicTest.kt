@@ -138,6 +138,12 @@ class MusicTest {
         assertEquals(listOf(0L, 140_000L), MusicStats.months(days, 20_002, 2).map { it.listenedMs })
     }
 
+    @Test
+    fun aGenreWrittenTwoWaysIsOne() {
+        val g = Songs.genres(listOf(Song("1", "A", genres = listOf("Pop-Rock")), Song("2", "B", genres = listOf("Pop Rock", "Pop/Rock")), Song("3", "C", genres = listOf("Pop"))))
+        assertEquals(listOf("Pop" to 1, "Pop-Rock" to 2), g.map { it.name to it.songs.size })
+    }
+
     // ---------- Between podcasts ----------
 
     private val pool = (1..10).map { song("$it.mp3", "title" to "S$it", "artist" to "A${it % 3}") }
