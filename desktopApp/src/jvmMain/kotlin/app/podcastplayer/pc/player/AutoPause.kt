@@ -45,6 +45,7 @@ class AutoPause(
 
     @Volatile private var wait: Wait? = null
     private var lookedAt = 0L
+    private var wasOn = false
     /** For each program whether it was heard, at each of the last looks. */
     private val looks = HashMap<String, ArrayDeque<Boolean>>()
     private val lastHeard = HashMap<String, Long>()
@@ -81,7 +82,10 @@ class AutoPause(
         // The PC was asleep: nothing starts by itself when it wakes up.
         if (!p.on || t - lookedAt > ASLEEP_MS) forget()
         lookedAt = t
-        if (!p.on) return
+        if (!p.on) { wasOn = false; return }
+        // Just switched on: what's playing over the music now is what you want it to pause for.
+        val switchedOn = !wasOn
+        wasOn = true
         val all = ears()
         _now.value = _now.value.let { it.copy(deaf = all == null, heard = if (all == null) it.heard else it.heard + all) }
         val heard = all.orEmpty() - p.alongside
@@ -108,7 +112,7 @@ class AutoPause(
             if (was?.what == Turn.Who.MUSIC && turn.holder == Turn.Who.VIDEO && videoOn()) giveWay(was, "a video")
             return
         }
-        if (was == null) { looks.clear(); before.clear(); before += lastHeard.filterValues { t - it <= JUST_NOW_MS }.keys }
+        if (was == null) { looks.clear(); before.clear(); if (!switchedOn) before += lastHeard.filterValues { t - it <= JUST_NOW_MS }.keys }
         else before.removeIf { t - (lastHeard[it] ?: 0) > OVER_MS }
         val by = looks.entries.firstOrNull { (name, l) -> name !in before && l.count { it } >= ENOUGH }?.key ?: return
         if (current.playing()) current.toggle()
@@ -137,8 +141,8 @@ class AutoPause(
         private const val ASLEEP_MS = 30_000L
         /** On when you pressed play: heard up to this long before. */
         private const val JUST_NOW_MS = 3_000L
-        /** What was on when you pressed play has stopped when it's been quiet for this long. After that it counts again. */
-        private const val OVER_MS = 10_000L
+        /** What was on when you pressed play has stopped when it's been quiet for this long. After that it counts again, as when you go on with a video. */
+        private const val OVER_MS = 3_000L
 
         const val TRIAL = "--auto-pause-trial"
 

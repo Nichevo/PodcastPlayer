@@ -68,6 +68,17 @@ class AutoPauseTest {
         pass(3.0, "Chrome"); assertFalse(music)
     }
 
+    @Test fun switchingItOnPausesForWhatIsOnAlready() {
+        prefs = AutoPausePrefs(); music = true; pass(10.0, "Chrome"); assertTrue(music)
+        prefs = AutoPausePrefs(on = true); pass(3.0, "Chrome"); assertFalse(music)
+    }
+
+    @Test fun goingOnWithAVideoCounts() {
+        // It's on when you press play, you pause it, and go on with it a few seconds later.
+        pass(5.0, "Chrome"); music = true; pass(5.0, "Chrome"); assertTrue(music)
+        pass(4.0); pass(3.0, "Chrome"); assertFalse(music)
+    }
+
     @Test fun youHaveTheLastWord() {
         playing(); pass(3.0, "Chrome")
         auto.stayPaused(); pass(300.0); assertFalse(music)
