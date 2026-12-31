@@ -181,12 +181,14 @@ class HomePods(private val program: () -> File? = { find() }, private val launch
                         problem = "The HomePods stopped answering. Press play to carry on."
                         return
                     }
-                    seen = Seen(s.long("frames_heard") ?: 0, System.nanoTime(), state == "playing")
+                    val heard = s.long("frames_heard") ?: 0
+                    // It says "playing" once the sound is on its way, a second and a half before it's heard.
+                    seen = Seen(heard, System.nanoTime(), state == "playing" && heard > seen.heard)
                     tellVolumes(s)
                 } catch (_: IOException) {
                     if (++missed >= 5) { problem = "The HomePod sender stopped. Press play to carry on."; return }
                 }
-                Thread.sleep(POLL_MS)
+                Thread.sleep(if (seen.heard == 0L) START_POLL_MS else POLL_MS)
             }
         }
 
@@ -233,6 +235,8 @@ class HomePods(private val program: () -> File? = { find() }, private val launch
     companion object {
         private const val CONNECT_MS = 45_000
         private const val POLL_MS = 200L
+        /** Until it's heard: what follows it, such as this PC, joins in sooner. */
+        private const val START_POLL_MS = 50L
         private const val AHEAD_FRAMES = AudioEngine.RATE * 4L
         private const val MOST_AHEAD_NS = 600_000_000L
 

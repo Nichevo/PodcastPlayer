@@ -12,6 +12,9 @@ import kotlin.math.roundToInt
  * until they're heard, and then also goes to the sound card. Their clocks don't run equally fast, so the PC is played
  * a tiny bit faster or slower all the time (at most 0.3 %, which can't be heard) to stay with them.
  *
+ * The sound card is kept running, with silence while the HomePods aren't heard yet: so it's never started, moved or
+ * repeated in the middle of the sound.
+ *
  * [laterMs] moves the PC against the HomePods: what the sound card says it has played can still be on its way, for one
  * to a wireless headset.
  */
@@ -56,16 +59,20 @@ class BothOut(private val pods: SoundOut, private val laterMs: () -> Int, privat
     private fun open(): SoundOut = card().also { synchronized(this) { if (closed) { it.close(); throw IOException("closed") }; line = it } }
 
     private fun along() {
-        while (!closed && pods.frames == 0L) Thread.sleep(5)
-        if (closed) return
         var l = open()
-        /** Given to the sound card, and the place in the sound that comes next. */
+        /** Given to the sound card, silence too, and the place in the sound that comes next; none while it's silent. */
         var given = 0L
         var next = -1.0
         /** How far the PC is ahead of the HomePods, evened out. */
         var ahead = 0.0
+        var loud = 0f
         var moved = 0L
         var since = System.nanoTime()
+        /** What the HomePods are ahead of the sound card's count, lately: it stays the same while both run evenly. */
+        val lately = ArrayDeque<Double>()
+        var podsAt = 0L
+        /** For how many steps they've both been running without being even enough. */
+        var waited = 0
         val out = ByteArray(STEP * 4)
         while (!closed) {
             val played = l.frames
@@ -75,21 +82,41 @@ class BothOut(private val pods: SoundOut, private val laterMs: () -> Int, privat
                 // A sound card can stop for good without saying so, see [AudioEngine]. Closing it can hang as well.
                 l.let { old -> thread(isDaemon = true) { old.close() } }
                 l = open()
-                given = 0; moved = 0; next = -1.0; since = now
+                given = 0; moved = 0; next = -1.0; loud = 0f; since = now
+                lately.clear()
                 continue
             }
             if (given - played > WAITING) { Thread.sleep(5); continue }
+            val pods = this.pods.frames
+            if (pods == podsAt || played == 0L) lately.clear() else {
+                lately += (pods - played).toDouble()
+                if (lately.size > EVEN) lately.removeFirst()
+            }
+            podsAt = pods
             // What comes next will be heard once all that waits at the sound card was.
-            val wanted = pods.frames + (given - played) - laterMs() * (AudioEngine.RATE / 1000.0)
-            val off = next - wanted
-            ahead = if (next < 0 || abs(off - ahead) > JUMP) off else ahead + (off - ahead) * 0.05
-            if (next < 0 || abs(ahead) > JUMP) { next = wanted.coerceAtLeast(0.0); ahead = 0.0 }
-            val step = 1 - (ahead / (AudioEngine.RATE * 2)).coerceIn(-MOST, MOST)
-            // The HomePods stand still, or all of it was played.
-            if (wanted < 0 || !take(out, next, step)) { Thread.sleep(5); continue }
+            val later = laterMs() * (AudioEngine.RATE / 1000.0)
+            var step = 1.0
+            var to = 0f
+            if (next >= 0) {
+                val off = next - (pods + (given - played) - later)
+                ahead += (off - ahead) * 0.05
+                step = 1 - (ahead / (AudioEngine.RATE * 2)).coerceIn(-MOST, MOST)
+                // Too far apart to catch up: it goes silent, and comes in again at the right place.
+                if (abs(ahead) < JUMP) to = 1f
+            } else if (lately.size == EVEN && lately.max() - lately.min() < STEADY * (1 + waited++ / 50)) {
+                val at = lately.average() + given - later
+                if (at >= 0) { next = at; ahead = 0.0; waited = 0; to = 1f }
+            }
+            // The HomePods stand still before there's anything, or all of it was played.
+            if (next < 0 || !take(out, next, step)) { out.fill(0); next = -1.0; loud = 0f } else {
+                val was = loud
+                loud = if (to > loud) minOf(to, loud + 0.1f) else maxOf(to, loud - 0.34f)
+                PcVolume.apply(out, 0, out.size, was, loud)
+                next = if (loud == 0f) -1.0 else next + STEP * step
+                if (loud == 0f) lately.clear()
+            }
             l.write(out, 0, out.size)
             given += STEP
-            next += STEP * step
         }
     }
 
@@ -114,6 +141,9 @@ class BothOut(private val pods: SoundOut, private val laterMs: () -> Int, privat
         const val KEEP = AudioEngine.RATE * 10
         const val STEP = 441
         const val WAITING = AudioEngine.RATE / 8
+        /** The PC comes in once both have run evenly for this many steps, of 10 ms each: when they start, they don't. */
+        const val EVEN = 20
+        const val STEADY = AudioEngine.RATE * 0.025
         /** Further apart than this, the PC jumps to the right place instead of catching up. */
         const val JUMP = AudioEngine.RATE * 0.04
         const val MOST = 0.003
