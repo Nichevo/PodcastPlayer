@@ -193,7 +193,7 @@ private fun runApp() = application {
     }
     val statsData = remember { StatsData() }
     val sync = remember {
-        SyncLoop(library, { engine.ui.value.config }, { player.playingKey }, statsData, books = { d -> desk.books.sync(d); desk.shelves.sync(d); desk.room.sync(d); songs.sender.sync(d) }).also { syncRef[0] = it; it.start(scope) }
+        SyncLoop(library, { engine.ui.value.config }, { player.playingKey }, statsData, books = { d -> SyncLoop.each(d, desk.books::sync, desk.shelves::sync, desk.room::sync, songs.sender::sync) }).also { syncRef[0] = it; it.start(scope) }
     }
     val news = remember { NewEpisodes(library).also { it.start(scope) } }
     val videos = remember { Videos(library).also { it.start(scope) } }

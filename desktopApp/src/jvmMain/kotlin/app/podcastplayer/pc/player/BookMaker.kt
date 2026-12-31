@@ -100,7 +100,10 @@ class BookMaker(private val books: Books) {
                     val home = home.apply { mkdirs() }
                     val name = listOf(job.author.substringBefore(','), job.title).filter { it.isNotBlank() }.joinToString(" - ").replace(Regex("""[\\/:*?"<>|\p{Cntrl}]+"""), " ").replace(Regex("""\s+"""), " ").trim().trimEnd('.').take(120)
                     val to = generateSequence(1) { it + 1 }.map { File(home, if (it == 1) "$name.m4b" else "$name ($it).m4b") }.first { !it.exists() }
-                    made.copyTo(to)
+                    // Under its own name only once it's whole.
+                    val part = File(to.path + ".part")
+                    made.copyTo(part, overwrite = true)
+                    if (!part.renameTo(to)) throw IOException("Couldn't save the book in $home")
                     finished.value = job.title
                     _list.update { l -> l.filter { it.job.at != job.at } }
                     if (home.path in books.folders()) books.rescan() else books.addFolder(home)

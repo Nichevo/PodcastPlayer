@@ -110,7 +110,7 @@ data class PlayerPrefs(
 object Prefs {
     private val file: File get() = File(AppFiles.dir, "player-settings.json")
     private val _value = MutableStateFlow(
-        runCatching { SyncFiles.json.decodeFromString(PlayerPrefs.serializer(), file.readText()) }.getOrDefault(PlayerPrefs())
+        AppFiles.read(file) { SyncFiles.json.decodeFromString(PlayerPrefs.serializer(), it) } ?: PlayerPrefs()
     )
     val flow: StateFlow<PlayerPrefs> = _value
     val value: PlayerPrefs get() = _value.value

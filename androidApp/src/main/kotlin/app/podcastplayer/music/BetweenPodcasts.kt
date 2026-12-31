@@ -62,7 +62,8 @@ class BetweenPodcasts(private val music: MusicStore, private val repo: Repositor
         _gaps.value = gaps
         // Nothing is loaded for a moment as the app starts: what was chosen by hand is kept.
         val hand = if (stops.isEmpty()) d.gap.byHand else state.byHand
-        if (state.copy(byHand = hand) != d.gap) music.changeGap { state.copy(byHand = hand) }
+        // Songs that were picked in the meantime stay: then it's planned again.
+        if (state.copy(byHand = hand) != d.gap) music.changeGap { if (it == d.gap) state.copy(byHand = hand) else it }
     }
 
     /** The songs that come after an episode, if they're here. */

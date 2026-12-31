@@ -27,9 +27,11 @@ object EbookScan {
 
     fun form(f: File): BookForm? = FORMS[f.extension.lowercase()]
 
-    fun files(folder: File, skip: Set<String> = emptySet()): List<File> = folder.walkTopDown()
+    /** The books in [folder]. [unread] gets the folders that couldn't be looked in now. */
+    fun files(folder: File, skip: Set<String> = emptySet(), unread: MutableList<File>? = null): List<File> = folder.walkTopDown()
+        .onFail { f, _ -> unread?.add(f) }
         .onEnter { !it.name.startsWith(".") && !it.name.startsWith("$") && (it == folder || it.path !in skip) }
-        .filter { it.isFile && !it.name.startsWith(".") && form(it) != null }.toList()
+        .filter { it.isFile && !it.name.startsWith(".") && form(it) != null }.toList().also { if (BookScan.gone(folder)) unread?.add(folder) }
 
     /** What a file or its notes say; everything can be missing. */
     private class Said(

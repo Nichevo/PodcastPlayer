@@ -14,7 +14,11 @@ import java.nio.file.StandardCopyOption
 class ReadingStore(private val file: File, private val mine: String, private val theirs: String) {
     @Serializable data class Saved(val reading: ReadingFile = ReadingFile(), val pace: ReadingPace = ReadingPace(), val look: ReaderLook = ReaderLook(), /** What was last put in the shared file. */ val sent: String = "")
 
-    private val state = MutableStateFlow(runCatching { SyncFiles.json.decodeFromString(Saved.serializer(), file.readText()) }.getOrNull() ?: Saved())
+    private val state = MutableStateFlow(runCatching { SyncFiles.json.decodeFromString(Saved.serializer(), file.readText()) }.getOrElse {
+        // It's kept: your marks are in it, and nothing is written over them.
+        if (file.exists()) file.renameTo(File(file.path + ".broken-" + System.currentTimeMillis()))
+        Saved()
+    })
     val saved: StateFlow<Saved> = state
     private val _other = MutableStateFlow(ReadingFile())
     /** The other device's own file, as it was last seen. */

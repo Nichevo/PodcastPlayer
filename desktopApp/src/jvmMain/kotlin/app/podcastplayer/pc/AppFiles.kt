@@ -57,6 +57,23 @@ object AppFiles {
 
     val isWindows: Boolean get() = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
 
+    /**
+     * Reads one of the app's own files. One that can't be read any more (the PC lost its power while it was written)
+     * is kept under another name, so nothing is written over it, and the copy from before the last update is taken.
+     */
+    fun <T> read(file: File, parse: (String) -> T): T? {
+        if (!file.exists()) return null
+        repeat(3) { i ->
+            // Another program can be holding it for a moment.
+            val text = try { file.readText() } catch (_: java.io.IOException) { Thread.sleep(150L * (i + 1)); return@repeat }
+            runCatching { parse(text) }.onSuccess { return it }
+            file.renameTo(File(file.path + ".broken-" + System.currentTimeMillis()))
+            return File(file.parentFile, "update-backups").listFiles().orEmpty().filter { it.isDirectory }.sortedByDescending { it.lastModified() }
+                .firstNotNullOfOrNull { old -> runCatching { parse(File(old, file.name).readText()) }.getOrNull() }
+        }
+        return null
+    }
+
     /** Writes through a temp file and a rename, so a reader never sees half a file. */
     fun writeAtomic(file: File, text: String) {
         file.parentFile?.mkdirs()
@@ -95,9 +112,7 @@ data class HelperConfig(
     val dropboxConnected: Boolean get() = dropboxAppKey.isNotBlank() && dropboxRefreshToken.isNotBlank()
 
     companion object {
-        fun load(): HelperConfig = runCatching {
-            PcFiles.json.decodeFromString(serializer(), AppFiles.configFile.readText())
-        }.getOrDefault(HelperConfig())
+        fun load(): HelperConfig = AppFiles.read(AppFiles.configFile) { PcFiles.json.decodeFromString(serializer(), it) } ?: HelperConfig()
 
         fun save(c: HelperConfig) = AppFiles.writeAtomic(AppFiles.configFile, PcFiles.json.encodeToString(serializer(), c))
     }

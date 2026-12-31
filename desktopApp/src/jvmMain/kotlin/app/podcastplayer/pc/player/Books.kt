@@ -135,7 +135,7 @@ class Books(private val finder: SeriesFinder = SeriesFinder()) {
     var server: () -> BookServerInfo? = { null }
 
     init {
-        saved = runCatching { SyncFiles.json.decodeFromString(Saved.serializer(), savedFile.readText()) }.getOrDefault(Saved())
+        saved = AppFiles.read(savedFile) { SyncFiles.json.decodeFromString(Saved.serializer(), it) } ?: Saved()
         if (saved.secret.isEmpty()) saved = saved.copy(secret = BookAuth.secret())
         cache = runCatching { SyncFiles.json.decodeFromString(CacheFile.serializer(), cacheFile.readText()) }.getOrDefault(CacheFile())
             .files.associateBy { File(it.folder, it.path).path }
@@ -218,6 +218,7 @@ class Books(private val finder: SeriesFinder = SeriesFinder()) {
                 val c = cache[f.path]
                 if (c != null && c.folder == folder && c.bytes == f.length() && c.modifiedAt == f.lastModified()) kept += c else fresh += folder to f
             }
+            kept += BookScan.keep(cache.values.filter { it.folder == folder }, found.unread, seen) { File(it.folder, it.path) }
         }
         // A drive that's off keeps its books on the page.
         kept += cache.values.filter { it.folder in missing }
@@ -232,7 +233,8 @@ class Books(private val finder: SeriesFinder = SeriesFinder()) {
             }
             jobs.forEachIndexed { i, job ->
                 _data.update { it.copy(scanning = "Reading ${i + 1} of ${jobs.size}") }
-                runCatching { job.get() }.getOrNull()?.let { kept += it }
+                // One that can't be read now keeps what was known, and is tried again next time.
+                (runCatching { job.get() }.getOrNull() ?: cache[fresh[i].second.path]?.takeIf { it.folder == fresh[i].first })?.let { kept += it }
                 // Show the first ones without waiting for a big library to be read.
                 if (i % 40 == 39 && mine == scanAsked) show(kept)
             }

@@ -15,12 +15,14 @@ import java.util.concurrent.TimeUnit
 
 /** Reads audiobook files with the ffprobe and ffmpeg that come with the app. Never changes them. */
 object BookScan {
-    class Found(val audio: List<File>, val locked: Int)
+    class Found(val audio: List<File>, val locked: Int, /** Folders that couldn't be looked in now: a drive that dropped out halfway. */ val unread: List<File> = emptyList())
 
     /** The audio files in [folder] and the folders in it, leaving out the folders in [skip]. */
     fun files(folder: File, skip: Set<String> = emptySet(), kinds: Set<String> = BookBuilder.AUDIO, lockedKinds: Set<String> = BookBuilder.LOCKED): Found {
         var locked = 0
+        val unread = ArrayList<File>()
         val audio = folder.walkTopDown()
+            .onFail { f, _ -> unread += f }
             .onEnter { !it.name.startsWith(".") && !it.name.startsWith("$") && (it == folder || it.path !in skip) }
             .filter { it.isFile && !it.name.startsWith(".") }
             .filter { f ->
@@ -28,8 +30,16 @@ object BookScan {
                 if (ext in lockedKinds) locked++
                 ext in kinds
             }.toList()
-        return Found(audio, locked)
+        if (gone(folder)) unread += folder
+        return Found(audio, locked, unread)
     }
+
+    /** It isn't there now, or nothing at all is in it: that's how a drive that isn't connected can look too. */
+    fun gone(folder: File): Boolean = !folder.isDirectory || folder.list().isNullOrEmpty()
+
+    /** What was [known] of a folder's files, where it couldn't be looked now: that's no reason to forget them. */
+    fun <T> keep(known: Collection<T>, unread: List<File>, seen: Set<String>, file: (T) -> File): List<T> =
+        if (unread.isEmpty()) emptyList() else known.filter { k -> file(k).let { f -> f.path !in seen && unread.any { f.startsWith(it) } } }
 
     /** What [file] says about itself, or null if it can't be read. [path] is its place below the chosen folder. */
     fun probe(file: File, path: String): ProbedFile? {
@@ -64,9 +74,12 @@ object BookScan {
 
     private val PICTURES = setOf("jpg", "jpeg", "png", "webp")
 
+    /** The pictures in a folder. */
+    fun pictures(folder: File): List<File> = folder.listFiles().orEmpty().filter { it.extension.lowercase() in PICTURES }
+
     /** Makes [big] (600 px) and [small] (240 px) from the picture in the book's file, or the one beside it. */
     fun cover(audio: File, big: File, small: File, lookBeside: Boolean = true): Boolean {
-        val beside = if (!lookBeside) null else audio.parentFile?.listFiles().orEmpty().filter { it.extension.lowercase() in PICTURES }
+        val beside = if (!lookBeside) null else audio.parentFile?.let(::pictures).orEmpty()
             .minByOrNull { f -> listOf("cover", "folder", "front").indexOf(f.nameWithoutExtension.lowercase()).let { if (it < 0) 9 else it } }
         return listOfNotNull(audio, beside).any { from ->
             val a = File(big.path + ".part")

@@ -89,6 +89,8 @@ data class MusicPc(
     /** Playing on the PC. */
     val plays: Map<String, SongPlays> = emptyMap(),
     val days: List<MusicDay> = emptyList(),
+    /** Songs whose tags were changed, from the id they had to the one they have: see [SongMoves]. */
+    val moved: Map<String, String> = emptyMap(),
 ) {
     fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)
 
