@@ -746,6 +746,7 @@ fun BookBar(desk: BookDesk, now: BookNow) {
         BookStars(desk, b.id, 19)
         OutlinedButton(onClick = { player.bookmark(); desk.syncSoon() }) { Text("Bookmark") }
         PlayOnButton()
+        VolumeControl()
         MiniButton()
         TextButton(onClick = { player.close() }) { Text("✕") }
     }

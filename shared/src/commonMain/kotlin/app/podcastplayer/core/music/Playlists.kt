@@ -105,7 +105,13 @@ data class SongRule(
 
     fun toggle(f: SongFacet, key: String): SongRule {
         val on = picked[f].orEmpty()
-        val now = if (f == SongFacet.GENRE) toggleGenre(on, key) else if (key in on) on - key else on + key
+        val now = when {
+            f == SongFacet.GENRE -> toggleGenre(on, key)
+            key in on -> on - key
+            // Any stars, or only some numbers of them: not both.
+            f == SongFacet.STARRED -> if (key == STARRED) setOf(key) else on - STARRED + key
+            else -> on + key
+        }
         return copy(picked = if (now.isEmpty()) picked - f else picked + (f to now))
     }
 

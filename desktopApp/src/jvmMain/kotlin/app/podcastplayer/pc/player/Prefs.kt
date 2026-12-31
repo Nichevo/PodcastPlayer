@@ -102,12 +102,17 @@ data class PlayerPrefs(
     val musicJoin: Join = Join.NONE,
     /** Split songs into vocals, drums, bass and the rest without being asked. */
     val songParts: Boolean = true,
+    /** All songs, not only the ones that are played, have stars or are in a playlist. */
+    val songPartsAll: Boolean = false,
     /** Ask LRCLIB for lyrics that aren't in the files. */
     val lyrics: Boolean = true,
     /** Under each episode in New and Up Next: a line or two on what it's about. */
     val showAbout: Boolean = true,
     /** The keyboard's play, next and previous keys work while another program is in front. */
     val mediaKeys: Boolean = true,
+    /** How loud this app is, 0 to 1. */
+    val volume: Float = 1f,
+    val muted: Boolean = false,
     /** The small player that stays on top, and where on the screen it was put. */
     val miniPlayer: Boolean = false,
     val miniX: Int? = null,

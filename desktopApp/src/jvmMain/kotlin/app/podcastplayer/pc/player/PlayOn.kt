@@ -3,10 +3,12 @@ package app.podcastplayer.pc.player
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.SourceDataLine
+import kotlin.math.roundToInt
 
 /** Where the finished sound goes: 16-bit stereo at [AudioEngine.RATE]. One is opened for every start, and never used again after [close]. */
 interface SoundOut {
@@ -14,6 +16,8 @@ interface SoundOut {
     val frames: Long
     /** What went wrong, for people, if this output broke off. */
     val problem: String? get() = null
+    /** It can stop for good without saying so, and then has to be opened again. */
+    val canStick: Boolean get() = false
     /** Waits when enough is on its way already. */
     fun write(buf: ByteArray, at: Int, size: Int)
     /** Waits until all of it was heard. */
@@ -31,7 +35,15 @@ class PcOut(bufferMs: Int) : SoundOut {
         AudioSystem.getSourceDataLine(format).apply { open(format, AudioEngine.RATE * bufferMs / 1000 * 4); start() }
     }
     override val frames: Long get() = line.longFramePosition
-    override fun write(buf: ByteArray, at: Int, size: Int) { line.write(buf, at, size) }
+    override val canStick get() = true
+    private var gain = PcVolume.level.value.gain
+    override fun write(buf: ByteArray, at: Int, size: Int) {
+        // Here and not earlier: HomePods have a loudness of their own.
+        val to = PcVolume.level.value.gain
+        PcVolume.apply(buf, at, size, gain, to)
+        gain = to
+        line.write(buf, at, size)
+    }
     override fun drain() = line.drain()
     override fun close() { runCatching { line.stop(); line.flush(); line.close() } }
 }
@@ -45,7 +57,12 @@ data class PlayOnState(
     val problem: String? = null,
     /** How loud each one is, 0 to 100, as far as it's known: only while they're connected. */
     val volumes: Map<String, Int> = emptyMap(),
-)
+    /** They've been picked and are being connected, which can take a while. */
+    val connecting: Boolean = false,
+) {
+    /** The loudest of them, 0 to 1: where one slider for all of them stands. Null while it isn't known. */
+    val loudest: Float? get() = volumes.filterKeys { it in chosen }.values.maxOrNull()?.let { it / 100f }
+}
 
 /**
  * What podcasts, audiobooks and music play on: this PC, or one or more HomePods. HomePods are only used once they've
@@ -56,7 +73,19 @@ class PlayOn(private val homePods: HomePods, known: List<String> = emptyList(), 
     val state: StateFlow<PlayOnState> = _state
     private val movers = CopyOnWriteArrayList<() -> Unit>()
 
-    init { homePods.onVolumes = { v -> _state.update { if (it.chosen.isEmpty()) it else it.copy(volumes = v) } } }
+    /** When each volume was last changed here: for a moment after that, what the sender says can be older. */
+    private val changed = ConcurrentHashMap<String, Long>()
+    /** How loud each one is next to the loudest, so moving them together to 0 and back keeps it. */
+    private var balance: Map<String, Float>? = null
+    private var beforeMute = 0f
+
+    init {
+        homePods.onVolumes = { v ->
+            _state.update { s ->
+                if (s.chosen.isEmpty()) s else s.copy(volumes = v.mapValues { (n, to) -> s.volumes[n]?.takeIf { System.nanoTime() - (changed[n] ?: return@mapValues to) < SETTLE_NS } ?: to })
+            }
+        }
+    }
 
     /** The program that talks to HomePods is there. */
     val available: Boolean get() = homePods.available
@@ -66,12 +95,16 @@ class PlayOn(private val homePods: HomePods, known: List<String> = emptyList(), 
 
     fun open(bufferMs: Int): SoundOut {
         val on = _state.value.chosen
-        return if (on.isEmpty()) PcOut(bufferMs) else homePods.open(on, _state.value.homePods)
+        if (on.isEmpty()) return PcOut(bufferMs)
+        _state.update { it.copy(connecting = it.volumes.isEmpty()) }
+        try { return homePods.open(on, _state.value.homePods) } finally { _state.update { it.copy(connecting = false) } }
     }
 
     /** Picks these HomePods, or this PC when there are none. */
     fun choose(names: List<String>) {
         if (names == _state.value.chosen) return
+        changed.clear()
+        balance = null
         _state.update { it.copy(chosen = names, volumes = emptyMap(), problem = null) }
         movers.forEach { it() }
         // After the players: they have let go of the HomePods by now.
@@ -79,6 +112,26 @@ class PlayOn(private val homePods: HomePods, known: List<String> = emptyList(), 
     }
 
     fun volume(name: String, to: Int) {
+        balance = null
+        set(name, to)
+    }
+
+    /** All that play, 0 to 1: the loudest one gets there, and the others keep their share of it. */
+    fun volume(to: Float) {
+        val s = _state.value
+        val top = s.loudest ?: return
+        val share = balance ?: s.chosen.associateWith { n -> if (top == 0f) 1f else s.volumes[n]?.let { it / 100f / top } ?: 1f }.also { balance = it }
+        share.forEach { (n, part) -> set(n, (to.coerceIn(0f, 1f) * part * 100).roundToInt()) }
+    }
+
+    /** Silence, or as loud as before it. */
+    fun mute() {
+        val now = _state.value.loudest ?: return
+        if (now > 0f) { beforeMute = now; volume(0f) } else volume(if (beforeMute > 0f) beforeMute else 0.2f)
+    }
+
+    private fun set(name: String, to: Int) {
+        changed[name] = System.nanoTime()
         _state.update { it.copy(volumes = it.volumes + (name to to)) }
         homePods.volume(name, to)
     }
@@ -107,6 +160,8 @@ class PlayOn(private val homePods: HomePods, known: List<String> = emptyList(), 
     fun close() = homePods.close()
 
     companion object {
+        private const val SETTLE_NS = 1_500_000_000L
+
         /** The app's own. */
         val app: PlayOn by lazy { PlayOn(HomePods(), Prefs.value.homePods) { found -> Prefs.change { it.copy(homePods = found) } } }
     }

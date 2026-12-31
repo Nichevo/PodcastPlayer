@@ -101,13 +101,16 @@ object SongBuilder {
         // Without an album artist, songs of one album are the ones in one folder: on a mixed album each has its own artist.
         val albumId = if (album.isBlank()) id else ExportManifest.hash("album\n" + album.lowercase() + "\n" + albumArtist.lowercase().ifBlank { home.joinToString("/").ifBlank { artist }.lowercase() })
         return Song(
-            id = id, title = title, artist = artist, album = album, albumArtist = albumArtist,
+            id = id, title = plain(title), artist = plain(artist), album = plain(album), albumArtist = plain(albumArtist),
             genres = tag("genre")?.let(Genres::split).orEmpty(),
             year = tag("originalyear", "originaldate", "date", "year", "tyer")?.let { Regex("""\b(1[89]\d\d|20\d\d)""").find(it) }?.value?.toIntOrNull(),
             disc = disc, track = track, durationMs = durationMs, bytes = bytes, addedAt = addedAt, albumId = albumId, gainDb = gain(tags),
             bpm = tag("bpm", "tbpm", "tbp", "tmpo")?.replace(',', '.')?.toDoubleOrNull()?.takeIf { it in Tempo.RANGE },
         )
     }
+
+    /** Some programs wrote a web page's "&amp;" into the tags. The id goes by what's in the file, so it doesn't change. */
+    private fun plain(s: String): String = if ('&' !in s) s else s.replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 
     private fun number(s: String?): Int? = s?.substringBefore('/')?.trim()?.toIntOrNull()?.takeIf { it in 1..999 }
 

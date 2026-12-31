@@ -71,6 +71,9 @@ class StarsAndEqTest {
         assertEquals("5 stars or 4 stars", best.label)
         assertEquals(best, SyncFiles.json.decodeFromString(SongRule.serializer(), SyncFiles.json.encodeToString(SongRule.serializer(), best)))
         assertEquals(listOf("Any stars" to 3, "★★★★★" to 1, "★★★★" to 1, "★★" to 1), best.options(songs.values.toList(), plays, 100).getValue(SongFacet.STARRED).map { it.label to it.count })
+        // Any stars, or some numbers of them: ticking one takes the other off.
+        assertEquals(setOf("5"), SongRule().toggle(SongFacet.STARRED, SongRule.STARRED).toggle(SongFacet.STARRED, "5").picked[SongFacet.STARRED])
+        assertEquals(setOf(SongRule.STARRED), best.toggle(SongFacet.STARRED, SongRule.STARRED).picked[SongFacet.STARRED])
         // An older app sends them back without the numbers.
         val old = s.copy(stars = s.stars.mapValues { it.value.copy(stars = 0) })
         assertEquals(s.given, old.with(s).given)

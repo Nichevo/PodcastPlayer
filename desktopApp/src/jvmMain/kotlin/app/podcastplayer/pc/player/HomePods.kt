@@ -22,6 +22,7 @@ import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URI
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -105,8 +106,13 @@ class HomePods(private val program: () -> File? = { find() }, private val launch
     /** Lets go of the HomePods: they're as loud as before, and free for others. */
     fun release() = later { volumes.clear(); current = -1; link?.call("POST", "/v1/stop") }
 
-    fun volume(name: String, to: Int) = later {
-        val v = to.coerceIn(0, 100)
+    /** Volumes that still have to be sent. A slider moves faster than HomePods follow: only its last place counts. */
+    private val wanted = ConcurrentHashMap<String, Int>()
+
+    fun volume(name: String, to: Int) { if (wanted.put(name, to.coerceIn(0, 100)) == null) later { sendVolume(name) } }
+
+    private fun sendVolume(name: String) {
+        val v = wanted.remove(name) ?: return
         volumes[name] = v
         link?.call("POST", "/v1/volume", buildJsonObject { put("device", name); put("volume", v) })
     }

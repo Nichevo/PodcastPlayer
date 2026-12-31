@@ -37,6 +37,7 @@ fun PlayOnButton(on: PlayOn = PlayOn.app) {
         BarChoice(
             when {
                 s.chosen.isEmpty() -> "Play on"
+                s.connecting -> "Connecting…"
                 s.chosen.size == 1 -> s.chosen.single()
                 s.chosen.size == s.homePods.size -> "All HomePods"
                 else -> "${s.chosen.size} HomePods"

@@ -1278,6 +1278,7 @@ private fun PlayerBar(now: NowPlaying, player: Player, clipper: Clipper) {
         Spacer(Modifier.width(8.dp))
         OutlinedButton(enabled = e != null, onClick = { player.markPlayedAndNext() }) { Text("Played ✓") }
         PlayOnButton()
+        VolumeControl()
         MiniButton()
     }
 }

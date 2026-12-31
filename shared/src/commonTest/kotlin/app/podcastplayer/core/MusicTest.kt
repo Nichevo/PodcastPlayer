@@ -39,6 +39,13 @@ class MusicTest {
     private fun song(path: String, vararg tags: Pair<String, String>, ms: Long = 200_000, added: Long = 0) = SongBuilder.build(path, tags.toMap(), ms, 1, added)
 
     @Test
+    fun marksFromAWebPageAreRead() {
+        val s = song("a.mp3", "title" to "Salt &amp; Smoke", "artist" to "Finch & Vane", "album" to "It&#39;s &quot;Late&quot;")
+        assertEquals(listOf("Salt & Smoke", "Finch & Vane", "It's \"Late\""), listOf(s.title, s.artist, s.album))
+        assertEquals("&lt;", song("a.mp3", "title" to "&amp;lt;").title)
+    }
+
+    @Test
     fun tagsMakeASong() {
         val s = song("x/y.mp3", "title" to "Paper Lanterns", "artist" to "The Low Tides", "album" to "Harbour Songs", "genre" to "Indie; Folk", "date" to "2019-05-03", "track" to "3/12", "disc" to "1/2", "replaygain_track_gain" to "-7.50 dB")
         assertEquals(listOf("Paper Lanterns", "The Low Tides", "Harbour Songs"), listOf(s.title, s.artist, s.album))

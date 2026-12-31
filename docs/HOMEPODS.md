@@ -6,6 +6,8 @@ What this branch adds, and what is left to do.
 
 - `PlayOn.kt` picks the output (this PC or HomePods), `HomePods.kt` talks to the sender, `PlayOnScreens.kt` is the menu.
   `AudioEngine.kt` writes to a `SoundOut` in place of the sound card's line.
+- The app's volume (`PcVolume`) is applied in `PcOut`, and the check for a sound card that stands still (`AudioEngine.watch`) is only for
+  outputs with `canStick`. HomePods have their own volume and their own errors.
 - `PlayOnTest.kt` runs against a pretend sender. The app itself has **not** played to a real HomePod yet.
 - The sender on its own has: a 10-second tone on one HomePod mini, and one on three together that sounded in time.
 - Untested on real HomePods: pause, jumps, speed, volume, keeping the connection between those, and long playback.

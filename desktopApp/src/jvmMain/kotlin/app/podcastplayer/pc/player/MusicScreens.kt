@@ -160,6 +160,7 @@ class MusicDesk(val music: Music, val words: SongWords, val parts: SongParts, va
     /** Making a playlist by beat; and the songs that are there twice. */
     var beatShown by mutableStateOf(false)
     var twiceShown by mutableStateOf(false)
+    var removedShown by mutableStateOf(false)
     /** The list of a playlist that's sorted by a column for now; null is its own order. */
     var listOrder by mutableStateOf<SongRule?>(null)
     /** The playlist that fills itself whose filters are being changed on the Songs page. */
@@ -173,7 +174,7 @@ class MusicDesk(val music: Music, val words: SongWords, val parts: SongParts, va
     val songList = LazyListState()
     val playlistList = LazyListState()
 
-    fun tab(t: MusicTab) { chosen = emptySet(); queueShown = false; soundShown = false; lyricsShown = false; twiceShown = false; Prefs.change { it.copy(musicTab = t) } }
+    fun tab(t: MusicTab) { chosen = emptySet(); queueShown = false; soundShown = false; lyricsShown = false; twiceShown = false; removedShown = false; Prefs.change { it.copy(musicTab = t) } }
 
     fun star(ids: List<String>, stars: Int) {
         val was = ids.associateWith { music.data.value.given[it] ?: 0 }.filterValues { it != stars }
@@ -279,8 +280,20 @@ class MusicDesk(val music: Music, val words: SongWords, val parts: SongParts, va
                 if (s.under.isNotBlank()) add(ContextMenuItem("More by ${s.under}") { query = ""; artist = BookText.plain(s.under); tab(MusicTab.ARTISTS) })
                 add(ContextMenuItem("Open its folder") { runCatching { music.file(s.id)?.parentFile?.let { java.awt.Desktop.getDesktop().open(it) } } })
             }
+            add(ContextMenuItem(if (many) "Remove these ${ids.size} from my music" else "Remove from my music") { takeOff(ids) })
         }
     }
+
+    /** Off the list of music. The files stay where they are. */
+    fun takeOff(ids: List<String>) {
+        music.remove(ids)
+        player.drop(ids.toSet())
+        chosen = emptySet()
+        syncSoon()
+        say("${songs(ids.size)} removed. The files stay.") { putBack(ids) }
+    }
+
+    fun putBack(ids: List<String>) { music.remove(ids, on = false); syncSoon() }
 
     fun takeOut(p: Playlist, ids: List<String>) {
         val was = p.songs
@@ -343,7 +356,7 @@ fun MusicPage(desk: MusicDesk) {
                     DropdownMenu(newMenu, onDismissRequest = { newMenu = false }) {
                         DropdownMenuItem(text = { Text("Pick the songs myself") }, onClick = { newMenu = false; desk.newPlaylist() })
                         DropdownMenuItem(text = { Text("One that fills itself, by filters") }, onClick = { newMenu = false; desk.tab(MusicTab.SONGS); desk.say("Tick filters on the right, then \"Save as a playlist\".") })
-                        DropdownMenuItem(text = { Text("By beat, for a walk or a run") }, onClick = { newMenu = false; desk.beatShown = true; desk.twiceShown = false; desk.foldersShown = false; desk.betweenShown = false })
+                        DropdownMenuItem(text = { Text("By beat, for a walk or a run") }, onClick = { newMenu = false; desk.beatShown = true; desk.twiceShown = false; desk.removedShown = false; desk.foldersShown = false; desk.betweenShown = false })
                         DropdownMenuItem(text = { Text("Import a Spotify list (.csv)") }, onClick = {
                             newMenu = false
                             scope.launch {
@@ -385,10 +398,17 @@ fun MusicPage(desk: MusicDesk) {
                 color = Quiet, fontSize = 13.sp,
             )
             val twice by produceState(0, d.files, d.hidden, d.apart, d.byId.keys) { value = withContext(Dispatchers.Default) { d.twice.size } }
-            if (twice > 0 || d.hidden.isNotEmpty()) Text(
-                if (twice > 0) "${songs(twice)} you have more than once" else "Hidden copies ${"%,d".format(d.hidden.size)}", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                modifier = Modifier.clickable { desk.twiceShown = !desk.twiceShown; desk.beatShown = false; desk.foldersShown = false; desk.betweenShown = false }.padding(vertical = 2.dp),
-            )
+            fun open(twice: Boolean, removed: Boolean) { desk.twiceShown = twice; desk.removedShown = removed; desk.beatShown = false; desk.foldersShown = false; desk.betweenShown = false }
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                if (twice > 0 || d.hidden.isNotEmpty()) Text(
+                    if (twice > 0) "${songs(twice)} you have more than once" else "Hidden copies ${"%,d".format(d.hidden.size)}", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clickable { open(twice = !desk.twiceShown, removed = false) }.padding(vertical = 2.dp),
+                )
+                if (d.removed.isNotEmpty()) Text(
+                    "Removed ${"%,d".format(d.removed.size)}", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clickable { open(twice = false, removed = !desk.removedShown) }.padding(vertical = 2.dp),
+                )
+            }
             if (desk.beatShown) BeatPanel(desk, d) { desk.beatShown = false }
             if (desk.foldersShown || from == 0) MusicFolders(desk, d, prefs) { desk.foldersShown = false }
             if (desk.betweenShown) BetweenPanel(desk, d, prefs) { desk.betweenShown = false }
@@ -400,20 +420,12 @@ fun MusicPage(desk: MusicDesk) {
                 Pill("♪ Between podcasts" + if (d.between.on) ": on" else "", desk.betweenShown) { desk.betweenShown = !desk.betweenShown; desk.foldersShown = false }
             }
             if (desk.twiceShown) { TwicePage(desk, d, Modifier.weight(1f)) { desk.twiceShown = false }; return@Column }
+            if (desk.removedShown) { RemovedPage(desk, d, Modifier.weight(1f)) { desk.removedShown = false }; return@Column }
             if (tab == MusicTab.SONGS && d.songs.isNotEmpty()) Row(Modifier.padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val only = rule.picked[SongFacet.STARRED].orEmpty().isNotEmpty()
                 fun show(starred: Boolean) = Prefs.change { p -> p.copy(musicView = p.musicView.let { it.copy(picked = if (starred) it.picked + (SongFacet.STARRED to setOf(SongRule.STARRED)) else it.picked - SongFacet.STARRED) }) }
                 Pill("All", !only) { show(false) }
                 Pill("★ Starred ${"%,d".format(d.starred.count { it in d.byId })}", only) { show(true) }
-                // With how many: any of the ones that are on.
-                if (only) (5 downTo 1).forEach { n ->
-                    val on = rule.picked[SongFacet.STARRED].orEmpty()
-                    val count = remember(d.given, d.byId) { d.given.count { it.value == n && it.key in d.byId } }
-                    if (count > 0 || "$n" in on) Pill("★".repeat(n) + " ${"%,d".format(count)}", "$n" in on) {
-                        val now = (if ("$n" in on) on - "$n" else on + "$n") - SongRule.STARRED
-                        Prefs.change { p -> p.copy(musicView = p.musicView.copy(picked = p.musicView.picked + (SongFacet.STARRED to now.ifEmpty { setOf(SongRule.STARRED) }))) }
-                    }
-                }
             }
             // A search on the playlists looks through all the music: a playlist is found by its songs, not kept from them.
             val found = desk.query.isNotBlank()
@@ -487,7 +499,7 @@ fun MusicPage(desk: MusicDesk) {
             desk.soundShown -> SoundPane(desk, prefs)
             desk.lyricsShown && now.song != null -> now.song?.let { LyricsPane(desk, it, now) }
             desk.queueShown && now.song != null -> QueuePane(desk, d, now)
-            desk.twiceShown || desk.beatShown -> {}
+            desk.twiceShown || desk.removedShown || desk.beatShown -> {}
             tab == MusicTab.SONGS -> if (d.songs.isNotEmpty()) SongFilters(desk, d, rule, nowMs)
             tab == MusicTab.PLAYLISTS -> if (playlist != null) key(playlist.id) { PlaylistPane(desk, d, playlist) }
             tab == MusicTab.ALBUMS -> remember(d.songs, desk.album) { Songs.albums(d.songs.filter { it.albumId == desk.album }).firstOrNull() }?.let { a ->
@@ -684,6 +696,7 @@ private fun ChosenSongs(desk: MusicDesk, d: MusicData, shown: List<Song>, inList
             }
             OutlinedButton(onClick = { desk.takeOut(inList, ids) }) { Text("Take out") }
         }
+        OutlinedButton(onClick = { desk.takeOff(ids) }) { Text("Remove from my music") }
         if (list.size < shown.size) TextButton(onClick = { desk.chosen = shown.mapTo(HashSet()) { it.id } }) { Text("Pick all ${"%,d".format(shown.size)}") }
         TextButton(onClick = { desk.chosen = emptySet() }) { Text("Pick none") }
     }
@@ -969,6 +982,7 @@ private fun groupMenu(desk: MusicDesk, d: MusicData, list: List<Song>): List<Pai
         "Add to a playlist" to { desk.adding = ids },
         desk.sendItem(ids, d),
         "Never in random mixes" to { desk.music.setNever(ids, true); desk.say("${songs(ids.size)} left out of random mixes") { desk.music.setNever(ids, false) } },
+        "Remove from my music" to { desk.takeOff(ids) },
     )
 }
 
@@ -1129,9 +1143,9 @@ private fun SongFilters(desk: MusicDesk, d: MusicData, rule: SongRule, nowMs: Lo
         Text("Filters", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         if (rule.filtering || rule.limit != null) Text("Clear all", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.clickable { change(rule.copy(picked = emptyMap(), limit = null)); desk.query = "" })
     }
-    options.forEach { (f, list) ->
-        // The stars have their own place above the songs.
-        if (list.isEmpty() || f == SongFacet.STARRED) return@forEach
+    // The stars first: they're what one looks for most.
+    options.entries.sortedBy { it.key != SongFacet.STARRED }.forEach { (f, list) ->
+        if (list.isEmpty()) return@forEach
         Text(f.label, color = Indigo, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
         val inside = list.filter { it.under != null }.groupBy { it.under }
         val tops = list.filter { it.under == null }
@@ -1363,6 +1377,7 @@ fun MusicBar(desk: MusicDesk, now: MusicNow, auto: AutoPause, onSound: () -> Uni
         BarChoice("Lyrics", desk.lyricsShown, onLyrics)
         BarChoice("Queue", desk.queueShown, onQueue)
         PlayOnButton()
+        VolumeControl()
         MiniButton()
         if (!between) TextButton(onClick = { player.close() }) { Text("✕") }
     }

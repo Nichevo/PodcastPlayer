@@ -150,6 +150,22 @@ class PlayOnTest {
         assertTrue(on.state.value.volumes.isEmpty())
     }
 
+    @Test fun oneSliderMovesThemTogetherAndKeepsTheirBalance() {
+        on.choose(listOf("A", "B"))
+        on.volume(0.9f)
+        assertTrue(on.state.value.volumes.isEmpty(), "not before it's known how loud they are")
+        on.open(1_000)
+        until("connected") { on.state.value.volumes.isNotEmpty() }
+        on.volume("A", 40); on.volume("B", 20)
+        on.volume(0.6f)
+        assertEquals(mapOf("A" to 60, "B" to 30), on.state.value.volumes)
+        on.mute()
+        assertEquals(0f, on.state.value.loudest)
+        on.mute()
+        assertEquals(mapOf("A" to 60, "B" to 30), on.state.value.volumes)
+        until("they're told") { pretend.calls.filter { it.startsWith("volume") }.takeLast(2).toSet() == setOf("""volume {"device":"A","volume":60}""", """volume {"device":"B","volume":30}""") }
+    }
+
     @Test fun onlyHomePodsAreFoundAndTheyAreRemembered() {
         var kept = emptyList<String>()
         val fresh = PlayOn(homePods) { kept = it }
