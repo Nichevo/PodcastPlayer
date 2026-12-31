@@ -113,6 +113,8 @@ data class PlayerPrefs(
     val miniX: Int? = null,
     val miniY: Int? = null,
     val autoPause: AutoPausePrefs = AutoPausePrefs(),
+    /** HomePods that were found at home, by name. */
+    val homePods: List<String> = emptyList(),
 ) {
     /** How many Up Next episodes get an offline copy (and so their sound and voices measured). */
     val upNextKept: Int get() = keepUpNext ?: if (offlineKeep < 5) offlineKeep else ALL
