@@ -102,6 +102,17 @@ class PlayOnTest {
         until("the loudness is known") { on.state.value.volumes == mapOf("A" to 58) }
     }
 
+    /** The real sender says so 1.5 seconds before it's heard. */
+    @Test fun playingIsNotHeardYet() {
+        on.choose(listOf("A"))
+        val out = on.open(1_000)
+        out.write(second(), 0, second().size)
+        pretend.state = "playing"
+        repeat(40) { assertEquals(0, out.frames); Thread.sleep(10) }
+        pretend.heard = 5_000
+        until("it's heard") { out.frames >= 5_000L }
+    }
+
     @Test fun itWaitsWhenEnoughIsOnItsWay() {
         on.choose(listOf("A"))
         val out = on.open(1_000)

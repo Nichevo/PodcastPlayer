@@ -10,7 +10,7 @@ What this branch adds, and what is left to do.
   outputs with `canStick`. HomePods have their own volume and their own errors.
 - `BothOut.kt` plays on this PC as well: the HomePods lead, and the PC follows what the sender says was heard, by playing up to 0.3 %
   faster or slower. `pcLaterMs` in the settings is set by ear. `BothOutTest.kt` checks it with clocks that run apart.
-- `PlayOnTest.kt` runs against a pretend sender. The app itself has **not** played to a real HomePod yet.
+- `PlayOnTest.kt` runs against a pretend sender. The app has played to three real HomePods, with this PC along too.
 - The sender on its own has: a 10-second tone on one HomePod mini, and one on three together that sounded in time.
 - Untested on real HomePods: pause, jumps, speed, volume, keeping the connection between those, and long playback.
 
@@ -54,6 +54,7 @@ Errors are `{"error","code"}`: 400, 403, 404, or 409 with `not_connected`, `repl
 | `POST /v1/volume` | `{"device","volume"}`, 0 to 100. Put back when they're let go. |
 | `POST /v1/offset` | `{"device","offset_ms"}`, -500 to 500 |
 
+`state` is already `playing` in the 1.5 seconds before anything is heard; only `frames_heard` tells when it is.
 Sound starts about 1.5 seconds after the first 0.4 seconds have arrived. `frames_heard` is worked out from the clock; HomePods don't
 report it. After 120 seconds without sound the speakers are let go, and `play` connects them again.
 
