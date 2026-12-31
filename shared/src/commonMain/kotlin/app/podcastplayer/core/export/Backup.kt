@@ -72,13 +72,16 @@ data class EpisodePlace(
     val lastPlayedAt: Long? = null,
     val positionMs: Long = 0,
     val favourite: Boolean = false,
+    /** 1 to 5; 0 in a backup from before there were five. */
+    val stars: Int = 0,
 ) {
+    val given: Int get() = if (stars > 0) stars else if (favourite) 5 else 0
     private val touched get() = played || positionMs > 0 || lastPlayedAt != null
     private val at get() = maxOf(playedAt ?: 0, lastPlayedAt ?: 0)
 
-    /** The later of the two; a star on either stays. */
+    /** The later of the two; stars on either stay. */
     fun with(other: EpisodePlace): EpisodePlace =
-        (if (other.touched && (!touched || other.at > at)) other else this).copy(favourite = favourite || other.favourite)
+        (if (other.touched && (!touched || other.at > at)) other else this).copy(favourite = favourite || other.favourite, stars = if (given > 0) given else other.given)
 }
 
 /** An episode in Up Next or a playlist; [episode] is its place in [PhoneBackup.episodes]. */

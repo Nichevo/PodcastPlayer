@@ -153,7 +153,7 @@ def answer(title, text, shot):
 
 def file_windows():
     books = os.path.join(WORK, "Books here"); os.makedirs(books)
-    picture("library", click=(100, 293))
+    picture("library", click=(100, 337))
     for go in ("\x1b", books):  # Esc first: the app has to go on as before.
         at = big_button(); check("there is a button to add a folder", at is not None)
         began = time.time(); click(*at)
@@ -187,6 +187,55 @@ def other_sounds():
     check("Windows tells which programs make a sound", "deaf=false" in said and "deaf=true" not in said)
 
 
+# Presses pause, next, previous and play the way the controls next to the volume do. A player of Windows' own is put next
+# to the app: if Windows doesn't list that one either, this machine has no media controls to try.
+CONTROLS = r"""
+$ProgressPreference = 'SilentlyContinue'
+Get-Service NPSM* | % { "service $($_.Name) $($_.Status)" }
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$as = ([System.WindowsRuntimeSystemExtensions].GetMethods() | ? { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Wait-For($op, $type) { $t = $as.MakeGenericMethod($type).Invoke($null, @($op)); [void]$t.Wait(10000); $t.Result }
+$kind = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
+$player = [Windows.Media.Playback.MediaPlayer, Windows.Media.Playback, ContentType = WindowsRuntime]::new()
+$player.CommandManager.IsEnabled = $false
+$own = $player.SystemMediaTransportControls
+$own.IsPlayEnabled = $true; $own.IsPauseEnabled = $true; $own.IsEnabled = $true
+$own.DisplayUpdater.Type = 'Music'; $own.DisplayUpdater.MusicProperties.Title = 'Windows own'; $own.DisplayUpdater.Update()
+$own.PlaybackStatus = 'Playing'
+Start-Sleep 3
+$m = Wait-For ($kind::RequestAsync()) $kind
+"manager $($m -ne $null)"
+foreach ($s in $m.GetSessions()) {
+  "session $($s.SourceAppUserModelId) $($s.GetPlaybackInfo().PlaybackStatus)"
+  if ($s.SourceAppUserModelId -notmatch 'PodcastPlayer') { continue }
+  foreach ($do in 'TryPauseAsync', 'TrySkipNextAsync', 'TrySkipPreviousAsync', 'TryPlayAsync') { "$do $(Wait-For ($s.$do()) ([bool]))"; Start-Sleep -Milliseconds 1500 }
+}
+"""
+
+
+def media_keys():
+    """Presses play, next and previous: on the keyboard, and through Windows' own media controls."""
+    out = os.path.join(WORK, "keys.txt")
+    said = lambda: open(out, encoding="utf-8").read() if os.path.exists(out) else ""
+    came = lambda: (said().split("\n") + ["", ""])[1].split()
+    trial = subprocess.Popen([os.path.join(APP, "PodcastPlayer.exe"), "--media-keys-trial", out])
+    wait("the media keys", lambda: "problem" in said(), 60)
+    time.sleep(3); print(said())
+    check("Windows takes what's playing", "ready true" in said() and "no problem" in said())
+    all_four = ["PAUSE", "NEXT", "PREVIOUS", "PLAY"]
+    for k in (0xB3, 0xB0, 0xB1, 0xB3):
+        user32.keybd_event(k, 0, 1, 0); user32.keybd_event(k, 0, 3, 0); time.sleep(1.5)
+    keyboard = came()
+    # Which program gets a key is up to Windows' desktop, and a server's may not hand them out at all. So this is said, not demanded.
+    print("The keyboard's keys " + ("arrive" if keyboard == all_four else f"don't all arrive on this machine: {keyboard}"), flush=True)
+    r = subprocess.run(["powershell", "-NoProfile", "-EncodedCommand", base64.b64encode(CONTROLS.encode("utf-16-le")).decode()], capture_output=True, text=True, timeout=60)
+    print(r.stdout, r.stderr[-1500:], flush=True); time.sleep(1)
+    if "manager True" in r.stdout and "session " not in r.stdout:
+        print("This machine lists no media at all, not Windows' own player either: the presses can't be tried here", flush=True)
+    else: check("the presses arrive", came()[len(keyboard):] == all_four)
+    trial.kill()
+
+
 def has(name): return os.path.exists(os.path.join(APP, name))
 def log(): return open(os.path.join(DATA, "update.log"), encoding="utf-8", errors="replace").read()
 def tidy(): return not os.listdir(os.path.join(DATA, "updates")) and not os.path.exists(APP + "-new")
@@ -217,6 +266,7 @@ time.sleep(4)
 picture("menu"); picture("settings", click=(100, 585))
 file_windows()
 other_sounds()
+media_keys()
 stop()
 
 for name, slow in (("ONE", 0), ("TWO", 6000)):

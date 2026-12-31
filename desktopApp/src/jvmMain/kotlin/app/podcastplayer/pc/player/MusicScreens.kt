@@ -170,12 +170,12 @@ class MusicDesk(val music: Music, val words: SongWords, val player: MusicPlayer,
 
     fun tab(t: MusicTab) { chosen = emptySet(); queueShown = false; soundShown = false; lyricsShown = false; Prefs.change { it.copy(musicTab = t) } }
 
-    fun star(ids: List<String>, on: Boolean) {
-        val some = ids.filter { (it in music.data.value.starred) != on }
-        if (some.isEmpty()) return
-        music.star(some, on)
+    fun star(ids: List<String>, stars: Int) {
+        val was = ids.associateWith { music.data.value.given[it] ?: 0 }.filterValues { it != stars }
+        if (was.isEmpty()) return
+        music.star(was.mapValues { stars })
         syncSoon()
-        if (some.size > 1) say(if (on) "${songs(some.size)} got a star" else "${songs(some.size)} lost their star") { music.star(some, !on); syncSoon() }
+        if (was.size > 1) say(if (stars > 0) "${songs(was.size)} got ${if (stars == 1) "1 star" else "$stars stars"}" else "${songs(was.size)} lost their stars") { music.star(was); syncSoon() }
     }
 
     fun say(what: String, undo: (() -> Unit)? = null) { said = what to undo }
@@ -247,8 +247,7 @@ class MusicDesk(val music: Music, val words: SongWords, val player: MusicPlayer,
             add(ContextMenuItem("Add to a playlist") { adding = ids })
             add(ContextMenuItem("Play after the current podcast") { afterPodcast(ids) })
             sendItem(ids, d)?.let { (label, act) -> add(ContextMenuItem(label, act)) }
-            val starred = ids.all { it in d.starred }
-            add(ContextMenuItem(if (starred) "Take the star off" else "Give it a star".takeIf { !many } ?: "Give them a star") { star(ids, !starred) })
+            addAll(starItems(ids.map { d.given[it] ?: 0 }.distinct().singleOrNull()) { star(ids, it) })
             val never = ids.all { it in d.never }
             add(ContextMenuItem(if (never) "Allow in random mixes" else "Never in random mixes") { music.setNever(ids, !never) })
             if (inList != null && !inList.fillsItself) {
@@ -278,7 +277,7 @@ class MusicDesk(val music: Music, val words: SongWords, val player: MusicPlayer,
 // ---------- Pictures ----------
 
 @Composable
-private fun Cover(music: Music, song: Song?, made: Int, modifier: Modifier, small: Boolean = true, round: Int = 8) {
+internal fun SongCover(music: Music, song: Song?, made: Int, modifier: Modifier, small: Boolean = true, round: Int = 8) {
     var img by remember(song?.albumId, small) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(song?.albumId, small, made) { if (img == null && song != null) img = BookCovers.load(music.cover(song, small)) }
     val i = img
@@ -294,9 +293,9 @@ private fun Mosaic(music: Music, list: List<Song>, name: String, made: Int, modi
     val shape = RoundedCornerShape(10.dp)
     when {
         four.size == 4 -> Column(modifier.clip(shape)) {
-            four.chunked(2).forEach { two -> Row(Modifier.weight(1f)) { two.forEach { key(it.albumId) { Cover(music, it, made, Modifier.weight(1f).fillMaxHeight(), round = 0) } } } }
+            four.chunked(2).forEach { two -> Row(Modifier.weight(1f)) { two.forEach { key(it.albumId) { SongCover(music, it, made, Modifier.weight(1f).fillMaxHeight(), round = 0) } } } }
         }
-        four.isNotEmpty() -> key(four[0].albumId) { Cover(music, four[0], made, modifier, small = false, round = 10) }
+        four.isNotEmpty() -> key(four[0].albumId) { SongCover(music, four[0], made, modifier, small = false, round = 10) }
         else -> Box(modifier.clip(shape).background(tile(name)), contentAlignment = Alignment.Center) { Text("♪", color = Color.White.copy(alpha = 0.85f), fontSize = 34.sp) }
     }
 }
@@ -382,6 +381,15 @@ fun MusicPage(desk: MusicDesk) {
                 fun show(starred: Boolean) = Prefs.change { p -> p.copy(musicView = p.musicView.let { it.copy(picked = if (starred) it.picked + (SongFacet.STARRED to setOf(SongRule.STARRED)) else it.picked - SongFacet.STARRED) }) }
                 Pill("All", !only) { show(false) }
                 Pill("★ Starred ${"%,d".format(d.starred.count { it in d.byId })}", only) { show(true) }
+                // With how many: any of the ones that are on.
+                if (only) (5 downTo 1).forEach { n ->
+                    val on = rule.picked[SongFacet.STARRED].orEmpty()
+                    val count = remember(d.given, d.byId) { d.given.count { it.value == n && it.key in d.byId } }
+                    if (count > 0 || "$n" in on) Pill("★".repeat(n) + " ${"%,d".format(count)}", "$n" in on) {
+                        val now = (if ("$n" in on) on - "$n" else on + "$n") - SongRule.STARRED
+                        Prefs.change { p -> p.copy(musicView = p.musicView.copy(picked = p.musicView.picked + (SongFacet.STARRED to now.ifEmpty { setOf(SongRule.STARRED) }))) }
+                    }
+                }
             }
             // A search on the playlists looks through all the music: a playlist is found by its songs, not kept from them.
             val found = desk.query.isNotBlank()
@@ -404,7 +412,7 @@ fun MusicPage(desk: MusicDesk) {
                             songRows(desk, d, now, shown, SongCol.songs(desk.linked))
                         }
                         if (shown.isEmpty() && d.songs.isNotEmpty()) Text(
-                            if (d.starred.isEmpty() && !rule.picked[SongFacet.STARRED].isNullOrEmpty()) "No stars yet. Click the ☆ in front of a song you like." else "No songs fit.",
+                            if (d.starred.isEmpty() && !rule.picked[SongFacet.STARRED].isNullOrEmpty()) "No stars yet. Click one of the ☆ in front of a song." else "No songs fit.",
                             color = Quiet, modifier = Modifier.padding(top = 50.dp),
                         )
                     }
@@ -547,7 +555,11 @@ private enum class SongCol(val sort: SongSort?, val weight: Float) {
 @Composable
 private fun Head(cols: List<SongCol>, order: SongRule?, stars: Boolean = true, onSort: (SongSort) -> Unit) = Column {
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Spacer(Modifier.width(if (stars) 86.dp else 56.dp))
+        if (stars) (order?.sort == SongSort.STARS).let { on ->
+            Text("Stars" + if (on) (if (order?.down == true) " ↓" else " ↑") else "", color = if (on) Indigo else Quiet, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1,
+                modifier = Modifier.width(85.dp).clickable { onSort(SongSort.STARS) }.padding(vertical = 4.dp))
+        }
+        Spacer(Modifier.width(56.dp))
         cols.forEach { c ->
             val on = c.sort != null && order?.sort == c.sort
             Text(
@@ -590,9 +602,9 @@ private fun SongLine(desk: MusicDesk, d: MusicData, now: MusicNow, s: Song, list
     }
     Column(Modifier.hoverable(hover).background(if (s.id in desk.chosen) Soft else Color.Transparent)) {
         Row(Modifier.fillMaxWidth().clickable { click() }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Star(s.id in d.starred, 18) { desk.star(listOf(s.id), s.id !in d.starred) }
+            Stars(d.given[s.id] ?: 0) { desk.star(listOf(s.id), it) }
             Box(Modifier.padding(start = 6.dp).size(36.dp).clickable { if (on) desk.player.toggle() else onPlay() }) {
-                Cover(desk.music, s, d.coversMade, Modifier.size(36.dp), round = 6)
+                SongCover(desk.music, s, d.coversMade, Modifier.size(36.dp), round = 6)
                 if (over || on) Box(Modifier.size(36.dp).clip(RoundedCornerShape(6.dp)).background(Color(0x992E2A6B)), contentAlignment = Alignment.Center) { Text(if (on && now.playing) "❚❚" else "▶", color = Color.White, fontSize = 12.sp) }
             }
             Spacer(Modifier.width(14.dp))
@@ -621,13 +633,6 @@ private fun SongLine(desk: MusicDesk, d: MusicData, now: MusicNow, s: Song, list
     }
 }
 
-private val Gold = Color(0xFFDF9B00)
-
-@Composable
-private fun Star(on: Boolean, size: Int, onClick: () -> Unit) = Box(
-    Modifier.size((size + 12).dp).clip(CircleShape).clickable(onClickLabel = if (on) "Take the star off" else "Give it a star", onClick = onClick), contentAlignment = Alignment.Center,
-) { Text(if (on) "★" else "☆", color = if (on) Gold else Color(0xFFB9B4D6), fontSize = size.sp, lineHeight = size.sp) }
-
 /** What can be done with the picked songs. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -645,7 +650,7 @@ private fun ChosenSongs(desk: MusicDesk, d: MusicData, shown: List<Song>, inList
         OutlinedButton(onClick = { desk.player.play(ids, shuffle = false); desk.chosen = emptySet() }) { Text("Play") }
         OutlinedButton(onClick = { desk.player.playNext(ids); desk.chosen = emptySet() }) { Text("Play next") }
         OutlinedButton(onClick = { desk.afterPodcast(ids); desk.chosen = emptySet() }) { Text("After the podcast") }
-        ids.all { it in d.starred }.let { all -> OutlinedButton(onClick = { desk.star(ids, !all); desk.chosen = emptySet() }) { Text(if (all) "☆ Take the star off" else "★ Star") } }
+        Stars(ids.map { d.given[it] ?: 0 }.distinct().singleOrNull() ?: 0, 19, Modifier.align(Alignment.CenterVertically)) { desk.star(ids, it) }
         desk.sendItem(ids, d)?.let { (label, act) -> OutlinedButton(onClick = { act(); desk.chosen = emptySet() }) { Text(label) } }
         if (inList != null && !inList.fillsItself) {
             if (desk.listOrder == null) {
@@ -920,7 +925,7 @@ private fun GroupTile(desk: MusicDesk, d: MusicData, name: String, about: String
     ContextMenuArea(items = { groupMenu(desk, d, list).map { (label, act) -> ContextMenuItem(label, act) } }) {
         Column(Modifier.clip(RoundedCornerShape(12.dp)).background(if (picked) Soft else Color.Transparent).clickable(onClick = onClick).padding(8.dp)) {
             Box {
-                if (album) Cover(desk.music, list.first(), d.coversMade, Modifier.fillMaxWidth().aspectRatio(1f), small = false, round = 10)
+                if (album) SongCover(desk.music, list.first(), d.coversMade, Modifier.fillMaxWidth().aspectRatio(1f), small = false, round = 10)
                 else Mosaic(desk.music, list, name, d.coversMade, Modifier.fillMaxWidth().aspectRatio(1f))
                 PlayDot(false) { desk.player.play(list.map { it.id }) }
             }
@@ -945,7 +950,7 @@ private fun groupMenu(desk: MusicDesk, d: MusicData, list: List<Song>): List<Pai
 private fun GroupPane(desk: MusicDesk, d: MusicData, now: MusicNow, name: String, about: List<String>, list: List<Song>, album: Boolean) = Pane(scroll = false) {
     var more by remember { mutableStateOf(false) }
     Row {
-        if (album) Cover(desk.music, list.first(), d.coversMade, Modifier.size(120.dp), small = false, round = 10) else Mosaic(desk.music, list, name, d.coversMade, Modifier.size(120.dp))
+        if (album) SongCover(desk.music, list.first(), d.coversMade, Modifier.size(120.dp), small = false, round = 10) else Mosaic(desk.music, list, name, d.coversMade, Modifier.size(120.dp))
         Column(Modifier.padding(start = 12.dp)) {
             Text(name, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
             about.forEach { Text(it, color = Quiet, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
@@ -1305,7 +1310,7 @@ fun MusicBar(desk: MusicDesk, now: MusicNow, auto: AutoPause, onSound: () -> Uni
         Box(Modifier.size(48.dp).background(Indigo, CircleShape).clickable { player.toggle() }, contentAlignment = Alignment.Center) { Text(if (now.playing) "❚❚" else "▶", color = Color.White, fontSize = 18.sp) }
         TextButton(onClick = { player.next() }) { Text("▶|") }
         Spacer(Modifier.width(8.dp))
-        Cover(desk.music, s, d.coversMade, Modifier.size(48.dp))
+        SongCover(desk.music, s, d.coversMade, Modifier.size(48.dp))
         Column(Modifier.padding(horizontal = 12.dp).weight(1f)) {
             Text(listOf(s.title, s.artist).filter { it.isNotBlank() }.joinToString(" · "), fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Slider(
@@ -1319,7 +1324,7 @@ fun MusicBar(desk: MusicDesk, now: MusicNow, auto: AutoPause, onSound: () -> Uni
                 Text("−${clock(length - pos)}", color = Quiet, fontSize = 12.sp)
             }
         }
-        Star(s.id in d.starred, 24) { desk.star(listOf(s.id), s.id !in d.starred) }
+        Stars(d.given[s.id] ?: 0, 19) { desk.star(listOf(s.id), it) }
         if (between) OutlinedButton(onClick = { player.toPodcast() }) { Text(if (now.then.isNullOrBlank()) "Enough music" else "On to the podcast") }
         else {
             BarChoice("Shuffle" + if (now.shuffle) " on" else "", now.shuffle) { player.setShuffle(!now.shuffle) }
@@ -1329,6 +1334,7 @@ fun MusicBar(desk: MusicDesk, now: MusicNow, auto: AutoPause, onSound: () -> Uni
         BarChoice("Sound", desk.soundShown, onSound)
         BarChoice("Lyrics", desk.lyricsShown, onLyrics)
         BarChoice("Queue", desk.queueShown, onQueue)
+        MiniButton()
         if (!between) TextButton(onClick = { player.close() }) { Text("✕") }
     }
 }

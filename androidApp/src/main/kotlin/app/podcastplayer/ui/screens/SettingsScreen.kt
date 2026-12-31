@@ -119,6 +119,7 @@ private val SETTINGS_INDEX: List<Pair<String, SettingsPage>> = listOf(
     "Headset and car buttons" to SettingsPage.PLAYBACK,
     "Player buttons" to SettingsPage.PLAYER,
     "Swipe actions" to SettingsPage.PLAYER,
+    "What each episode is about (New, Up Next)" to SettingsPage.PLAYER,
     "Volume per device" to SettingsPage.DEVICES,
     "Bluetooth, car, headphones" to SettingsPage.DEVICES,
     "Pause automatic downloads" to SettingsPage.DOWNLOADS,
@@ -493,6 +494,10 @@ private fun PlayerPage(settings: AppSettings, onUpdate: ((AppSettings) -> AppSet
     SettingsCard("Swipe actions") {
         NavRow("Change swipe actions", "Right: ${settings.swipeRight.label} · Left: ${settings.swipeLeft.label}", onEditSwipes)
         Hint("Used on the New tab, podcast pages and smart playlists.")
+    }
+    SettingsCard("Lists") {
+        Column(Inset) { SwitchRow("Say what each episode is about", settings.showAbout) { v -> onUpdate { it.copy(showAbout = v) } } }
+        Hint("Two lines under the title in New and Up Next, from the summary or else the show notes.")
     }
     if (editShelf) {
         ShelfDialog(

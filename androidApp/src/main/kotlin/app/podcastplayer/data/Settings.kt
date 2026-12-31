@@ -62,6 +62,8 @@ data class AppSettings(
     val podcastSort: PodcastSort = PodcastSort.LATEST,
     /** Buttons on the player's shelf, in order. */
     val playerShelf: List<ShelfButton> = PlayerShelf.defaults,
+    /** Under each episode in New and Up Next: a line or two on what it's about. */
+    val showAbout: Boolean = true,
 )
 
 /** A swipe on an episode row. The Up Next actions remove an episode that's already queued. */
@@ -158,6 +160,7 @@ class SettingsStore(private val context: Context) {
         val swipeRight = stringPreferencesKey("swipe_right")
         val swipeLeft = stringPreferencesKey("swipe_left")
         val deviceVolume = booleanPreferencesKey("remember_device_volume")
+        val showAbout = booleanPreferencesKey("show_about")
         val boost = stringPreferencesKey("volume_boost")
         val clarity = booleanPreferencesKey("voice_clarity")
         val mono = booleanPreferencesKey("mono_audio")
@@ -255,6 +258,7 @@ class SettingsStore(private val context: Context) {
             swipeLeft = this[K.swipeLeft]?.let { runCatching { SwipeAction.valueOf(it) }.getOrNull() } ?: SwipeAction.PLAY_LAST,
             swipePlaylistId = this[K.swipePlaylist] ?: 0L,
             rememberDeviceVolume = this[K.deviceVolume] ?: true,
+            showAbout = this[K.showAbout] ?: true,
             effects = SpeechEffects(
                 boost = this[K.boost]?.let { runCatching { VolumeBoost.valueOf(it) }.getOrNull() } ?: VolumeBoost.OFF,
                 voiceClarity = this[K.clarity] ?: false,
@@ -314,6 +318,7 @@ class SettingsStore(private val context: Context) {
             p[K.swipeRight] = s.swipeRight.name
             p[K.swipeLeft] = s.swipeLeft.name
             p[K.deviceVolume] = s.rememberDeviceVolume
+            p[K.showAbout] = s.showAbout
             p[K.boost] = s.effects.boost.name
             p[K.clarity] = s.effects.voiceClarity
             p[K.mono] = s.effects.mono

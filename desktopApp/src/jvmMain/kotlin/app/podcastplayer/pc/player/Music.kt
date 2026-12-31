@@ -98,7 +98,8 @@ data class MusicData(
     /** Never in random mixes. */
     val never: Set<String> by lazy { marks.filterValues { it.onPhone }.keys }
     val shared: SharedMusic get() = SharedMusic(playlists, gone, wishes, marks, stars)
-    val starred: Set<String> by lazy { shared.starred }
+    val given: Map<String, Int> by lazy { shared.given }
+    val starred: Set<String> get() = given.keys
     /** The songs that should be on the phone, whether they're there yet or not. */
     val wanted: Set<String> by lazy { if (wishes.isEmpty()) emptySet() else shared.onPhone(byId, plays, System.currentTimeMillis()) }
 
@@ -574,7 +575,7 @@ class Music {
 
     fun setNever(ids: Collection<String>, never: Boolean) = change { d -> d.copy(marks = d.marks + ids.associateWith { BookWish(never, System.currentTimeMillis()) }) }
 
-    fun star(ids: Collection<String>, on: Boolean) = change { d -> d.shared.star(ids, on, System.currentTimeMillis()).let { d.copy(stars = it.stars, playlists = it.playlists) } }
+    fun star(ids: Map<String, Int>) = change { d -> d.shared.star(ids, System.currentTimeMillis()).let { d.copy(stars = it.stars, playlists = it.playlists) } }
 
     /** Other settings for between podcasts: the mix is made afresh. */
     fun setBetween(b: Between) = change { d -> if (d.between == b) d else d.copy(between = b, gap = d.gap.copy(drawn = emptyMap())) }

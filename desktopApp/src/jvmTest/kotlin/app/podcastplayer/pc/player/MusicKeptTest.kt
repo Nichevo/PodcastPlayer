@@ -48,9 +48,9 @@ class MusicKeptTest {
         known("One", "Two")
         val m = Music()
         val id = m.data.value.songs.first { it.title == "Two" }.id
-        m.star(listOf(id), true)
+        m.star(mapOf(id to 3))
         val again = Music().data.value
-        assertEquals(setOf(id), again.starred)
+        assertEquals(mapOf(id to 3), again.given)
         assertEquals(listOf("Two"), again.songs(again.playlist(Playlist.STARRED)!!).map { it.title })
     }
 

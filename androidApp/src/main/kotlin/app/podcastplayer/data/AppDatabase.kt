@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TranscriptEntity::class, TranscriptSegmentEntity::class, AdSegmentEntity::class, ClipEntity::class,
         EpisodeArchiveEntity::class, EpisodeInsightEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -33,7 +33,7 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "podcastplayer.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .addCallback(object : Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) = createSearchTable(db)
                 })
@@ -130,6 +130,14 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE podcasts ADD COLUMN folder TEXT")
                 db.execSQL("ALTER TABLE podcasts ADD COLUMN notifyNew INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        /** Up to five stars. An episode that was a favourite gets all of them. */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE episodes ADD COLUMN stars INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE episodes SET stars = 5 WHERE favourite = 1")
             }
         }
 

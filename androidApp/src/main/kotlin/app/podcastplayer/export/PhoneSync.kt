@@ -11,7 +11,10 @@ import app.podcastplayer.core.pc.PcSegment
 import app.podcastplayer.core.playback.AudioOutput
 import app.podcastplayer.core.sync.ListeningLog
 import app.podcastplayer.core.sync.LogEpisode
+import app.podcastplayer.core.sync.Marks
 import app.podcastplayer.core.sync.PlayerSync
+import app.podcastplayer.core.sync.SharedClip
+import app.podcastplayer.core.sync.Star
 import app.podcastplayer.core.sync.SyncEpisode
 import app.podcastplayer.core.sync.SyncFiles
 import app.podcastplayer.core.sync.SyncPodcast
@@ -260,7 +263,62 @@ object PhoneSync {
                     p.edit().putString("voices_sig", sig).apply()
                 }
             }
+
+            // 8. Stars and clips, both ways.
+            runCatching {
+                shareMarks(app, Marks.parse(target.readText(SyncFiles.PC_MARKS)), { target.write(SyncFiles.PHONE_MARKS, it.toByteArray()) }) { feedUrl, guid, ep ->
+                    find(feedUrl, guid) ?: ep?.let { findOrFetch(it) }
+                }
+            }
             Outcome(applied, fresh.size, upNextTaken)
+        }
+    }
+
+    /**
+     * Stars and clips from the PC come in here, and the phone's go out. The phone doesn't keep when a star was put on,
+     * so it's compared with how things were after the last exchange (see [Marks.observe]).
+     */
+    internal suspend fun shareMarks(app: PodcastApp, theirs: Marks?, send: suspend (String) -> Unit, episode: suspend (feedUrl: String, guid: String, onThePc: SyncEpisode?) -> EpisodeEntity?) {
+        val repo = app.repository
+        val db = repo.db
+        val now = System.currentTimeMillis()
+        val file = File(app.filesDir, "marks.json")
+        val before = file.takeIf { it.exists() }?.let { runCatching { Marks.parse(it.readText()) }.getOrNull() } ?: Marks.NONE
+        val feeds = db.podcasts().all().associate { it.id to it.feedUrl }
+        val stars = db.episodes().favourites().mapNotNull { w ->
+            val e = w.episode
+            val feed = feeds[e.podcastId] ?: return@mapNotNull null
+            Star(
+                PlayerSync.key(feed, e.guid), feed, e.guid, e.stars.coerceIn(1, 5), at = now, title = e.title, podcastTitle = w.podcastTitle, artworkUrl = w.artworkUrl,
+                audioUrl = e.audioUrl, publishedAt = e.publishedAt, durationMs = e.durationSec?.let { it * 1000 },
+            )
+        }
+        val rows = db.clips().all().associateBy { SharedClip.of(repo.clips.record(it), it.artworkUrl).id }
+        val here = HashSet<String>()
+        for (s in before.starred) if (episode(s.feedUrl, s.guid, null) != null) here += s.key
+        val mine = before.observe(stars, rows.values.map { SharedClip.of(repo.clips.record(it), it.artworkUrl) }, now) { it in here }
+        val all = mine.merge(theirs).tidy(now)
+        for ((key, s) in all.stars) {
+            if (s.stars == (mine.stars[key]?.stars ?: 0)) continue
+            // One from the PC that the phone hasn't read yet is looked up in its show's feed.
+            val wanted = if (s.on) SyncEpisode(key, s.feedUrl, s.guid, s.title, s.podcastTitle, s.audioUrl.orEmpty(), s.artworkUrl, s.publishedAt, s.durationMs) else null
+            val e = episode(s.feedUrl, s.guid, wanted) ?: continue
+            if (e.stars != s.stars) repo.setStars(e.id, s.stars)
+        }
+        for ((id, c) in all.clips) {
+            val row = rows[id]
+            when {
+                c == mine.clips[id] -> {}
+                c.deleted -> row?.let { repo.clips.delete(it) }
+                row == null -> repo.clips.add(c, episode(c.clip.feedUrl, c.clip.episodeGuid, null)?.id)
+                row.note != c.clip.note -> repo.clips.updateNote(row, c.clip.note.orEmpty())
+            }
+        }
+        val text = all.toJson()
+        // Only written down here once it's sent: if that fails, the next exchange sees the same changes again.
+        if (text != file.takeIf { it.exists() }?.readText()) {
+            send(text)
+            file.writeText(text)
         }
     }
 
@@ -340,6 +398,7 @@ object PhoneSync {
         positionMs = if (e.played) 0 else e.positionMs,
         played = e.played,
         favourite = e.favourite,
+        stars = e.stars,
         updatedAt = updatedAt,
     )
 }

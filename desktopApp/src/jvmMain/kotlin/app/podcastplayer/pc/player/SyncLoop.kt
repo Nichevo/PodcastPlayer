@@ -26,6 +26,8 @@ class SyncLoop(
     private val stats: StatsData,
     /** The audiobooks' own exchange with the phone. */
     private val books: (Dropbox) -> Unit = {},
+    /** Stars and clips. */
+    private val marks: (Dropbox) -> Unit = {},
 ) {
     private val _status = MutableStateFlow(SyncStatus())
     val status: StateFlow<SyncStatus> = _status
@@ -33,7 +35,7 @@ class SyncLoop(
 
     fun soon() { wake.trySend(Unit) }
 
-    /** Mirrors the phone's shared Up Next transcripts into AppFiles/phone-transcripts. */
+    /** Fetches the phone's shared Up Next transcripts into AppFiles/phone-transcripts. They stay after the episode was heard, for searching. */
     private fun phoneTranscripts(dropbox: Dropbox) {
         val remote = dropbox.list(SyncFiles.TRANSCRIPTS).mapNotNull { e -> PcFiles.keyOf(e.path)?.let { it to e.size } }.toMap()
         val dir = AppFiles.phoneTranscripts
@@ -43,7 +45,6 @@ class SyncLoop(
             if (f.exists() && f.length() == size) continue
             dropbox.readText(SyncFiles.transcript(key))?.let { AppFiles.writeAtomic(f, it); changed = true }
         }
-        dir.listFiles().orEmpty().filter { it.nameWithoutExtension !in remote }.forEach { it.delete(); changed = true }
         if (changed) Net.resultArrived()
     }
 
@@ -59,7 +60,7 @@ class SyncLoop(
     /** One more exchange before the app closes, so the phone knows where you got to. Given up after [ms]. */
     fun last(ms: Long) {
         val c = config()
-        if (c.dropboxConnected) thread(isDaemon = true, name = "last-sync") { runCatching { books(exchange(c)) } }.join(ms)
+        if (c.dropboxConnected) thread(isDaemon = true, name = "last-sync") { runCatching { val d = exchange(c); runCatching { marks(d) }; books(d) } }.join(ms)
     }
 
     fun start(scope: CoroutineScope) = scope.launch {
@@ -70,10 +71,12 @@ class SyncLoop(
                 try {
                     val dropbox = exchange(c)
                     _status.value = SyncStatus(System.currentTimeMillis(), lib.data.value.phone?.writtenAt ?: 0, busy = true)
+                    runCatching { marks(dropbox) }
                     stats.sync(dropbox)
                     runCatching { phoneTranscripts(dropbox) }
                     runCatching { VoiceNames.sync(dropbox) }
                     runCatching { PhoneSpace.sync(dropbox) }
+                    runCatching { Spoken.sync(dropbox) }
                     books(dropbox)
                     _status.value = _status.value.copy(busy = false)
                 } catch (e: Exception) {

@@ -162,7 +162,7 @@ class PhoneBackups(private val context: Context, private val repo: Repository) {
                     val now = was.with(e.place)
                     if (now == was) continue
                     val id = episode(i, orShow = false) ?: continue
-                    db.episodes().setPlace(id, now.played, now.playedAt, now.lastPlayedAt, now.positionMs, now.favourite)
+                    db.episodes().setPlace(id, now.played, now.playedAt, now.lastPlayedAt, now.positionMs, now.given)
                     placed++
                 }
                 clips()
@@ -285,7 +285,7 @@ class PhoneBackups(private val context: Context, private val repo: Repository) {
     }
 }
 
-private fun EpisodeEntity.place() = EpisodePlace(played, playedAt, lastPlayedAt, positionMs, favourite)
+private fun EpisodeEntity.place() = EpisodePlace(played, playedAt, lastPlayedAt, positionMs, favourite, stars)
 
 private fun PodcastEntity.settings() =
     ShowSettings(autoDownload, networkOverride, keepLatest, speed, autoAddToUpNext, trimIntroSec, trimOutroSec, expireAfterDays, autoSkipAds, folder, notifyNew)

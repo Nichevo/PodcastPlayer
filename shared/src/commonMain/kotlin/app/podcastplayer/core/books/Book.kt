@@ -112,7 +112,7 @@ data class BookState(
 
 /** Whether a book should be on the phone, asked for on either device; the newer wish counts. */
 @Serializable
-data class BookWish(val onPhone: Boolean, val at: Long)
+data class BookWish(val onPhone: Boolean, val at: Long, /** For a song with stars: how many. 0 when an app that only knew one star gave it. */ val stars: Int = 0)
 
 /** How the phone reaches the PC at home. The files go straight between the two, never through Dropbox. */
 @Serializable

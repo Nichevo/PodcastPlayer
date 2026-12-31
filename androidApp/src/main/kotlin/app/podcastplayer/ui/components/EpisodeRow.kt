@@ -54,6 +54,16 @@ fun DownloadBadge(e: EpisodeEntity) {
 /** Transcript state (TranscriptStatus) by episode id; provided once at the app root. */
 val LocalTranscriptStatus = compositionLocalOf<Map<Long, Int>> { emptyMap() }
 
+/** What episodes are about, by id; provided around the lists that show it (New and Up Next). */
+val LocalEpisodeAbout = compositionLocalOf<Map<Long, String>> { emptyMap() }
+
+/** Up to two quiet lines on what the episode is about, where that's shown and known. */
+@Composable
+fun AboutLines(episodeId: Long) {
+    val text = LocalEpisodeAbout.current[episodeId] ?: return
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+}
+
 /**
  * Shows whether an episode has a transcript as a small icon: filled colour when it's done,
  * muted while it's waiting or being made. Nothing when there's none.
@@ -108,7 +118,7 @@ fun EpisodeMetaLine(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
-        if (e.favourite) Icon(Icons.Filled.Star, "Favourite", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.tertiary)
+        StarCount(e.stars, 14.dp)
         if (e.played) {
             Icon(Icons.Filled.CheckCircle, "Played", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
         } else {
@@ -167,6 +177,7 @@ fun EpisodeRow(
                 overflow = TextOverflow.Ellipsis,
                 color = if (e.played) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
             )
+            AboutLines(e.id)
             val d = e.durationSec
             if (!withArt && !e.played && e.positionMs > 0 && d != null && d > 0) {
                 Spacer(Modifier.height(4.dp))

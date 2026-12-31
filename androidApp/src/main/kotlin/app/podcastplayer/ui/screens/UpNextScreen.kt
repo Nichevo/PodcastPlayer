@@ -59,6 +59,7 @@ import app.podcastplayer.core.util.Durations
 import app.podcastplayer.data.DownloadState
 import app.podcastplayer.data.QueuedEpisode
 import app.podcastplayer.playback.PlayerUiState
+import app.podcastplayer.ui.components.AboutLines
 import app.podcastplayer.ui.components.Artwork
 import app.podcastplayer.ui.components.ArtworkWithProgress
 import app.podcastplayer.ui.components.EpisodeMetaLine
@@ -287,7 +288,8 @@ private fun QueueRow(
                 if (why != null) Icon(Icons.Filled.AutoAwesome, why, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Text(e.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            // Only rows with something to say here get a third line.
+            AboutLines(e.id)
+            // Only rows with something to say here get another line.
             val expiry = q.expiresAt
             val getNow = e.downloadState == DownloadState.QUEUED && !isCurrent
             if (expiry != null || getNow) {

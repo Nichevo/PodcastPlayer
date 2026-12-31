@@ -173,7 +173,7 @@ Remove-Item $pause -ErrorAction SilentlyContinue
 
 ## Listening on the PC
 
-The helper is also a player. Its window has Up Next, New, Videos, Podcasts, Discover, History,
+The helper is also a player. Its window has Up Next, New, Videos, Podcasts, Search, Discover, History,
 Stats, Processing and Settings pages, a player
 bar and an episode pane with the transcript (follows along, click a line to jump), summary, chapters
 and show notes. Episodes the PC hasn't processed show the publisher's transcript when the feed links
@@ -189,6 +189,19 @@ which keeps voices natural at any speed.
   come, how long they are and how much of it you heard lately. Filters: new to hear, started, usual shows, goes to
   Up Next, not listened to lately, nothing new for 3 months, feed that didn't load. Sort by name, newest episode, most
   listened or most new. A right click on a show plays or queues its newest episode.
+- **Search** looks through what was said in every transcript there is: the PC's own, the ones it fetched from publishers, and
+  the phone's (from its backup in Dropbox, 40 at a time until all are here). `"a few words"` in quotes finds them in that order. A hit
+  shows the line with the ones around it, and plays from there. The page also has the starred episodes and the clips.
+- **Stars**, one to five, for an episode: in its row, in the player bar or with a right click. Click the third star to give three, and click it
+  again to take them off. The phone gets them, and the PC gets the phone's. An episode that was a favourite on the phone from before
+  there were five has five.
+- **Clips**: *Clip* in the player bar takes what was just said, about half a minute. Drag the ends over the sound's picture or move them a second at a time,
+  play it, add a note, save. *Select part* above a transcript makes one too. They're shared with the phone (words and times; the PC cuts no audio).
+- **What it's about**: a line or two under each episode in Up Next and New, from its summary or else its show notes. *Lists* in Settings turns it off.
+- **Mini player**: a small window that stays in front of other programs, from the player bar or the tray. It's dragged by its empty parts and
+  opens where it was; ⤢ goes back to the big window.
+- **Media keys**: play/pause, next and previous on the keyboard or a headset work while another program is in front, and Windows shows what's playing.
+  For podcasts and books, next and previous skip. There's a switch in Settings.
 - **Discover**: search any podcast (Apple's free search), the genres you listen to most, shows your
   most-listened shows recommend in their feeds (`podcast:podroll`) and Apple's charts for those
   genres. A show opens with its episodes (play without subscribing); *Subscribe* adds it on the PC
@@ -250,6 +263,7 @@ To share one listening life with the phone, turn on **Sync with the PC player** 
 |---|---|---|
 | `sync/phone.json` | phone | Subscriptions, Up Next, and the state of Up Next and recently played episodes |
 | `sync/pc.json` | PC | The PC's Up Next, episode states, and its listening events |
+| `sync/marks-phone.json`, `sync/marks-pc.json` | each its own | Starred episodes with their number of stars, and clips; the newest change to each wins |
 | `sync/listening-log.json.gz` | phone | The whole listening history, for the PC's stats pages |
 | `sync/books.json`, `sync/book-covers.zip` | PC | The audiobooks it found (no file names or folders), their series, what the Goodreads file says about them, and small covers |
 | `sync/books-pc.json` | PC | Place, status and bookmarks of each book, which ones should be on the phone, and how the phone reaches the PC at home |
@@ -342,8 +356,9 @@ MP3, M4A, FLAC, OGG, Opus, WAV, WMA, AIFF, APE and WavPack. The files are only r
 - **BPM** (beats a minute) comes from the file's tag, or from a Spotify list, or is measured in the background from the middle minute of
   the song, about a second for each. It's a column to sort by, and *Speed* is a filter. A measured song can be counted
   at half or twice its speed, and one without a clear beat stays empty.
-- **Stars**: the ☆ in front of a song and in the player bar. *Starred* above the songs shows only those, and the first star makes a
-  playlist *Starred* that fills itself. Stars go to the phone and come from it.
+- **Stars**, one to five: in front of a song and in the player bar. Click the one it has to take them off. *Starred* above the songs shows only those,
+  or only the ones with five, four and so on; the *Stars* column sorts by them. The first stars make a playlist *Starred* that fills itself.
+  Stars go to the phone and come from it. A song with one star from before there were five has five.
 - **Sound**, in the player bar, has the EQ for all music on this PC (60 Hz to 15 kHz, up to 12 dB each way; what gets louder is held
   under full scale), and what's between two songs: *No gap*, *Blend* (5 seconds, but not between two tracks of an album that follow
   each other) or *Short pause* (2 seconds).

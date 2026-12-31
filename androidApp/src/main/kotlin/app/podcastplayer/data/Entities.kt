@@ -89,7 +89,10 @@ data class EpisodeEntity(
     val played: Boolean = false,
     val playedAt: Long? = null,
     val lastPlayedAt: Long? = null,
+    /** Has stars, whatever their number. */
     val favourite: Boolean = false,
+    /** 0 to 5; [favourite] goes along with it. */
+    @ColumnInfo(defaultValue = "0") val stars: Int = 0,
     // Download state
     val downloadState: Int = DownloadState.NONE,
     val downloadPath: String? = null,
@@ -346,6 +349,9 @@ data class StatsEpisodeRow(
     val guid: String,
     val feedUrl: String,
 )
+
+/** What [app.podcastplayer.core.insights.EpisodeAbout] works from. */
+data class AboutRow(val id: Long, val summary: String?, val notes: String?)
 
 /**
  * Chapters and a summary the phone made from the transcript (on-device Gemini Nano).

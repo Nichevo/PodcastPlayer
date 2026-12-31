@@ -1,5 +1,6 @@
 package app.podcastplayer.ui.screens
 
+import app.podcastplayer.ui.components.StarRow
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -174,8 +176,8 @@ fun SongPlayerScreen(
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (s != null) StarButton(s.id in d.starred, 40.dp) { act.star(listOf(s.id), s.id !in d.starred) }
         }
+        if (s != null) StarRow(d.given[s.id] ?: 0, Modifier.align(Alignment.Start).offset(x = (-6).dp)) { act.star(listOf(s.id), it) }
         if (words) LyricsView(lyrics, lyricsLoading, pos, onSeek, if (fill) Modifier.weight(1f).padding(vertical = 8.dp).fillMaxWidth() else Modifier.height(240.dp).fillMaxWidth())
         else Spacer(Modifier.height(12.dp))
         Slider(
@@ -238,17 +240,6 @@ fun SongPlayerScreen(
     if (sound) SoundSheet(d.eq, act::setEq) { sound = false }
     if (queue) QueueSheet(d, state, onSongAt, act) { queue = false }
 }
-
-/** A song you like. */
-@Composable
-internal fun StarButton(on: Boolean, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) = IconButton(onClick = onClick, modifier = Modifier.size(size + 16.dp)) {
-    Icon(
-        if (on) Icons.Filled.Star else Icons.Filled.StarBorder, if (on) "Take the star off" else "Give it a star",
-        Modifier.size(size), tint = if (on) StarGold else MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}
-
-internal val StarGold = androidx.compose.ui.graphics.Color(0xFFDF9B00)
 
 /** The EQ of all music on this phone. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)

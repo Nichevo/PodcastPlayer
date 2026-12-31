@@ -161,7 +161,7 @@ internal object BookCovers {
 }
 
 @Composable
-private fun Cover(books: Books, b: Book, made: Int, modifier: Modifier, small: Boolean = true) {
+internal fun Cover(books: Books, b: Book, made: Int, modifier: Modifier, small: Boolean = true) {
     var img by remember(b.id, small) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(b.id, small, made) { if (img == null) img = BookCovers.load(books.cover(b.id, small)) }
     val i = img
@@ -581,6 +581,7 @@ private fun BookPane(desk: BookDesk, b: Book, d: BooksData, now: BookNow, sendin
             listOfNotNull(hm(b.durationMs), b.chapters.size.takeIf { it > 1 }?.let { "$it chapters" }, size(b.bytes), leftLabel(b, s).takeIf { s.status != BookStatus.NOT_STARTED }, "on paper too".takeIf { Series.onPaper(b.id, d.paper, d.notes) }).joinToString(" · "),
             color = Quiet, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp),
         )
+        BookStars(desk, b.id, 20, Modifier.padding(top = 6.dp))
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Button(onClick = { desk.player.play(b.id) }) {
                 Text(if (loaded && now.playing) "Pause" else if (s.status == BookStatus.PLAYING) "Carry on" else if (s.status == BookStatus.FINISHED) "Play again" else "Play")
@@ -742,7 +743,17 @@ fun BookBar(desk: BookDesk, now: BookNow) {
             }
         }
         Spacer(Modifier.width(8.dp))
+        BookStars(desk, b.id, 19)
         OutlinedButton(onClick = { player.bookmark(); desk.syncSoon() }) { Text("Bookmark") }
+        MiniButton()
         TextButton(onClick = { player.close() }) { Text("✕") }
     }
+}
+
+/** The stars of an audiobook: the same ones the library has for the book. */
+@Composable
+internal fun BookStars(desk: BookDesk, id: String, size: Int = 15, modifier: Modifier = Modifier) {
+    val shelf by desk.shelves.data.collectAsState()
+    val b = remember(shelf.books, id) { shelf.books.firstOrNull { l -> l.audio.any { it.id == id } } } ?: return
+    Stars(b.stars, size, modifier) { desk.shelves.setStars(b, it); desk.syncSoon() }
 }

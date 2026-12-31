@@ -10,10 +10,10 @@ import kotlin.math.roundToInt
 
 enum class SongSort(val label: String) {
     TITLE("Song"), ARTIST("Artist"), ALBUM("Album"), GENRE("Genre"), YEAR("Year"), LENGTH("Length"), PLAYS("Plays"),
-    ADDED("Added"), HEARD("Last played"), BPM("BPM");
+    ADDED("Added"), HEARD("Last played"), BPM("BPM"), STARS("Stars");
 
     /** Numbers and dates are first shown with the most on top. */
-    val downFirst: Boolean get() = this == YEAR || this == PLAYS || this == ADDED || this == HEARD
+    val downFirst: Boolean get() = this == YEAR || this == PLAYS || this == ADDED || this == HEARD || this == STARS
 }
 
 /** How fast a song is, in beats a minute. */
@@ -43,7 +43,7 @@ enum class Added(val label: String, private val days: Int) {
     fun fits(at: Long, now: Long): Boolean = at > 0 && now - at <= days * DAY
 }
 
-enum class SongFacet(val label: String) { GENRE("Genre"), SPEED("Speed (BPM)"), YEARS("Years"), PLAYED("Played"), ADDED("Added"), STARRED("Starred") }
+enum class SongFacet(val label: String) { GENRE("Genre"), SPEED("Speed (BPM)"), YEARS("Years"), PLAYED("Played"), ADDED("Added"), STARRED("Stars") }
 
 data class SongOption(val key: String, val label: String, val count: Int, val on: Boolean, /** The big group it's in: a genre under "Rock". */ val under: String? = null)
 
@@ -67,7 +67,7 @@ data class SongRule(
                 SongFacet.YEARS -> on.sorted().map { if (it == NONE) "no year" else "${it}s" }
                 SongFacet.PLAYED -> Played.entries.filter { it.name in on }.map { it.said }
                 SongFacet.ADDED -> Added.entries.filter { it.name in on }.map { "added " + it.label.lowercase() }
-                SongFacet.STARRED -> on.map { "starred" }
+                SongFacet.STARRED -> if (STARRED in on) listOf("starred") else on.sortedDescending().map { if (it == "1") "1 star" else "$it stars" }
                 SongFacet.SPEED -> Speed.entries.filter { it.name in on }.map { it.said } + listOfNotNull("no BPM".takeIf { NONE in on })
             }.joinToString(" or ").ifEmpty { null }
         } + listOfNotNull(limit?.let { "at most $it" })
@@ -109,7 +109,7 @@ data class SongRule(
         SongFacet.YEARS -> listOf(s.year?.let { "${it / 10 * 10}" } ?: NONE)
         SongFacet.PLAYED -> Played.entries.filter { it.fits(p, now) }.map { it.name }
         SongFacet.ADDED -> Added.entries.filter { it.fits(s.addedAt, now) }.map { it.name }
-        SongFacet.STARRED -> if (p?.starred == true) listOf(STARRED) else emptyList()
+        SongFacet.STARRED -> if (p != null && p.stars > 0) listOf(STARRED, "${p.stars}") else emptyList()
         SongFacet.SPEED -> listOf(s.bpm?.let { b -> Speed.entries.first { it.fits(b) }.name } ?: NONE)
     }
 
@@ -137,6 +137,7 @@ data class SongRule(
             SongSort.PLAYS -> compareBy { plays[it.id]?.count ?: 0 }
             SongSort.ADDED -> compareBy { it.addedAt }
             SongSort.HEARD -> compareBy { plays[it.id]?.lastAt ?: 0L }
+            SongSort.STARS -> compareBy { plays[it.id]?.stars ?: 0 }
             // The ones that aren't measured are at the end either way.
             SongSort.BPM -> compareBy { it.bpm ?: if (down) 0.0 else 1_000.0 }
         }
@@ -163,7 +164,7 @@ data class SongRule(
                 SongFacet.YEARS -> (counts.keys + on - NONE).sortedDescending().map { option(it, "${it}s") } + option(NONE, "No year")
                 SongFacet.PLAYED -> Played.entries.map { option(it.name, it.label) }
                 SongFacet.ADDED -> Added.entries.map { option(it.name, it.label) }
-                SongFacet.STARRED -> listOf(option(STARRED, "Starred"))
+                SongFacet.STARRED -> listOf(option(STARRED, "Any stars")) + (5 downTo 1).map { option("$it", "★".repeat(it)) }
                 SongFacet.SPEED -> Speed.entries.map { option(it.name, it.label) } + option(NONE, "Not measured")
             }.filter { it.count > 0 || it.on }
         }
@@ -185,7 +186,7 @@ data class SongRule(
 
     companion object {
         const val NONE = "-"
-        /** The one thing to tick under [SongFacet.STARRED]. */
+        /** Under [SongFacet.STARRED]: any number of stars. The other things to tick there are "1" to "5". */
         const val STARRED = "YES"
     }
 }
@@ -201,7 +202,7 @@ internal object SongRuleFile : KSerializer<SongRule> {
         val alsoPicked: Map<String, Set<String>> = emptyMap(), val sortNow: String? = null,
     )
 
-    private val LATER = setOf(SongFacet.SPEED.name, SongFacet.STARRED.name, SongSort.BPM.name)
+    private val LATER = setOf(SongFacet.SPEED.name, SongFacet.STARRED.name, SongSort.BPM.name, SongSort.STARS.name)
     override val descriptor: SerialDescriptor get() = Written.serializer().descriptor
 
     override fun serialize(encoder: Encoder, value: SongRule) {
