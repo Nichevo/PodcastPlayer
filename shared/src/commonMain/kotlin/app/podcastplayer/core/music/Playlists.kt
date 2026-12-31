@@ -24,6 +24,23 @@ enum class Speed(val label: String, internal val said: String, private val from:
     fun fits(bpm: Double): Boolean = bpm.roundToInt() in from until below
 }
 
+/**
+ * Songs to walk or run to: those between two speeds, in beats a minute. It's one of the keys under [SongFacet.SPEED],
+ * so an app from before it was there passes it on unharmed.
+ */
+data class Beat(val from: Int, val to: Int, /** One at 60 fits a walk at 120 too, and one at 170 a stroll at 85. */ val doubles: Boolean = true) {
+    val key: String get() = "$from-$to" + if (doubles) "x2" else ""
+    val said: String get() = "$from to $to BPM"
+
+    /** The speed it's walked at: its own, twice that or half; null when none of them fits. */
+    fun of(bpm: Double?): Double? = if (bpm == null) null else (if (doubles) listOf(bpm, bpm * 2, bpm / 2) else listOf(bpm)).firstOrNull { it.roundToInt() in from..to }
+
+    companion object {
+        private val KEY = Regex("""(\d{1,3})-(\d{1,3})(x2)?""")
+        fun of(key: String): Beat? = KEY.matchEntire(key)?.groupValues?.let { (_, a, b, x) -> Beat(a.toInt(), b.toInt(), x.isNotEmpty()) }
+    }
+}
+
 private const val DAY = 86_400_000L
 
 enum class Played(val label: String, internal val said: String) {
@@ -68,10 +85,13 @@ data class SongRule(
                 SongFacet.PLAYED -> Played.entries.filter { it.name in on }.map { it.said }
                 SongFacet.ADDED -> Added.entries.filter { it.name in on }.map { "added " + it.label.lowercase() }
                 SongFacet.STARRED -> if (STARRED in on) listOf("starred") else on.sortedDescending().map { if (it == "1") "1 star" else "$it stars" }
-                SongFacet.SPEED -> Speed.entries.filter { it.name in on }.map { it.said } + listOfNotNull("no BPM".takeIf { NONE in on })
+                SongFacet.SPEED -> Speed.entries.filter { it.name in on }.map { it.said } + on.mapNotNull { Beat.of(it)?.said } + listOfNotNull("no BPM".takeIf { NONE in on })
             }.joinToString(" or ").ifEmpty { null }
         } + listOfNotNull(limit?.let { "at most $it" })
     ).joinToString(" · ").replaceFirstChar { it.uppercase() }.ifEmpty { "All your music" }
+
+    /** The speeds it asks for, when it was made by beat. */
+    val beat: Beat? get() = picked[SongFacet.SPEED]?.firstNotNullOfOrNull(Beat::of)
 
     val filtering: Boolean get() = words.isNotBlank() || picked.isNotEmpty()
 
@@ -114,7 +134,9 @@ data class SongRule(
     }
 
     private fun fits(s: Song, p: SongPlays?, now: Long, except: SongFacet? = null): Boolean =
-        wanted.all { (f, on) -> f == except || keys(f, s, p, now).any { it in on } }
+        wanted.all { (f, on) -> f == except || keys(f, s, p, now).any { it in on } || f == SongFacet.SPEED && beats.any { it.of(s.bpm) != null } }
+
+    private val beats: List<Beat> by lazy { picked[SongFacet.SPEED].orEmpty().mapNotNull(Beat::of) }
 
     private fun found(songs: List<Song>): List<Song> {
         val want = BookText.plain(words).split(' ').filter { it.isNotEmpty() }
@@ -139,7 +161,7 @@ data class SongRule(
             SongSort.HEARD -> compareBy { plays[it.id]?.lastAt ?: 0L }
             SongSort.STARS -> compareBy { plays[it.id]?.stars ?: 0 }
             // The ones that aren't measured are at the end either way.
-            SongSort.BPM -> compareBy { it.bpm ?: if (down) 0.0 else 1_000.0 }
+            SongSort.BPM -> compareBy { s -> beats.firstNotNullOfOrNull { it.of(s.bpm) } ?: s.bpm ?: if (down) 0.0 else 1_000.0 }
         }
         // What's the same stays in album order, whichever way the list goes.
         return songs.sortedWith((if (down) by.reversed() else by).thenBy { it.byArtist }.thenBy { it.byAlbum }.then(Songs.ALBUM_ORDER))
@@ -165,7 +187,7 @@ data class SongRule(
                 SongFacet.PLAYED -> Played.entries.map { option(it.name, it.label) }
                 SongFacet.ADDED -> Added.entries.map { option(it.name, it.label) }
                 SongFacet.STARRED -> listOf(option(STARRED, "Any stars")) + (5 downTo 1).map { option("$it", "★".repeat(it)) }
-                SongFacet.SPEED -> Speed.entries.map { option(it.name, it.label) } + option(NONE, "Not measured")
+                SongFacet.SPEED -> beats.map { b -> SongOption(b.key, b.said, found.count { fits(it, plays[it.id], now, except = f) && b.of(it.bpm) != null }, true) } + Speed.entries.map { option(it.name, it.label) } + option(NONE, "Not measured")
             }.filter { it.count > 0 || it.on }
         }
     }

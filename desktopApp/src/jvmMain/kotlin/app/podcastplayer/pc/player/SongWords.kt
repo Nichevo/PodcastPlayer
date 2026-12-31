@@ -243,6 +243,8 @@ class SongWords(
     internal fun moved(to: Map<String, String>) {
         for ((was, id) in to) {
             val w = _state.value.known[was] ?: continue
+            // A song that has words already keeps those.
+            if (_state.value.known[id]?.from != null) continue
             if (w.from != null) { file(id).delete(); if (!file(was).renameTo(file(id))) continue }
             // Another title can be found where the old one wasn't.
             _state.update { it.copy(known = it.known - was + (id to if (w.from == null && !w.byHand) w.copy(askedAt = 0) else w)) }

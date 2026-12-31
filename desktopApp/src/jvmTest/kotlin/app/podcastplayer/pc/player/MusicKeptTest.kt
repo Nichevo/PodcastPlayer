@@ -55,6 +55,36 @@ class MusicKeptTest {
     }
 
     @Test
+    fun hiddenCopiesGoToTheOneThatIsKept() {
+        fun f(name: String, album: String, bytes: Int) = """{"folder":"${folder.path.replace("\\", "\\\\")}","path":"$name.mp3","bytes":$bytes,"modifiedAt":1,"durationMs":200000,"tags":{"title":"One","artist":"Orla Finch","album":"$album"},"addedAt":1}"""
+        File(AppFiles.dir, "music-files.json").writeText("""{"files":[${f("a", "Second Post", 8_000_000)},${f("b", "Best of", 3_200_000)}]}""")
+        val m = Music()
+        val twice = m.data.value.twice.single()
+        val (good, poor) = twice.copies.map { it.song.id }
+        assertEquals("Second Post", twice.copies[0].song.album)
+        m.star(mapOf(poor to 4)); m.listened(poor, 200_000, play = true, between = false); m.listened(good, 200_000, play = true, between = false)
+        val list = m.newPlaylist("Mine", listOf(poor))
+        val undo = m.hide(mapOf(poor to good))
+        fun check(d: MusicData) {
+            assertEquals(listOf(good), d.songs.map { it.id }); assertEquals(mapOf(good to 4), d.given); assertEquals(2, d.plays[good]?.count)
+            assertEquals(listOf(good), d.songs(d.playlist(list)!!).map { it.id }); assertEquals(emptyList(), d.twice)
+        }
+        check(m.data.value); check(Music().data.value); assertEquals(mapOf(poor to good), Music().moved)
+        undo()
+        m.data.value.let { d -> assertEquals(2, d.songs.size); assertEquals(mapOf(poor to 4), d.given); assertEquals(1, d.twice.size) }
+        assertEquals(emptyMap(), m.moved)
+        m.hide(mapOf(poor to good)); m.unhide(listOf(poor))
+        m.data.value.let { d -> assertEquals(2, d.songs.size); assertEquals(mapOf(good to 4), d.given); assertEquals(1, d.twice.size) }
+        // The kept file is deleted: the hidden one takes over.
+        m.hide(mapOf(poor to good))
+        File(folder, "b.mp3").writeText("x"); File(folder, "notes.txt").writeText("x")
+        m.scan()
+        m.data.value.let { d -> assertEquals(listOf(poor), d.songs.map { it.id }); assertEquals(mapOf(poor to 4), d.given); assertEquals(2, d.plays[poor]?.count); assertEquals(emptyMap(), d.hidden) }
+        assertEquals(mapOf(good to poor), m.moved)
+        m.setApart(twice.ids, true); assertEquals(listOf(twice.ids), Music().data.value.apart)
+    }
+
+    @Test
     fun anEmptyFolderIsADriveThatIsOff() {
         known("One", "Two")
         val m = Music()

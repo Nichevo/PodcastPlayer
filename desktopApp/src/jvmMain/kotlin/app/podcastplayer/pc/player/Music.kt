@@ -18,11 +18,14 @@ import app.podcastplayer.core.music.SentSong
 import app.podcastplayer.core.music.SharedMusic
 import app.podcastplayer.core.music.Song
 import app.podcastplayer.core.music.SongBuilder
+import app.podcastplayer.core.music.SongCopies
+import app.podcastplayer.core.music.SongCopy
 import app.podcastplayer.core.music.SongFinder
 import app.podcastplayer.core.music.SongMoves
 import app.podcastplayer.core.music.SongLists
 import app.podcastplayer.core.music.SongPlays
 import app.podcastplayer.core.music.SongRule
+import app.podcastplayer.core.music.SongTwice
 import app.podcastplayer.core.music.Tempo
 import app.podcastplayer.core.sync.SyncFiles
 import app.podcastplayer.pc.AppFiles
@@ -83,6 +86,11 @@ data class MusicData(
     /** Songs that were bought with copy protection, and folders that aren't there now (a drive that's off). */
     val locked: Int = 0,
     val missing: List<String> = emptyList(),
+    /** Every song there is a file of, also the copies that are hidden: those go from their id to the song that was kept. */
+    val files: List<SongCopy> = emptyList(),
+    val hidden: Map<String, String> = emptyMap(),
+    /** Songs that look like copies and were said not to be. */
+    val apart: List<Set<String>> = emptyList(),
     /** How many songs each folder gave. */
     val folders: Map<String, Int> = emptyMap(),
     /** Songs in the folders that aren't there now. */
@@ -102,6 +110,8 @@ data class MusicData(
     val starred: Set<String> get() = given.keys
     /** The songs that should be on the phone, whether they're there yet or not. */
     val wanted: Set<String> by lazy { if (wishes.isEmpty()) emptySet() else shared.onPhone(byId, plays, System.currentTimeMillis()) }
+
+    val twice: List<SongTwice> by lazy { SongCopies.find(files.filter { it.song.id in byId }, apart) }
 
     fun playlist(id: String?): Playlist? = playlists.firstOrNull { it.id == id }
 
@@ -150,6 +160,8 @@ class Music {
         val imports: Map<String, ImportedList> = emptyMap(),
         val moved: Map<String, String> = emptyMap(),
         val stars: Map<String, BookWish> = emptyMap(),
+        val hidden: Map<String, String> = emptyMap(),
+        val apart: List<Set<String>> = emptyList(),
     )
 
     private val cacheFile get() = File(AppFiles.dir, "music-files.json")
@@ -192,7 +204,7 @@ class Music {
             days = days(daysFile), phoneDays = days(phoneDaysFile), playlists = saved.playlists.orEmpty(), mine = saved.plays, phonePlays = saved.phonePlays,
             marks = saved.marks.ifEmpty { saved.never.associateWith { BookWish(true, 1) } }, gone = saved.gone, wishes = saved.wishes, stars = saved.stars,
             onPhone = saved.onPhone, phoneBytes = saved.phoneBytes, phoneAt = saved.phoneAt, sent = saved.sent,
-            between = saved.between, gap = saved.gap,
+            between = saved.between, gap = saved.gap, hidden = saved.hidden, apart = saved.apart,
             // A list whose playlist was removed was only kept for taking that back.
             imports = saved.imports.filterKeys { id -> saved.playlists.orEmpty().any { it.id == id } },
         )
@@ -320,24 +332,63 @@ class Music {
             // Another song under the same file name isn't the old one with other tags.
             if (old != it.first && old !in ids && abs(was.durationMs - it.second) < 3_000) to[old] = it.first
         }
+        for ((was, id) in to) { speeds.remove(was)?.let { speeds[id] = it }; gains.remove(was)?.let { gains[id] = it } }
+        val s = SongCopies.settle(_data.value.hidden, to, ids)
         // An id that's in use again is that song's own.
-        val all = SongMoves.add(moved, to).filterKeys { it !in ids }
-        if (all == moved) return
+        move(s.moves, SongMoves.add(moved, s.moves).filterKeys { it !in ids || it in s.hidden }, s.hidden, to)
+    }
+
+    /** What's known about songs goes along to other ids: [all] is what the phone hears of it, [same] are the ones that are still the same file. */
+    private fun move(to: Map<String, String>, all: Map<String, String>, hidden: Map<String, String>, same: Map<String, String> = emptyMap()) {
+        if (all == moved && hidden == _data.value.hidden) return
         moved = all
         if (to.isNotEmpty()) renamed(to)
-        for ((was, id) in to) { speeds.remove(was)?.let { speeds[id] = it }; gains.remove(was)?.let { gains[id] = it } }
-        if (to.isNotEmpty()) change { d ->
+        change { d ->
             val s = SongMoves.shared(d.shared, to)
             val at = System.currentTimeMillis()
             d.copy(
+                hidden = hidden,
                 playlists = s.playlists.mapIndexed { i, p -> if (p == d.playlists[i]) p else p.copy(changedAt = at) }, wishes = s.wishes, marks = s.never, stars = s.stars,
                 imports = d.imports.mapValues { (_, l) -> l.copy(songs = l.songs.map { x -> if (x.song in to) x.copy(song = to[x.song]) else x }) },
                 mine = SongMoves.plays(d.mine, to), days = SongMoves.days(d.days, to), phonePlays = SongMoves.plays(d.phonePlays, to), phoneDays = SongMoves.days(d.phoneDays, to),
-                sent = d.sent.mapKeys { to[it.key] ?: it.key }, gap = SongMoves.gap(d.gap, to),
+                sent = d.sent.mapKeys { same[it.key] ?: it.key }, gap = SongMoves.gap(d.gap, to),
             )
         }
         save()
     }
+
+    /** Hides copies of songs: each goes to the song that's kept, with its plays, stars and places in playlists. What's given back undoes it. */
+    @Synchronized
+    fun hide(copies: Map<String, String>): () -> Unit {
+        val was = _data.value
+        val before = moved
+        // One that others were hidden for may be hidden itself now.
+        val hidden = (was.hidden.mapValues { (_, k) -> copies[k] ?: k } + copies).filter { (a, b) -> a != b }
+        move(copies, SongMoves.add(moved, copies).filterKeys { it in hidden || it !in was.byId }, hidden)
+        showAgain()
+        return {
+            moved = before
+            change { d ->
+                d.copy(
+                    playlists = was.playlists, wishes = was.wishes, marks = was.marks, stars = was.stars, imports = was.imports, mine = was.mine, days = was.days,
+                    phonePlays = was.phonePlays, phoneDays = was.phoneDays, sent = was.sent, gap = was.gap, hidden = was.hidden,
+                )
+            }
+            showAgain()
+        }
+    }
+
+    /** Hidden copies are songs of their own again. Their plays and stars stay with the one that was kept. */
+    @Synchronized
+    fun unhide(ids: Collection<String>) {
+        moved = moved - ids.toSet()
+        change { it.copy(hidden = it.hidden - ids.toSet()) }
+        showAgain()
+    }
+
+    fun setApart(ids: Set<String>, on: Boolean) = change { d -> d.copy(apart = if (on) d.apart + listOf(ids) else d.apart - listOf(ids).toSet()) }
+
+    private fun showAgain() = show(cache.values.filter { it.folder in folders() }, _data.value.missing)
 
     private fun show(list: Collection<Cached>, missing: List<String>) {
         val songs = LinkedHashMap<String, Song>()
@@ -345,17 +396,23 @@ class Music {
         val away = HashSet<String>()
         val count = HashMap<String, Int>()
         val listed = listedSpeeds(_data.value.imports)
+        val all = ArrayList<SongCopy>()
+        val hidden = _data.value.hidden
+        val ids = list.mapTo(HashSet()) { it.song().id }
         // Of two copies of a song, the one that's there now.
         for (c in list.sortedBy { it.folder in missing }) {
             val s = c.song()
             count[c.folder] = (count[c.folder] ?: 0) + 1
-            if (s.id in songs) continue
-            songs[s.id] = if (s.bpm != null) s else s.copy(bpm = listed[s.id] ?: speeds[s.id]?.takeIf { it > 0 })
+            if (s.id in where) continue
             where[s.id] = c.file
+            all += SongCopy(s, c.file.extension.lowercase())
+            // A hidden one comes back when the one that was kept is gone.
+            if (hidden[s.id].let { it != null && it in ids }) continue
+            songs[s.id] = if (s.bpm != null) s else s.copy(bpm = listed[s.id] ?: speeds[s.id]?.takeIf { it > 0 })
             if (c.folder in missing) away += s.id
         }
         files = where
-        _data.update { it.copy(songs = songs.values.toList(), byId = songs, folders = count, missing = missing, away = away) }
+        _data.update { it.copy(songs = songs.values.toList(), byId = songs, files = all, folders = count, missing = missing, away = away) }
     }
 
     private fun covers(mine: Int) {
@@ -459,7 +516,7 @@ class Music {
         if (
             was.playlists != now.playlists || was.mine != now.mine || was.marks != now.marks || was.stars != now.stars || was.between != now.between || was.gap != now.gap ||
             was.gone != now.gone || was.wishes != now.wishes || was.onPhone != now.onPhone || was.phonePlays != now.phonePlays || was.sent != now.sent || was.phoneAt != now.phoneAt ||
-            was.imports != now.imports
+            was.imports != now.imports || was.hidden != now.hidden || was.apart != now.apart
         ) save()
         fun write(f: File, days: List<MusicDay>) = runCatching { AppFiles.writeAtomic(f, SyncFiles.json.encodeToString(ListSerializer(MusicDay.serializer()), days)) }
         if (was.days != now.days) write(daysFile, now.days)
@@ -470,7 +527,7 @@ class Music {
     private fun save() {
         val d = _data.value
         val s = Saved(d.playlists.takeIf { made || it.isNotEmpty() }, d.mine, emptySet(), d.between, d.gap, HashMap(gains),
-            d.marks, d.gone, d.wishes, d.onPhone, d.phoneBytes, d.phoneAt, d.phonePlays, d.sent, catalogueSent, d.imports, moved, d.stars)
+            d.marks, d.gone, d.wishes, d.onPhone, d.phoneBytes, d.phoneAt, d.phonePlays, d.sent, catalogueSent, d.imports, moved, d.stars, d.hidden, d.apart)
         runCatching { AppFiles.writeAtomic(savedFile, SyncFiles.json.encodeToString(Saved.serializer(), s)) }
     }
 
