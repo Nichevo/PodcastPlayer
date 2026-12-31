@@ -87,8 +87,6 @@ class SongWords(
     @Volatile private var quietUntil = 0L
 
     fun start() {
-        music.scanned = { fresh = true; wake() }
-        music.renamed = ::moved
         thread(isDaemon = true, name = "music-lyrics", priority = Thread.MIN_PRIORITY) {
             while (true) {
                 val more = try { step() } catch (_: Exception) { false }
@@ -96,6 +94,9 @@ class SongWords(
             }
         }
     }
+
+    /** The folders were looked through. */
+    fun looked() { fresh = true; wake() }
 
     /** Something else is playing, or the setting was changed. */
     fun wake() = synchronized(bell) { bell.notifyAll() }

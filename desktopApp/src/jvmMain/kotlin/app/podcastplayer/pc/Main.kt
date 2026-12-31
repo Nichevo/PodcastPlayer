@@ -94,6 +94,8 @@ import app.podcastplayer.pc.player.YouTubeAccount
 import app.podcastplayer.pc.player.AutoPause
 import app.podcastplayer.pc.player.AutoPauseSettings
 import app.podcastplayer.pc.player.LyricsSettings
+import app.podcastplayer.pc.player.PartsSettings
+import app.podcastplayer.pc.player.SongParts
 import app.podcastplayer.pc.player.SongWords
 import app.podcastplayer.pc.player.BetweenPodcasts
 import app.podcastplayer.pc.player.Music
@@ -181,18 +183,25 @@ private fun runApp() = application {
     val songs = remember {
         val music = Music()
         music.foldersChanged = { desk.books.rescan() }
-        val musicPlayer = MusicPlayer(music, scope, turn)
+        val parts = SongParts(music)
+        val musicPlayer = MusicPlayer(music, scope, turn, parts = parts::file)
         val words = SongWords(music)
+        music.scanned = { words.looked(); parts.looked() }
+        music.renamed = { words.moved(it); parts.moved(it) }
+        parts.playing = { musicPlayer.now.value.song?.id }
+        parts.ready = { musicPlayer.mixChanged(it); syncRef[0]?.soon() }
+        parts.start()
         words.playing = { musicPlayer.now.value.song?.id }
         words.start()
         music.rescan { syncRef[0]?.soon() }
         music.watchFolders()
-        val sender = MusicSender(music, words, desk.server::info) { syncRef[0]?.soon() }
+        val sender = MusicSender(music, words, parts, desk.server::info) { syncRef[0]?.soon() }
         desk.server.songs = sender::file
         desk.server.pictures = sender::picture
         desk.server.lyrics = sender::lyrics
+        desk.server.parts = sender::parts
         desk.server.songsWanted = { sender.wanted }
-        MusicDesk(music, words, musicPlayer, BetweenPodcasts(music, musicPlayer, library, player, scope).also { it.start() }, turn, sender) { syncRef[0]?.soon() }
+        MusicDesk(music, words, parts, musicPlayer, BetweenPodcasts(music, musicPlayer, library, player, scope).also { it.start() }, turn, sender) { syncRef[0]?.soon() }
     }
     val auto = remember {
         AutoPause(
@@ -453,6 +462,7 @@ private fun SettingsScreen(engine: Engine, ui: HelperUi, youtube: YouTube, updat
             Text("Speed follows the phone: each show's own speed, else the phone's default. Shift+← / → changes it while playing.", color = Quiet, fontSize = 12.sp)
         }
         Section("Auto-pause") { AutoPauseSettings(auto) }
+        Section("Vocals and drums") { PartsSettings(songs) }
         Section("Lyrics") { LyricsSettings(songs) }
         Section("Lists") {
             Row(verticalAlignment = Alignment.CenterVertically) {

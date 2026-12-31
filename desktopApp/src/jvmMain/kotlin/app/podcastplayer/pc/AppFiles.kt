@@ -36,6 +36,9 @@ object AppFiles {
     val musicLyrics: File get() = File(dir, "music-lyrics").apply { mkdirs() }
     /** Songs on their way to the phone, as smaller copies. */
     val musicPhone: File get() = File(dir, "music-phone").apply { mkdirs() }
+    /** Songs taken apart into vocals, drums, bass and the rest; and those on their way to the phone. */
+    val musicParts: File get() = File(dir, "music-parts").apply { mkdirs() }
+    val musicPartsPhone: File get() = File(dir, "music-parts-phone").apply { mkdirs() }
     val configFile: File get() = File(dir, "config.json")
     val doneFile: File get() = File(dir, "done.json")
     val logFile: File get() = File(dir, "helper.log")

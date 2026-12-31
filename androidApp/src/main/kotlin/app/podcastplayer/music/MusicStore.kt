@@ -18,7 +18,9 @@ import app.podcastplayer.core.music.MusicPc
 import app.podcastplayer.core.music.MusicPhone
 import app.podcastplayer.core.music.MusicSync
 import app.podcastplayer.core.music.PhoneMusicState
+import app.podcastplayer.core.music.PartsMix
 import app.podcastplayer.core.music.Playlist
+import app.podcastplayer.core.music.SentParts
 import app.podcastplayer.core.music.SentSong
 import app.podcastplayer.core.music.SharedMusic
 import app.podcastplayer.core.music.Song
@@ -73,6 +75,10 @@ data class PhoneMusic(
     /** Songs whose words are here, and the ones the PC has words for, each with the name of its words (see [MusicPc.lyrics]). */
     val lyrics: Map<String, String> = emptyMap(),
     val lyricsReady: Map<String, String> = emptyMap(),
+    /** Songs whose parts (vocals, drums, bass and the rest) are here; those the PC has ready, and those it has split. */
+    val parts: Map<String, File> = emptyMap(),
+    val partsReady: Map<String, SentParts> = emptyMap(),
+    val split: Set<String> = emptySet(),
 ) {
     val byId: Map<String, Song> by lazy { songs.associateBy { it.id } }
     val have: Set<String> get() = files.keys
@@ -85,6 +91,12 @@ data class PhoneMusic(
     val playlists: List<Playlist> get() = shared.playlists
     /** Songs that should be here, whether they are yet or not. */
     val wanted: Set<String> by lazy { if (shared.wishes.isEmpty()) emptySet() else shared.onPhone(byId, plays, System.currentTimeMillis()) }
+    val partsWanted: Set<String> by lazy { shared.partsOnPhone(byId, plays, System.currentTimeMillis()) }
+    /** Its parts were taken off by hand: they aren't used any more, also while it still plays. */
+    private fun partsOff(id: String) = shared.parts[MusicFiles.songKey(id)]?.onPhone == false
+    val usableParts: Set<String> by lazy { parts.keys.filterNotTo(HashSet(), ::partsOff) }
+    /** The ones that can be fetched now. */
+    val partsMissing: List<String> by lazy { partsWanted.filter { it !in parts && it in partsReady } }
     val missing: List<String> by lazy { wanted.filter { it !in files } }
 
     fun playlist(id: String?): Playlist? = playlists.firstOrNull { it.id == id }
@@ -102,6 +114,7 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
     private val coverDir get() = File(dir, "covers").apply { mkdirs() }
     private val lyricsDir get() = File(dir, "lyrics").apply { mkdirs() }
     private val audioDir get() = File(context.getExternalFilesDir(null) ?: context.filesDir, "music").apply { mkdirs() }
+    private val partsDir get() = File(context.getExternalFilesDir(null) ?: context.filesDir, "music-parts").apply { mkdirs() }
     private val savedFile get() = File(dir, "state.json")
     private val catalogueFile get() = File(dir, "catalogue.json")
 
@@ -121,8 +134,10 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
                 catalogue = s.catalogue
                 server = s.server
                 val files = onDisk()
+                val parts = partsDir.listFiles().orEmpty().filter { !it.name.endsWith(PART) }.associateBy { it.nameWithoutExtension }
                 _data.value = PhoneMusic(
-                    loaded = true, songs = list.songs, covers = list.covers, shared = s.shared, files = files, usedBytes = files.values.sumOf { it.length() }, ready = s.ready,
+                    loaded = true, songs = list.songs, covers = list.covers, shared = s.shared, files = files, usedBytes = (files.values + parts.values).sumOf { it.length() }, ready = s.ready,
+                    parts = parts, partsReady = s.parts, split = s.split,
                     mine = s.mine, pcPlays = s.pcPlays, days = s.days, pcDays = s.pcDays, between = s.between, gap = s.gap, queue = s.queue, pcAt = s.pcAt, eq = s.eq,
                     lyrics = lyricsDir.list().orEmpty().filter { it.endsWith(LYRICS) }.associate { it.substringBefore('-') to it.substringAfter('-').removeSuffix(LYRICS) }, lyricsReady = s.lyrics,
                 )
@@ -148,6 +163,21 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
         if (!part(id).renameTo(to)) return
         _data.getAndUpdate { it.copy(files = it.files + (id to to), usedBytes = it.usedBytes + to.length()) }
     }
+
+    fun partsPart(id: String) = File(partsDir, id + PART)
+
+    fun partsArrived(id: String) {
+        val to = File(partsDir, "$id.flac")
+        if (!partsPart(id).renameTo(to)) return
+        _data.getAndUpdate { it.copy(parts = it.parts + (id to to), usedBytes = it.usedBytes + to.length()) }
+    }
+
+    /** Parts this phone couldn't play: their songs play as they were made. */
+    private val badParts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    fun partsFailed(id: String) { badParts += id }
+
+    /** The file a song plays from: its parts when one is louder or softer, or else the song itself. */
+    fun source(id: String): File? = _data.value.let { d -> d.parts[id]?.takeIf { id in d.usableParts && !d.shared.mix(id).asMade && id !in badParts } ?: d.files[id] }
 
     fun coming(id: String?, waiting: String? = null) { _data.getAndUpdate { it.copy(coming = id, waiting = waiting) } }
 
@@ -180,7 +210,7 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
     fun playable(id: String, mediaId: String = MEDIA + id): MediaItem? {
         val d = _data.value
         val s = d.byId[id] ?: return null
-        val file = d.files[id] ?: return null
+        val file = d.files[id]?.let { source(id) } ?: return null
         return MediaItem.Builder()
             .setMediaId(mediaId)
             .setUri(file.toUri())
@@ -213,7 +243,7 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
             synchronized(saveTurn) {
                 val d = _data.value
                 if (!d.loaded) return@launch
-                write(savedFile, PhoneMusicState(d.shared, d.ready, d.mine, d.pcPlays, d.days, d.pcDays, d.between, d.gap, d.queue, d.pcAt, catalogue, server, d.eq, d.lyricsReady).toJson())
+                write(savedFile, PhoneMusicState(d.shared, d.ready, d.mine, d.pcPlays, d.days, d.pcDays, d.between, d.gap, d.queue, d.pcAt, catalogue, server, d.eq, d.lyricsReady, d.partsReady, d.split).toJson())
             }
         }
     }
@@ -237,6 +267,21 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
 
     private fun wish(keys: List<String>, on: Boolean) {
         change { d -> d.copy(shared = d.shared.copy(wishes = d.shared.wishes + keys.associateWith { BookWish(on, System.currentTimeMillis()) })) }
+        if (!on) scope.launch(Dispatchers.IO) { tidy() }
+    }
+
+    fun mix(id: String, mix: PartsMix) = change { d -> d.copy(shared = d.shared.copy(mixes = d.shared.mixes + (id to mix.copy(at = System.currentTimeMillis())))) }
+
+    fun sendParts(ids: Collection<String>, on: Boolean) {
+        change { d ->
+            val at = System.currentTimeMillis()
+            // The song itself has to stay as well: one that's only here until it has played comes along.
+            val stay = if (on) ids.filter { it !in d.wanted } else emptyList()
+            d.copy(shared = d.shared.copy(
+                parts = d.shared.parts + ids.associate { MusicFiles.songKey(it) to BookWish(on, at) },
+                wishes = d.shared.wishes + stay.associate { MusicFiles.songKey(it) to BookWish(true, at) },
+            ))
+        }
         if (!on) scope.launch(Dispatchers.IO) { tidy() }
     }
 
@@ -292,8 +337,14 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
         // Parts of songs that aren't wanted any more.
         audioDir.listFiles().orEmpty().filter { it.name.endsWith(PART) && it.name.removeSuffix(PART) !in d.wanted }.forEach { it.delete() }
         if (gone.isNotEmpty()) {
-            _data.getAndUpdate { x -> x.copy(files = x.files - gone).let { it.copy(usedBytes = it.files.values.sumOf(File::length)) } }
+            _data.getAndUpdate { x -> x.copy(files = x.files - gone).let { it.copy(usedBytes = (it.files.values + it.parts.values).sumOf(File::length)) } }
             gone.forEach { d.files[it]?.delete() }
+        }
+        val apart = _data.value.let { x -> x.parts.filterKeys { it !in x.partsWanted && (it !in playing || it !in x.usableParts) } }
+        partsDir.listFiles().orEmpty().filter { it.name.endsWith(PART) && it.name.removeSuffix(PART) !in d.partsWanted }.forEach { it.delete() }
+        if (apart.isNotEmpty()) {
+            _data.getAndUpdate { x -> x.copy(parts = x.parts - apart.keys).let { it.copy(usedBytes = (it.files.values + it.parts.values).sumOf(File::length)) } }
+            apart.values.forEach { it.delete() }
         }
         // Words of songs that left, and ones that were taken away on the PC.
         val words = _data.value.let { x -> x.lyrics.filterKeys { it !in x.lyricsReady || it !in x.files && it !in x.wanted } }
@@ -316,6 +367,12 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
             val file = File(audioDir, "$id.${from.extension}")
             if (id in _data.value.files || !from.renameTo(file)) continue
             _data.getAndUpdate { it.copy(files = it.files - was + (id to file)) }
+        }
+        for ((was, id) in to) {
+            val from = _data.value.parts[was] ?: continue
+            val file = File(partsDir, "$id.flac")
+            if (id in _data.value.parts || !from.renameTo(file)) continue
+            _data.getAndUpdate { it.copy(parts = it.parts - was + (id to file)) }
         }
         fun go(d: PhoneMusic) = d.copy(
             shared = SongMoves.shared(d.shared, to), mine = SongMoves.plays(d.mine, to), pcPlays = SongMoves.plays(d.pcPlays, to), days = SongMoves.days(d.days, to), pcDays = SongMoves.days(d.pcDays, to),
@@ -349,7 +406,7 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
                 server = pc.server
                 change {
                     it.copy(
-                        shared = it.shared.with(pc.shared), ready = pc.ready, lyricsReady = pc.lyrics, pcAt = pc.writtenAt,
+                        shared = it.shared.with(pc.shared), ready = pc.ready, lyricsReady = pc.lyrics, partsReady = pc.parts, split = pc.split, pcAt = pc.writtenAt,
                         pcPlays = MusicSync.keepPlays(it.pcPlays, pc.plays), pcDays = MusicSync.keepDays(it.pcDays, pc.days),
                     )
                 }
@@ -358,13 +415,13 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
             val d = _data.value
             // Nothing to say to a PC that has no music.
             if (pc != null || d.songs.isNotEmpty()) {
-                val out = MusicPhone(shared = d.shared, have = d.have, usedBytes = d.usedBytes, plays = d.mine, days = d.days)
+                val out = MusicPhone(shared = d.shared, have = d.have, usedBytes = d.usedBytes, haveParts = d.parts.keys, plays = d.mine, days = d.days)
                 if (out != lastSent) {
                     target.write(MusicFiles.PHONE, out.copy(writtenAt = System.currentTimeMillis()).toJson().toByteArray())
                     lastSent = out
                 }
             }
-            if (d.missing.isNotEmpty() || (picturesMissing().isNotEmpty() || lyricsMissing().isNotEmpty()) && server != null) MusicReceiver.start(context)
+            if (d.missing.isNotEmpty() || (picturesMissing().isNotEmpty() || lyricsMissing().isNotEmpty() || d.partsMissing.isNotEmpty()) && server != null) MusicReceiver.start(context)
         }
     }
 

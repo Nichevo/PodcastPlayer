@@ -18,6 +18,7 @@ import app.podcastplayer.widget.PlayerWidgets
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
+import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -45,6 +46,7 @@ import app.podcastplayer.core.books.BookStatus
 import app.podcastplayer.core.books.BookSync
 import app.podcastplayer.core.audio.SpeechEffects
 import app.podcastplayer.core.music.MusicEq
+import app.podcastplayer.core.music.PartsMix
 import app.podcastplayer.core.music.Repeat
 import app.podcastplayer.core.music.Song
 import app.podcastplayer.core.music.Songs
@@ -145,6 +147,8 @@ class PlaybackService : MediaLibraryService() {
     private val speechProcessor = SpeechAudioProcessor()
     /** The EQ, for songs only. */
     private val eqProcessor = MusicEqProcessor()
+    /** The vocals, drums, bass and the rest of a song, each as loud as it was set. */
+    private val partsProcessor = PartsProcessor()
 
     // Ads in the current episode (detected from its transcript or chapters).
     private data class Loaded(val episodeId: Long, val localFile: Boolean)
@@ -176,7 +180,7 @@ class PlaybackService : MediaLibraryService() {
         // Audio only: one audio renderer whose sink runs the speech effects.
         val renderers = RenderersFactory { handler, _, audioListener, _, _ ->
             val sink = DefaultAudioSink.Builder(this)
-                .setAudioProcessors(arrayOf(speechProcessor, eqProcessor))
+                .setAudioProcessors(arrayOf(partsProcessor, speechProcessor, eqProcessor))
                 .build()
             arrayOf(MediaCodecAudioRenderer(this, MediaCodecSelector.DEFAULT, handler, audioListener, sink))
         }
@@ -242,6 +246,7 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         scope.launch { music.data.map { it.eq }.distinctUntilChanged().collect { if (currentSong != null) eqProcessor.eq = it } }
+        scope.launch { music.data.map { it.shared.mixes to it.usableParts }.distinctUntilChanged().collect { useParts() } }
         // The music after the episode that's playing was chosen, or changed.
         scope.launch { between.gaps.map { currentEpisodeId?.let(between::after) }.distinctUntilChanged().collect { addMusic() } }
         scope.launch { repo.movedElsewhere.collect { followOtherDevice(it) } }
@@ -419,6 +424,32 @@ class PlaybackService : MediaLibraryService() {
         if (exo.mediaItemCount == 0) reconcile(repo.db.queue().ids())
     }
 
+    /** Songs play from their parts once one of them is louder or softer: also the one that's on, from where it is. */
+    private fun useParts() {
+        currentSong?.songId?.let { partsProcessor.mix = music.data.value.shared.mix(it) }
+        for (i in 0 until exo.mediaItemCount) {
+            val old = exo.getMediaItemAt(i)
+            val new = old.songId?.let { music.playable(it, old.mediaId) } ?: continue
+            if (new.localConfiguration?.uri == old.localConfiguration?.uri) continue
+            if (i != exo.currentMediaItemIndex) { exo.replaceMediaItem(i, new); continue }
+            // As it was made again: its parts together sound like that too, until it's started anew.
+            if (music.data.value.let { d -> old.songId in d.usableParts && d.shared.mix(old.songId!!).asMade }) continue
+            swapSong(i, new)
+        }
+    }
+
+    private var swapping = false
+
+    /** The song that's on goes on from another file. */
+    private fun swapSong(at: Int, new: MediaItem) {
+        swapping = true
+        silentSeek = true
+        val items = (0 until exo.mediaItemCount).map { if (it == at) new else exo.getMediaItemAt(it) }
+        exo.setMediaItems(items, at, exo.currentPosition)
+        // Its listeners hear of it in a moment, on this thread.
+        scope.launch { delay(100); swapping = false }
+    }
+
     private var currentSong: MediaItem? = null
     private val songMeter = BookMeter()
     private var songHeardMs = 0L
@@ -446,8 +477,8 @@ class PlaybackService : MediaLibraryService() {
         val before = currentSong
         val song = item?.songId
         currentSong = item?.takeIf { song != null }
-        songHeardMs = 0
-        songCounted = false
+        if (!swapping || before?.mediaId != item?.mediaId) { songHeardMs = 0; songCounted = false }
+        partsProcessor.mix = song?.let(music.data.value.shared::mix) ?: PartsMix.AS_MADE
         soundJob?.cancel()
         val alone = item?.alone == true
         if (item != null) {
@@ -943,6 +974,14 @@ class PlaybackService : MediaLibraryService() {
         override fun onPlayerError(error: PlaybackException) {
             Log.w("Playback", "Stopped", error)
             if (!exo.playWhenReady) return
+            // Its parts can't be played on this phone: then the song itself.
+            currentSong?.let { item ->
+                val id = item.songId!!
+                if (exo.currentMediaItem?.localConfiguration?.uri == music.data.value.parts[id]?.toUri()) {
+                    music.partsFailed(id)
+                    music.playable(id, item.mediaId)?.let { swapSong(exo.currentMediaItemIndex, it); exo.prepare(); return }
+                }
+            }
             // A song that can't be played is passed over, but not a whole list of them.
             if (currentSong != null && exo.hasNextMediaItem() && ++badSongs < 5) {
                 exo.seekToNextMediaItem()

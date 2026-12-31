@@ -100,6 +100,8 @@ data class PlayerPrefs(
     /** The sound of all music on this PC, and what's between two songs. */
     val musicEq: MusicEq = MusicEq(),
     val musicJoin: Join = Join.NONE,
+    /** Split songs into vocals, drums, bass and the rest without being asked. */
+    val songParts: Boolean = true,
     /** Ask LRCLIB for lyrics that aren't in the files. */
     val lyrics: Boolean = true,
     /** Under each episode in New and Up Next: a line or two on what it's about. */

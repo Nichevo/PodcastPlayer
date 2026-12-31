@@ -237,20 +237,26 @@ fun SongPlayerScreen(
         Spacer(Modifier.height(if (words) 8.dp else 24.dp))
     }
     }
-    if (sound) SoundSheet(d.eq, act::setEq) { sound = false }
+    if (sound) SoundSheet(d.eq, act::setEq, parts = s?.let { song -> { PartsTab(song, d, act) } }) { sound = false }
     if (queue) QueueSheet(d, state, onSongAt, act) { queue = false }
 }
 
-/** The EQ of all music on this phone. */
+/** The EQ of all music on this phone, and beside it the [parts] of the song that plays. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun SoundSheet(eq: MusicEq, onChange: ((MusicEq) -> MusicEq) -> Unit, onDismiss: () -> Unit) =
+internal fun SoundSheet(eq: MusicEq, onChange: ((MusicEq) -> MusicEq) -> Unit, parts: (@Composable () -> Unit)? = null, onDismiss: () -> Unit) =
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         // The sliders move at once; what's chosen is written down when a finger lets go.
         var moving by remember { mutableStateOf<MusicEq?>(null) }
         val now = moving ?: eq
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
             Text("Sound", style = MaterialTheme.typography.titleLarge)
+            var eqShown by rememberSaveable { mutableStateOf(parts == null) }
+            if (parts != null) SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                SegmentedButton(!eqShown, { eqShown = false }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("Parts") }
+                SegmentedButton(eqShown, { eqShown = true }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("EQ") }
+            }
+            if (!eqShown) { parts?.invoke(); return@Column }
             ToggleRow("EQ for music", eq.on) { on -> onChange { it.copy(on = on) } }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 EqPreset.entries.forEach { p -> FilterChip(eq.on && eq.preset == p, { onChange { it.copy(on = true, preset = p) } }, { Text(p.label) }) }

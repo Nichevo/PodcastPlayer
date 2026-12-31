@@ -16,6 +16,7 @@ object MusicFiles {
     fun song(id: String) = "/song/$id"
     fun lyrics(id: String) = "/lyrics/$id"
     fun cover(albumId: String) = "/album/$albumId"
+    fun parts(id: String) = "/parts/$id"
 
     /** The names wishes go by. */
     fun songKey(id: String) = "song:$id"
@@ -46,13 +47,18 @@ data class SharedMusic(
     val never: Map<String, BookWish> = emptyMap(),
     /** Songs that were given stars (true) or lost them again (false), when, and how many. */
     val stars: Map<String, BookWish> = emptyMap(),
+    /** How loud the parts of a song are, where that isn't as it was made (or was put back to that), and since when. */
+    val mixes: Map<String, PartsMix> = emptyMap(),
+    /** Whose parts should be on the phone too, by the same keys as [wishes]. They only go along with the song itself. */
+    val parts: Map<String, BookWish> = emptyMap(),
 ) {
     /** The newer word on each thing. My playlists keep their order; ones that are new here come after them. */
     fun with(o: SharedMusic): SharedMusic {
         val gone = (gone.keys + o.gone.keys).associateWith { maxOf(gone[it] ?: 0, o.gone[it] ?: 0) }
         val theirs = o.playlists.associateBy { it.id }
         val all = playlists.map { p -> theirs[p.id]?.takeIf { newer(it, p) } ?: p } + o.playlists.filter { p -> playlists.none { it.id == p.id } }
-        return SharedMusic(all.filter { (gone[it.id] ?: -1) < it.changedAt }, gone, newer(wishes, o.wishes), newer(never, o.never), newer(stars, o.stars))
+        return SharedMusic(all.filter { (gone[it.id] ?: -1) < it.changedAt }, gone, newer(wishes, o.wishes), newer(never, o.never), newer(stars, o.stars),
+            mixes + o.mixes.filter { (k, m) -> (mixes[k]?.at ?: -1) < m.at }, newer(parts, o.parts))
     }
 
     /** An app from before a filter was there loses it from a playlist: of two that are as old, the one with more filters is right. */
@@ -83,7 +89,15 @@ data class SharedMusic(
      * The songs that should be on the phone: those sent one by one, and those in a playlist that's kept there.
      * A song taken off by hand stays off, until it or a playlist it's in is sent later than that.
      */
-    fun onPhone(songs: Map<String, Song>, plays: Map<String, SongPlays>, now: Long): Set<String> {
+    fun onPhone(songs: Map<String, Song>, plays: Map<String, SongPlays>, now: Long): Set<String> = chosen(wishes, songs, plays, now)
+
+    /** Those of them whose parts should be there too. */
+    fun partsOnPhone(songs: Map<String, Song>, plays: Map<String, SongPlays>, now: Long): Set<String> =
+        if (parts.isEmpty()) emptySet() else chosen(parts, songs, plays, now) intersect onPhone(songs, plays, now)
+
+    fun mix(id: String): PartsMix = mixes[id] ?: PartsMix.AS_MADE
+
+    private fun chosen(wishes: Map<String, BookWish>, songs: Map<String, Song>, plays: Map<String, SongPlays>, now: Long): Set<String> {
         val out = LinkedHashSet<String>()
         for (p in playlists) {
             val w = wishes[MusicFiles.listKey(p.id)]?.takeIf { it.on } ?: continue
@@ -114,6 +128,9 @@ data class MusicPc(
     val moved: Map<String, String> = emptyMap(),
     /** Songs for the phone that have words, and a name for each that changes when the words do. */
     val lyrics: Map<String, String> = emptyMap(),
+    /** Songs whose parts can be fetched now, and the songs that are split on the PC, so their parts can be asked for. */
+    val parts: Map<String, SentParts> = emptyMap(),
+    val split: Set<String> = emptySet(),
 ) {
     fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)
 
@@ -129,6 +146,8 @@ data class MusicPhone(
     /** Songs whose files are on the phone, and what they take. */
     val have: Set<String> = emptySet(),
     val usedBytes: Long = 0,
+    /** Songs whose parts are on the phone. */
+    val haveParts: Set<String> = emptySet(),
     val plays: Map<String, SongPlays> = emptyMap(),
     val days: List<MusicDay> = emptyList(),
 ) {

@@ -4,6 +4,7 @@ import android.util.Log
 import app.podcastplayer.PodcastApp
 import app.podcastplayer.core.music.Between
 import app.podcastplayer.core.music.MusicEq
+import app.podcastplayer.core.music.PartsMix
 import app.podcastplayer.core.music.Playlist
 import app.podcastplayer.core.music.Repeat
 import app.podcastplayer.core.music.SongQueue
@@ -85,6 +86,14 @@ class MusicActions(private val app: PodcastApp, private val say: (String) -> Uni
     }
 
     fun setEq(block: (MusicEq) -> MusicEq) = music.setEq(block)
+
+    fun mix(id: String, mix: PartsMix) { music.mix(id, mix); share() }
+
+    /** Asks the PC for a song's vocals, drums, bass and the rest apart, or takes them off. */
+    fun parts(ids: List<String>, on: Boolean) {
+        music.sendParts(ids, on)
+        fetch(on)
+    }
 
     fun setBetween(block: (Between) -> Between) = music.setBetween(block)
 

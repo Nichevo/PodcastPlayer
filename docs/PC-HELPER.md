@@ -369,6 +369,14 @@ MP3, M4A, FLAC, OGG, Opus, WAV, WMA, AIFF, APE and WavPack. The files are only r
 - **Sound**, in the player bar, has the EQ for all music on this PC (60 Hz to 15 kHz, up to 12 dB each way; what gets louder is held
   under full scale), and what's between two songs: *No gap*, *Blend* (5 seconds, but not between two tracks of an album that follow
   each other) or *Short pause* (2 seconds).
+- **Parts of this song**, also under Sound, turns a song's vocals, drums, bass and the rest up (to 150 %), down or off. It's kept for each
+  song, here and on the phone. A song has to be split for that. The PC does so in the background, at low priority: the song that plays first, then ones
+  you ask for, starred ones and the newest. A song takes a minute or two, and about 3 MB a minute of music. Songs over
+  12 minutes are only split when you ask, and it stops when the disk has less than 20 GB free. **Settings › Vocals and drums** has the
+  switch; once it's off, what was split can be deleted there. Until a part is moved, the song's own file plays, so nothing changes in how it sounds.
+  The splitting is done here with HT-Demucs, a free model; the app fetches it once (165 MB, from
+  [Hugging Face](https://huggingface.co/StemSplitio/htdemucs-onnx)) and checks it. Its code has an MIT licence, but its makers don't say
+  clearly under which terms the model itself is, so it isn't part of this project's files.
 - **Lyrics**, in the player bar, shows the words of the song. When their times are known, the line that's sung stands out and a click on
   a line goes there. They're looked for in the background, what's playing first: in the song's tags and an `.lrc` file of the same
   name beside it, then at [LRCLIB](https://lrclib.net), a free database that anyone can add to. It's sent the song's title, artist, album
@@ -386,7 +394,7 @@ MP3, M4A, FLAC, OGG, Opus, WAV, WMA, AIFF, APE and WavPack. The files are only r
   artists, albums and genres heard most. A play counts after half a song or four minutes.
 - Space plays and pauses, the arrows jump, and Shift with an arrow is the song before or the next one.
 - Playlists and settings are in `music.json`, what was read from the files in `music-files.json`, listening by
-  day in `music-days.json`, measured speeds in `music-bpm.json`, lyrics in the folder `music-lyrics`, in the app's own folder.
+  day in `music-days.json`, measured speeds in `music-bpm.json`, lyrics in the folder `music-lyrics`, split songs in `music-parts`, in the app's own folder.
 
 ### Auto-pause
 
@@ -407,6 +415,8 @@ it again after a minute without any sound. It's off until you switch it on.
   ask for songs and playlists too. **On the phone** lists them. A song that's taken off, or falls out of every kept playlist, leaves the phone.
 - The files go straight from the PC to the phone over the home network, as audiobooks do, while the app runs here. Lossless files,
   and kinds the phone can't play (WMA, ALAC, APE), go as AAC copies of 256 kbit/s; the copies are removed once the phone has them.
+- A song's vocals, drums, bass and the rest go there only for songs you choose: *On the phone too* under Sound, *Vocals and drums apart on the
+  phone* in the menu of a song or playlist, or *Get them* on the phone itself. They take about 14 MB a minute there, beside the song.
 - Lyrics go along with the songs, also ones that are found or changed later.
 - Playlists, stars, songs that stay out of random mixes, plays and listening time go both ways. Music between podcasts and the EQ are set on each device.
 - Through Dropbox go the list of songs (`sync/music.json.gz`: titles, artists, albums, genres, BPM, lengths, no file names or folders),

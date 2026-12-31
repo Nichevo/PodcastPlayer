@@ -451,6 +451,8 @@ class SongSheets internal constructor(private val d: () -> PhoneMusic, private v
                         Item("Remove from ${p.name}") { act.changePlaylist(p.id) { it.without(setOf(s.id)) } }
                     }
                     Item(if (never) "Allow in random mixes" else "Never in random mixes") { act.setNever(id, !never) }
+                    if (here && s.id !in d.partsWanted) Item("Get its vocals and drums apart, ${partsSize(s)}") { act.parts(id, true) }
+                    if (s.id in d.partsWanted) Item("Take its vocals and drums off this phone") { act.parts(id, false) }
                     if (s.album.isNotBlank()) Item("Go to the album") { go.album(s.albumId) }
                     if (s.under.isNotBlank()) Item("Go to the artist") { go.artist(s.under) }
                     if (s.id in d.wanted || here) Item(if (here) "Take off this phone" else "Don't get it from the PC") { act.send(id, false) } else Item("Get it from the PC") { act.send(id, true) }
