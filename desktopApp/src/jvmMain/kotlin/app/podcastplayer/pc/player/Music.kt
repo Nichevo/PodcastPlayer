@@ -65,6 +65,8 @@ data class MusicData(
     val phoneDays: List<MusicDay> = emptyList(),
     /** Songs kept out of random mixes, or let in again. */
     val marks: Map<String, BookWish> = emptyMap(),
+    /** Songs that were given a star, or lost it again. */
+    val stars: Map<String, BookWish> = emptyMap(),
     /** Playlists that were removed, and what should be on the phone (see [SharedMusic]). */
     val gone: Map<String, Long> = emptyMap(),
     val wishes: Map<String, BookWish> = emptyMap(),
@@ -92,10 +94,11 @@ data class MusicData(
     /** Goes up when a cover is made, so pictures load again. */
     val coversMade: Int = 0,
 ) {
-    val plays: Map<String, SongPlays> by lazy { MusicSync.plays(mine, phonePlays) }
+    val plays: Map<String, SongPlays> by lazy { shared.withStars(MusicSync.plays(mine, phonePlays)) }
     /** Never in random mixes. */
     val never: Set<String> by lazy { marks.filterValues { it.onPhone }.keys }
-    val shared: SharedMusic get() = SharedMusic(playlists, gone, wishes, marks)
+    val shared: SharedMusic get() = SharedMusic(playlists, gone, wishes, marks, stars)
+    val starred: Set<String> by lazy { shared.starred }
     /** The songs that should be on the phone, whether they're there yet or not. */
     val wanted: Set<String> by lazy { if (wishes.isEmpty()) emptySet() else shared.onPhone(byId, plays, System.currentTimeMillis()) }
 
@@ -145,6 +148,7 @@ class Music {
         val catalogue: String = "",
         val imports: Map<String, ImportedList> = emptyMap(),
         val moved: Map<String, String> = emptyMap(),
+        val stars: Map<String, BookWish> = emptyMap(),
     )
 
     private val cacheFile get() = File(AppFiles.dir, "music-files.json")
@@ -182,7 +186,7 @@ class Music {
         fun days(f: File) = AppFiles.read(f) { SyncFiles.json.decodeFromString(ListSerializer(MusicDay.serializer()), it) }.orEmpty()
         _data.value = MusicData(
             days = days(daysFile), phoneDays = days(phoneDaysFile), playlists = saved.playlists.orEmpty(), mine = saved.plays, phonePlays = saved.phonePlays,
-            marks = saved.marks.ifEmpty { saved.never.associateWith { BookWish(true, 1) } }, gone = saved.gone, wishes = saved.wishes,
+            marks = saved.marks.ifEmpty { saved.never.associateWith { BookWish(true, 1) } }, gone = saved.gone, wishes = saved.wishes, stars = saved.stars,
             onPhone = saved.onPhone, phoneBytes = saved.phoneBytes, phoneAt = saved.phoneAt, sent = saved.sent,
             between = saved.between, gap = saved.gap,
             // A list whose playlist was removed was only kept for taking that back.
@@ -320,7 +324,7 @@ class Music {
             val s = SongMoves.shared(d.shared, to)
             val at = System.currentTimeMillis()
             d.copy(
-                playlists = s.playlists.mapIndexed { i, p -> if (p == d.playlists[i]) p else p.copy(changedAt = at) }, wishes = s.wishes, marks = s.never,
+                playlists = s.playlists.mapIndexed { i, p -> if (p == d.playlists[i]) p else p.copy(changedAt = at) }, wishes = s.wishes, marks = s.never, stars = s.stars,
                 imports = d.imports.mapValues { (_, l) -> l.copy(songs = l.songs.map { x -> if (x.song in to) x.copy(song = to[x.song]) else x }) },
                 mine = SongMoves.plays(d.mine, to), days = SongMoves.days(d.days, to), phonePlays = SongMoves.plays(d.phonePlays, to), phoneDays = SongMoves.days(d.phoneDays, to),
                 sent = d.sent.mapKeys { to[it.key] ?: it.key }, gap = SongMoves.gap(d.gap, to),
@@ -447,7 +451,7 @@ class Music {
         _data.update(block)
         val now = _data.value
         if (
-            was.playlists != now.playlists || was.mine != now.mine || was.marks != now.marks || was.between != now.between || was.gap != now.gap ||
+            was.playlists != now.playlists || was.mine != now.mine || was.marks != now.marks || was.stars != now.stars || was.between != now.between || was.gap != now.gap ||
             was.gone != now.gone || was.wishes != now.wishes || was.onPhone != now.onPhone || was.phonePlays != now.phonePlays || was.sent != now.sent || was.phoneAt != now.phoneAt ||
             was.imports != now.imports
         ) save()
@@ -460,7 +464,7 @@ class Music {
     private fun save() {
         val d = _data.value
         val s = Saved(d.playlists.takeIf { made || it.isNotEmpty() }, d.mine, emptySet(), d.between, d.gap, HashMap(gains),
-            d.marks, d.gone, d.wishes, d.onPhone, d.phoneBytes, d.phoneAt, d.phonePlays, d.sent, catalogueSent, d.imports, moved)
+            d.marks, d.gone, d.wishes, d.onPhone, d.phoneBytes, d.phoneAt, d.phonePlays, d.sent, catalogueSent, d.imports, moved, d.stars)
         runCatching { AppFiles.writeAtomic(savedFile, SyncFiles.json.encodeToString(Saved.serializer(), s)) }
     }
 
@@ -565,6 +569,8 @@ class Music {
 
     fun setNever(ids: Collection<String>, never: Boolean) = change { d -> d.copy(marks = d.marks + ids.associateWith { BookWish(never, System.currentTimeMillis()) }) }
 
+    fun star(ids: Collection<String>, on: Boolean) = change { d -> d.shared.star(ids, on, System.currentTimeMillis()).let { d.copy(stars = it.stars, playlists = it.playlists) } }
+
     /** Other settings for between podcasts: the mix is made afresh. */
     fun setBetween(b: Between) = change { d -> if (d.between == b) d else d.copy(between = b, gap = d.gap.copy(drawn = emptyMap())) }
 
@@ -584,7 +590,7 @@ class Music {
         val both = d.shared.with(SongMoves.shared(p.shared, moved))
         if (both.playlists.isNotEmpty()) made = true
         d.copy(
-            playlists = both.playlists, gone = both.gone, wishes = both.wishes, marks = both.never, onPhone = p.have, phoneBytes = p.usedBytes, phoneAt = p.writtenAt,
+            playlists = both.playlists, gone = both.gone, wishes = both.wishes, marks = both.never, stars = both.stars, onPhone = p.have, phoneBytes = p.usedBytes, phoneAt = p.writtenAt,
             phonePlays = MusicSync.keepPlays(d.phonePlays, SongMoves.plays(p.plays, moved)), phoneDays = MusicSync.keepDays(d.phoneDays, SongMoves.days(p.days, moved)),
         )
     }

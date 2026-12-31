@@ -44,6 +44,7 @@ import app.podcastplayer.core.books.BookShelf
 import app.podcastplayer.core.books.BookStatus
 import app.podcastplayer.core.books.BookSync
 import app.podcastplayer.core.audio.SpeechEffects
+import app.podcastplayer.core.music.MusicEq
 import app.podcastplayer.core.music.Repeat
 import app.podcastplayer.core.music.Song
 import app.podcastplayer.core.music.Songs
@@ -142,6 +143,8 @@ class PlaybackService : MediaLibraryService() {
     private lateinit var volumeKeeper: VolumeKeeper
     /** Volume boost, voice clarity and mono. */
     private val speechProcessor = SpeechAudioProcessor()
+    /** The EQ, for songs only. */
+    private val eqProcessor = MusicEqProcessor()
 
     // Ads in the current episode (detected from its transcript or chapters).
     private data class Loaded(val episodeId: Long, val localFile: Boolean)
@@ -173,7 +176,7 @@ class PlaybackService : MediaLibraryService() {
         // Audio only: one audio renderer whose sink runs the speech effects.
         val renderers = RenderersFactory { handler, _, audioListener, _, _ ->
             val sink = DefaultAudioSink.Builder(this)
-                .setAudioProcessors(arrayOf(speechProcessor))
+                .setAudioProcessors(arrayOf(speechProcessor, eqProcessor))
                 .build()
             arrayOf(MediaCodecAudioRenderer(this, MediaCodecSelector.DEFAULT, handler, audioListener, sink))
         }
@@ -238,6 +241,7 @@ class PlaybackService : MediaLibraryService() {
                 useDownloadedFiles()
             }
         }
+        scope.launch { music.data.map { it.eq }.distinctUntilChanged().collect { if (currentSong != null) eqProcessor.eq = it } }
         // The music after the episode that's playing was chosen, or changed.
         scope.launch { between.gaps.map { currentEpisodeId?.let(between::after) }.distinctUntilChanged().collect { addMusic() } }
         scope.launch { repo.movedElsewhere.collect { followOtherDevice(it) } }
@@ -459,12 +463,14 @@ class PlaybackService : MediaLibraryService() {
                 exo.volume = 1f
                 exo.skipSilenceEnabled = settings.skipSilence
                 speechProcessor.effects = settings.effects
+                eqProcessor.eq = MusicEq()
                 publishExtras()
             }
             return
         }
         exo.skipSilenceEnabled = false
         speechProcessor.effects = SpeechEffects()
+        eqProcessor.eq = music.data.value.eq
         if (exo.playbackParameters != PlaybackParameters.DEFAULT) exo.playbackParameters = PlaybackParameters.DEFAULT
         val level = music.volume(song)
         val gap = item.gapOf

@@ -19,7 +19,7 @@ object SongMoves {
     /** Playlists keep the time they were changed at: nobody changed them. */
     fun shared(s: SharedMusic, to: Map<String, String>): SharedMusic = SharedMusic(
         s.playlists.map { p -> if (p.songs.none { it in to }) p else p.copy(songs = list(p.songs, to)) }, s.gone,
-        newest(s.wishes) { k -> to[k.removePrefix(SONG)]?.takeIf { k.startsWith(SONG) }?.let(MusicFiles::songKey) ?: k }, newest(s.never) { to[it] ?: it },
+        newest(s.wishes) { k -> to[k.removePrefix(SONG)]?.takeIf { k.startsWith(SONG) }?.let(MusicFiles::songKey) ?: k }, newest(s.never) { to[it] ?: it }, newest(s.stars) { to[it] ?: it },
     )
 
     private fun newest(all: Map<String, app.podcastplayer.core.books.BookWish>, name: (String) -> String) =

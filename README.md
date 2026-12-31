@@ -58,6 +58,9 @@ One tab with **New**, **Shows** and **Playlists**, picked at the top. Discover, 
   years, how often and when a song was played, and when it was added are filters.
 - **Playlists** you make yourself, ones that fill themselves by filters, and ones from `.m3u` files or a Spotify list (`.csv`), which
   also shows the songs you don't have.
+- **Stars** for the songs you like, on the PC and the phone. A star given on one shows on the other, and the starred songs are a playlist by themselves.
+- **An EQ for music**, on each device: ready-made sounds or your own with seven sliders. Podcasts keep their own sound settings.
+- **No gaps between songs**. On the PC they can also blend into each other, or have a short pause.
 - **Music between podcasts**: when an episode ends, a few songs play and then the next episode starts. A random
   mix of what you choose or a playlist in its order, one to five songs or some minutes, after every episode or now and then.
   Up Next shows what comes, and it can be changed for one episode. Off until you switch it on.

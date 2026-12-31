@@ -1,5 +1,6 @@
 package app.podcastplayer.pc.player
 
+import app.podcastplayer.core.music.Playlist
 import app.podcastplayer.pc.AppFiles
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -41,6 +42,17 @@ class MusicKeptTest {
 
     private fun Music.scan() = CountDownLatch(1).let { done -> rescan { done.countDown() }; assertTrue(done.await(60, TimeUnit.SECONDS)) }
     private fun Music.titles() = data.value.songs.map { it.title }.toSet()
+
+    @Test
+    fun starsAreKept() {
+        known("One", "Two")
+        val m = Music()
+        val id = m.data.value.songs.first { it.title == "Two" }.id
+        m.star(listOf(id), true)
+        val again = Music().data.value
+        assertEquals(setOf(id), again.starred)
+        assertEquals(listOf("Two"), again.songs(again.playlist(Playlist.STARRED)!!).map { it.title })
+    }
 
     @Test
     fun anEmptyFolderIsADriveThatIsOff() {

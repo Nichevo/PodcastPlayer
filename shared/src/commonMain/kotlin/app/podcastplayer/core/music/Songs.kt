@@ -3,6 +3,7 @@ package app.podcastplayer.core.music
 import app.podcastplayer.core.books.BookText
 import app.podcastplayer.core.export.ExportManifest
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /** A song, as its file describes it. */
 @Serializable
@@ -42,7 +43,12 @@ data class Song(
 
 /** How often a song was played, and when last. */
 @Serializable
-data class SongPlays(val count: Int = 0, val lastAt: Long = 0)
+data class SongPlays(
+    val count: Int = 0,
+    val lastAt: Long = 0,
+    /** It has a star. Filled in from [SharedMusic.stars], for the filters: it isn't written down here. */
+    @Transient val starred: Boolean = false,
+)
 
 data class Album(val id: String, val title: String, val artist: String, val year: Int?, val songs: List<Song>)
 

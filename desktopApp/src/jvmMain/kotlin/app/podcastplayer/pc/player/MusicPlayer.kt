@@ -22,6 +22,9 @@ import kotlin.random.Random
 
 enum class Repeat(val label: String) { OFF("Repeat"), ALL("Repeat all"), ONE("Repeat this song") }
 
+/** From one song to the next. */
+enum class Join(val label: String) { NONE("No gap"), BLEND("Blend"), PAUSE("Short pause") }
+
 /** What the player bar shows for music. */
 data class MusicNow(
     val song: Song? = null,
@@ -44,7 +47,7 @@ class MusicPlayer(
     private val turn: Turn = Turn(),
     private val random: Random = Random.Default,
 ) {
-    private val audio = AudioEngine("song")
+    private val audio = AudioEngine("song", bufferMs = 500)
     private val _now = MutableStateFlow(MusicNow())
     val now: StateFlow<MusicNow> = _now
     /** The queue as it was before shuffling. */
@@ -54,6 +57,9 @@ class MusicPlayer(
     /** A song is being looked up and measured, and will play (or not) when that's done. */
     private var starting = false
     private var counted = false
+    /** As many joins as were seen to (see [AudioState.joined]), and the song that was put behind this one. */
+    private var joined = 0
+    private var behind: Behind? = null
     /** Songs in a row that couldn't be played. */
     private var failed = 0
     private var wasPlaying = false
@@ -65,7 +71,10 @@ class MusicPlayer(
     private class Pause(val before: MusicNow, val counted: Boolean, val plain: List<String>, val onSong: (String) -> Unit, val done: () -> Unit)
     private var pause: Pause? = null
 
+    private data class Behind(val id: String, val join: Join, val fadeOut: Boolean)
+
     init {
+        scope.launch { Prefs.flow.collect { audio.eq = it.musicEq } }
         turn.onChange { giveWay() }
         scope.launch {
             while (scope.isActive) {
@@ -78,6 +87,7 @@ class MusicPlayer(
     @Synchronized
     private fun giveWay() {
         if (turn.holder == Turn.Who.MUSIC) return
+        catchUp()
         // Another episode was started by hand: the music before it is over.
         if (pause != null && turn.holder == Turn.Who.PODCAST) { leavePause(); return }
         if (_now.value.playing) hold()
@@ -87,6 +97,7 @@ class MusicPlayer(
     @Synchronized
     fun play(ids: List<String>, first: String? = null, shuffle: Boolean = _now.value.shuffle) {
         if (ids.isEmpty()) return
+        catchUp()
         writeDown()
         pause = null
         failed = 0
@@ -100,7 +111,7 @@ class MusicPlayer(
     private fun mixed(ids: List<String>, start: String) = listOf(start) + (ids - start).shuffled(random)
 
     @Synchronized
-    fun jump(index: Int) { if (index in _now.value.queue.indices) { leaveSong(); failed = 0; open(index) } }
+    fun jump(index: Int) { catchUp(); if (index in _now.value.queue.indices) { leaveSong(); failed = 0; open(index) } }
 
     /** Right after the song that's on, or now if nothing is. */
     @Synchronized
@@ -110,6 +121,7 @@ class MusicPlayer(
     fun addToQueue(ids: List<String>) = insert(ids, next = false)
 
     private fun insert(ids: List<String>, next: Boolean) {
+        catchUp()
         val n = _now.value
         if (n.song == null) { play(ids, shuffle = false); return }
         val current = n.queue[n.index]
@@ -127,8 +139,10 @@ class MusicPlayer(
     /** Takes a song that's still to come out of the queue. */
     @Synchronized
     fun dequeue(index: Int) {
+        val asked = _now.value.queue.getOrNull(index) ?: return
+        catchUp()
         val n = _now.value
-        if (index == n.index || index !in n.queue.indices) return
+        if (index == n.index || n.queue.getOrNull(index) != asked) return
         val id = n.queue[index]
         plain = plain - id
         _now.value = n.copy(queue = n.queue.filterIndexed { i, _ -> i != index }, index = if (index < n.index) n.index - 1 else n.index)
@@ -142,6 +156,7 @@ class MusicPlayer(
         writeDown()
         audio.close()
         val mine = ++opening
+        behind = null
         starting = play
         // Going on halfway: it counts as played once, whether that was before or is still to come.
         if (at <= 0) counted = false
@@ -174,6 +189,7 @@ class MusicPlayer(
 
     @Synchronized
     fun toggle() {
+        catchUp()
         val n = _now.value
         if (n.song == null) return
         if (n.playing) { hold(); return }
@@ -187,6 +203,7 @@ class MusicPlayer(
     private fun hold() {
         writeDown()
         starting = false
+        behind = null
         audio.pause()
         wasPlaying = false
         _now.value = _now.value.copy(playing = false, positionMs = current())
@@ -194,9 +211,11 @@ class MusicPlayer(
 
     @Synchronized
     fun seekTo(ms: Long) {
+        catchUp()
         val n = _now.value
         val song = n.song ?: return
         val to = ms.coerceIn(0, (song.durationMs - 500).coerceAtLeast(0))
+        behind = null
         if (audio.state.value.source != null) audio.seek(to)
         _now.value = _now.value.copy(positionMs = to)
     }
@@ -204,11 +223,12 @@ class MusicPlayer(
     fun skip(deltaMs: Long) = seekTo(current() + deltaMs)
 
     @Synchronized
-    fun next() { if (_now.value.song != null) { leaveSong(); failed = 0; forward(byHand = true) } }
+    fun next() { catchUp(); if (_now.value.song != null) { leaveSong(); failed = 0; forward(byHand = true) } }
 
     /** Back to this song's start, or to the one before within its first seconds. */
     @Synchronized
     fun previous() {
+        catchUp()
         val n = _now.value
         if (n.song == null) return
         if (current() > 4_000 || n.index == 0) seekTo(0) else jump(n.index - 1)
@@ -232,6 +252,7 @@ class MusicPlayer(
 
     @Synchronized
     fun setShuffle(on: Boolean) {
+        catchUp()
         val n = _now.value
         if (on == n.shuffle || pause != null) return
         val current = n.queue.getOrNull(n.index)
@@ -245,6 +266,7 @@ class MusicPlayer(
     /** Puts the music away: the podcasts or the book have the player bar again. */
     @Synchronized
     fun close() {
+        catchUp()
         writeDown()
         opening++
         starting = false
@@ -259,6 +281,7 @@ class MusicPlayer(
     /** Plays [ids], and calls [done] when they're over. [then] is the title of the episode after them. */
     @Synchronized
     fun between(ids: List<String>, then: String, onSong: (String) -> Unit, done: () -> Unit) {
+        catchUp()
         val at = current()
         writeDown()
         pause = Pause(_now.value.copy(playing = false, positionMs = at), counted, plain, onSong, done)
@@ -269,7 +292,7 @@ class MusicPlayer(
 
     /** Enough music: on to the podcast. */
     @Synchronized
-    fun toPodcast() { if (pause != null) { leaveSong(); finishPause() } }
+    fun toPodcast() { catchUp(); if (pause != null) { leaveSong(); finishPause() } }
 
     private fun finishPause() {
         val done = pause?.done
@@ -289,6 +312,69 @@ class MusicPlayer(
         plain = p.plain
         counted = p.counted
         _now.value = p.before
+    }
+
+    // ---------- From one song to the next ----------
+
+    /** Which one comes by itself after the song that's on. */
+    private fun coming(n: MusicNow = _now.value): Int? = when {
+        n.repeat == Repeat.ONE && pause == null -> n.index
+        n.index < n.queue.lastIndex -> n.index + 1
+        n.repeat == Repeat.ALL && pause == null -> 0
+        else -> null
+    }
+
+    /** Near the end of a song the next one is opened and put behind it, so the sound doesn't stop in between. */
+    private fun lineUp() {
+        val n = _now.value
+        val song = n.song ?: return
+        // Changed after it was put there: that's put right whenever it is.
+        if (audio.following == null && song.durationMs - current() > AHEAD_MS) return
+        val next = coming(n)
+        val id = next?.let(n.queue::get)
+        val other = id?.let { music.data.value.byId[it] }
+        val want = other?.let { Behind(id, how(song, it, Prefs.value.musicJoin), fadeOut = pause != null && next == n.queue.lastIndex) }
+        if (want == audio.following) return
+        if (want == null) { behind = null; audio.follow(null); return }
+        if (want == behind) return
+        behind = want
+        val mine = opening
+        scope.launch(Dispatchers.IO) {
+            val file = music.file(id)?.takeIf { it.exists() }
+            val gain = if (file != null && Prefs.value.musicLevel) music.gain(id) else 0.0
+            synchronized(this@MusicPlayer) {
+                if (behind != want || mine != opening) return@launch
+                // One that isn't there is found out about when its turn comes.
+                audio.follow(
+                    file?.let {
+                        Follow(
+                            want, it.path, { from -> filters(other.durationMs, from, gain, fadeIn = false, want.fadeOut) },
+                            blendMs = if (want.join == Join.BLEND) minOf(BLEND_MS.toLong(), song.durationMs / 3, other.durationMs / 3).toInt() else 0,
+                            pauseMs = if (want.join == Join.PAUSE) PAUSE_MS else 0,
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    /** The song behind the last one is playing by now: the rest is told. */
+    private fun catchUp() {
+        audio.position()
+        val s = audio.state.value
+        if (s.joined == joined) return
+        joined = s.joined
+        val now = behind
+        behind = null
+        writeDown(play = !counted)
+        leaveSong()
+        counted = false
+        failed = 0
+        val n = _now.value
+        val index = coming(n)?.takeIf { n.queue[it] == now?.id } ?: n.queue.indexOf(now?.id).takeIf { it >= 0 } ?: return
+        _now.value = n.copy(song = music.data.value.byId[now?.id] ?: n.song, index = index, positionMs = current(), error = null)
+        val id = n.queue.getOrNull(index + 1)
+        if (id != null && Prefs.value.musicLevel) scope.launch(Dispatchers.IO) { runCatching { music.gain(id) } }
     }
 
     // ---------- Each moment ----------
@@ -333,11 +419,12 @@ class MusicPlayer(
 
     @Synchronized
     private fun tick() {
+        catchUp()
         val n = _now.value
         if (n.song == null || starting) return
         val s = audio.state.value
         if (s.source == null) return
-        if (s.playing) { if (current() > n.positionMs) failed = 0; count(); publish(); return }
+        if (s.playing) { if (current() > n.positionMs) failed = 0; count(); publish(); lineUp(); return }
         if (!wasPlaying) return
         wasPlaying = false
         when {
@@ -352,12 +439,21 @@ class MusicPlayer(
     }
 
     companion object {
+        /** How long before a song ends the next one is opened: a drive may have to wake up. */
+        private const val AHEAD_MS = 20_000L
+        private const val BLEND_MS = 5_000
+        private const val PAUSE_MS = 2_000
+
+        /** An album that runs on isn't blended: there the songs were made to follow each other. */
+        internal fun how(a: Song, b: Song, chosen: Join): Join =
+            if (chosen == Join.BLEND && a.albumId == b.albumId && a.track > 0 && (a.disc == b.disc && b.track == a.track + 1 || b.disc == a.disc + 1 && b.track == 1)) Join.NONE else chosen
+
         /** What's done to a song's sound when it's played from [from]: its loudness, and fades at the edges of a podcast. */
         internal fun filters(durationMs: Long, from: Long, gainDb: Double, fadeIn: Boolean, fadeOut: Boolean): List<String> = buildList {
             fun n(v: Double) = String.format(Locale.ROOT, "%.2f", v)
             if (gainDb != 0.0) add("volume=${n(gainDb)}dB")
             // Made louder, its peaks could go over the top.
-            if (gainDb > 0) add("alimiter=limit=0.95:level=disabled")
+            if (gainDb > 0) add("alimiter=limit=0.95:level=disabled:latency=1")
             if (fadeIn && from < 1_000) add("afade=t=in:d=1.5")
             if (fadeOut) add("afade=t=out:st=${n(((durationMs - from) / 1000.0 - 3).coerceAtLeast(0.0))}:d=3")
         }
