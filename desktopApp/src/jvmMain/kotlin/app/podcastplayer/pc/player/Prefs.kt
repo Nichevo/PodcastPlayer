@@ -94,6 +94,8 @@ data class PlayerPrefs(
     val musicFolders: List<String> = emptyList(),
     /** The Music page as it was left. */
     val musicTab: MusicTab = MusicTab.PLAYLISTS,
+    /** "For you" was open. Apart from [musicTab]: an older version can't read a page it doesn't know, and then none of the settings. */
+    val musicForYou: Boolean = false,
     val musicView: SongRule = SongRule(),
     /** Songs play at about the loudness of podcasts, whatever they were made at. */
     val musicLevel: Boolean = true,
@@ -106,6 +108,10 @@ data class PlayerPrefs(
     val songPartsAll: Boolean = false,
     /** Ask LRCLIB for lyrics that aren't in the files. */
     val lyrics: Boolean = true,
+    /** Ask MusicBrainz, ListenBrainz and Apple how well known songs are, and for songs you don't have. */
+    val songFame: Boolean = true,
+    /** The code of your ListenBrainz account: it only answers those. */
+    val listenBrainz: String = "",
     /** Under each episode in New and Up Next: a line or two on what it's about. */
     val showAbout: Boolean = true,
     /** The keyboard's play, next and previous keys work while another program is in front. */

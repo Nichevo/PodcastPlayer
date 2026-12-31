@@ -403,6 +403,17 @@ MP3, M4A, FLAC, OGG, Opus, WAV, WMA, AIFF, APE and WavPack. The files are only r
   and length, about one song a second, and each is asked for once (again after 90 days if nothing with times was found). *Wrong song?*
   picks other lyrics, takes them away or lets you paste them in, and that stays. The switch is in **Settings › Lyrics**: off, only your
   own files are used. Your files aren't changed.
+- **For you** has three mixes from your own music, which change every day: songs like the ones with the most stars, ones you liked and haven't
+  played for three months, and lesser known ones by artists you like. They go by stars, plays, artist, genre, beat and year, and leave out songs with
+  one or two stars and ones that stay out of random mixes. A click on a mix shows its songs. *Play more like this*, in the right click of a song, makes one that
+  starts with it.
+- **Songs you don't have**, on the same page, are well known songs by artists you like and by artists that the same people play. ▶ plays 30
+  seconds straight from Apple (they're streamed, not kept). *I want it* puts a song on a list below, until it's in your music folders; *Not for me* hides it for good.
+- **Popularity**, 1 to 100, is a column and a filter. It goes by how many people on [ListenBrainz](https://listenbrainz.org) played the song, on a
+  scale where ten times as many people is one step up: 1,000 people are about 41, 41,000 about 79. Songs nobody there has played have no number.
+- For both, ListenBrainz wants to know who asks: *Set it up* on the page, or **Settings › Popularity and suggestions**, says how to get the code of a free account. The app looks up one artist after another in
+  the background, those you like first, and again after 90 days. The names of your artists go to [MusicBrainz](https://musicbrainz.org) and ListenBrainz, and the
+  suggested songs to Apple's search. What you play isn't sent. The switch is there too; without it the mixes from your own music stay.
 - **Between podcasts** sets the music that plays when an episode ends: a random mix from all music or some playlists (no song
   comes again until the others had a turn), or one playlist in its order, going on where it stopped; how much; and how often.
   Up Next has the songs under each episode, for the next dozen: *Others* draws again, *Choose* picks them, *None* leaves them out.
@@ -414,7 +425,7 @@ MP3, M4A, FLAC, OGG, Opus, WAV, WMA, AIFF, APE and WavPack. The files are only r
   artists, albums and genres heard most. A play counts after half a song or four minutes.
 - Space plays and pauses, the arrows jump, and Shift with an arrow is the song before or the next one.
 - Playlists and settings are in `music.json`, what was read from the files in `music-files.json`, listening by
-  day in `music-days.json`, measured speeds in `music-bpm.json`, lyrics in the folder `music-lyrics`, split songs in `music-parts`, in the app's own folder.
+  day in `music-days.json`, measured speeds in `music-bpm.json`, lyrics in the folder `music-lyrics`, split songs in `music-parts`, popularity and suggestions in `music-popularity.json`, in the app's own folder.
 
 ### Auto-pause
 
@@ -438,8 +449,9 @@ it again after a minute without any sound. It's off until you switch it on.
 - A song's vocals, drums, bass and the rest go there only for songs you choose: *On the phone too* under Sound, *Vocals and drums apart on the
   phone* in the menu of a song or playlist, or *Get them* on the phone itself. They take about 14 MB a minute there, beside the song.
 - Lyrics go along with the songs, also ones that are found or changed later.
-- Playlists, stars, songs that stay out of random mixes, plays and listening time go both ways. Music between podcasts and the EQ are set on each device.
-- Through Dropbox go the list of songs (`sync/music.json.gz`: titles, artists, albums, genres, BPM, lengths, no file names or folders),
+- *For you* is there as well: its mixes only have songs that are on the phone, and the songs you don't have come from the PC. A song's page shows its popularity.
+- Playlists, stars, wanted songs, songs that stay out of random mixes, plays and listening time go both ways. Music between podcasts and the EQ are set on each device.
+- Through Dropbox go the list of songs (`sync/music.json.gz`: titles, artists, albums, genres, BPM, lengths, popularity, no file names or folders),
   `sync/music-pc.json` and `sync/music-phone.json`.
 
 ### Space on the phone

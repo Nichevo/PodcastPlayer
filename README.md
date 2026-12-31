@@ -68,6 +68,10 @@ One tab with **New**, **Shows** and **Playlists**, picked at the top. Discover, 
   the songs you choose.
 - **Lyrics** that move along with the song, on the PC and the phone; a line takes you to its place. They come from your files, or from
   [LRCLIB](https://lrclib.net), a free database. That can be switched off.
+- **For you**, on the PC and the phone: mixes from your own music by your stars, what you play, genre and beat, and songs you don't have, with 30 seconds to
+  hear and a list of the ones you want. *Play more like this* starts a mix from any song.
+- **How popular a song is**, 0 to 100, as a column, a filter and on the song's page. This and the new songs come from
+  [ListenBrainz](https://listenbrainz.org), an open database, and need a free account there.
 - **No gaps between songs**. On the PC they can also blend into each other, or have a short pause.
 - **Music between podcasts**: when an episode ends, a few songs play and then the next episode starts. A random
   mix of what you choose or a playlist in its order, one to five songs or some minutes, after every episode or now and then.

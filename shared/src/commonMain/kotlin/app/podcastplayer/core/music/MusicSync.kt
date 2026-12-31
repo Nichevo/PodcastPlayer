@@ -51,6 +51,8 @@ data class SharedMusic(
     val mixes: Map<String, PartsMix> = emptyMap(),
     /** Whose parts should be on the phone too, by the same keys as [wishes]. They only go along with the song itself. */
     val parts: Map<String, BookWish> = emptyMap(),
+    /** Songs that aren't in the music: the ones that are wanted, and the ones that needn't be suggested again. By [NewSong.key]. */
+    val wants: Map<String, Want> = emptyMap(),
 ) {
     /** The newer word on each thing. My playlists keep their order; ones that are new here come after them. */
     fun with(o: SharedMusic): SharedMusic {
@@ -58,7 +60,8 @@ data class SharedMusic(
         val theirs = o.playlists.associateBy { it.id }
         val all = playlists.map { p -> theirs[p.id]?.takeIf { newer(it, p) } ?: p } + o.playlists.filter { p -> playlists.none { it.id == p.id } }
         return SharedMusic(all.filter { (gone[it.id] ?: -1) < it.changedAt }, gone, newer(wishes, o.wishes), newer(never, o.never), newer(stars, o.stars),
-            mixes + o.mixes.filter { (k, m) -> (mixes[k]?.at ?: -1) < m.at }, newer(parts, o.parts))
+            mixes + o.mixes.filter { (k, m) -> (mixes[k]?.at ?: -1) < m.at }, newer(parts, o.parts),
+            wants + o.wants.filter { (k, w) -> (wants[k]?.at ?: -1) < w.at })
     }
 
     /** An app from before a filter was there loses it from a playlist: of two that are as old, the one with more filters is right. */
@@ -80,6 +83,9 @@ data class SharedMusic(
         stars = stars + ids.mapValues { (_, n) -> BookWish(n > 0, now, n.coerceIn(0, 5)) },
         playlists = if (ids.values.any { it > 0 } && Playlist.STARRED !in gone && playlists.none { it.id == Playlist.STARRED }) listOf(Playlist.starred(now)) + playlists else playlists,
     )
+
+    /** What was said of a song that isn't in the music: true wanted, false not for me, null taken back. */
+    fun want(s: NewSong, want: Boolean?, now: Long): SharedMusic = copy(wants = wants + (s.key to Want(s.title, s.artist, want, now)))
 
     fun keeps(list: String): Boolean = wishes[MusicFiles.listKey(list)]?.on == true
 
@@ -131,6 +137,8 @@ data class MusicPc(
     /** Songs whose parts can be fetched now, and the songs that are split on the PC, so their parts can be asked for. */
     val parts: Map<String, SentParts> = emptyMap(),
     val split: Set<String> = emptySet(),
+    /** Songs that aren't in the music and might be liked, the first ones first. */
+    val news: List<NewSong> = emptyList(),
 ) {
     fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)
 

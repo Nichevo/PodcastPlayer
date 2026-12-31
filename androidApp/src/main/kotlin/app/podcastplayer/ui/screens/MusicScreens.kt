@@ -101,7 +101,7 @@ import app.podcastplayer.ui.components.Format
 import app.podcastplayer.ui.components.SelectionAction
 import app.podcastplayer.ui.components.SelectionTopBar
 
-private enum class MusicView(val label: String) { PLAYLISTS("Playlists"), SONGS("Songs"), ALBUMS("Albums"), ARTISTS("Artists") }
+private enum class MusicView(val label: String) { FOR_YOU("For you"), PLAYLISTS("Playlists"), SONGS("Songs"), ALBUMS("Albums"), ARTISTS("Artists") }
 
 /** Where the music's screens lead. */
 class MusicPlaces(
@@ -139,6 +139,8 @@ fun MusicScreen(
     var genre by rememberSaveable { mutableStateOf<String?>(null) }
     /** What's ticked under the stars, as in [SongRule]. */
     var stars by rememberSaveable { mutableStateOf(listOf<String>()) }
+    /** Well or lesser known, the same way. */
+    var known by rememberSaveable { mutableStateOf(listOf<String>()) }
     var sortName by rememberSaveable { mutableStateOf(SongSort.TITLE.name) }
     var down by rememberSaveable { mutableStateOf(false) }
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -149,12 +151,12 @@ fun MusicScreen(
     var naming by remember { mutableStateOf(false) }
     val sheets = rememberSongSheets(d, cover, act, go)
     // A search looks through the songs, wherever it's started from the playlists.
-    val view = MusicView.valueOf(viewName).let { if (it == MusicView.PLAYLISTS && query.isNotBlank()) MusicView.SONGS else it }
+    val view = MusicView.valueOf(viewName).let { if ((it == MusicView.PLAYLISTS || it == MusicView.FOR_YOU) && query.isNotBlank()) MusicView.SONGS else it }
     val pool = if (all) d.songs else d.here
     val sort = SongSort.valueOf(sortName)
-    val shown = remember(pool, d.plays, genre, stars, sort, down, query, view) {
+    val shown = remember(pool, d.plays, genre, stars, known, sort, down, query, view) {
         if (view != MusicView.SONGS) emptyList()
-        else SongRule(words = query, picked = pickedOf(genre, stars), sort = sort, down = down).apply(pool, d.plays, System.currentTimeMillis())
+        else SongRule(words = query, picked = pickedOf(genre, stars, known), sort = sort, down = down).apply(pool, d.plays, System.currentTimeMillis())
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -196,24 +198,26 @@ fun MusicScreen(
             query, { query = it }, placeholder = { Text("Song, artist or album") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         )
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MusicView.entries.forEach { v -> FilterChip(selected = v == view, onClick = { if (v == MusicView.PLAYLISTS) { query = ""; searching = false }; viewName = v.name; picked = emptySet() }, label = { Text(v.label) }) }
+            MusicView.entries.forEach { v -> FilterChip(selected = v == view, onClick = { if (v == MusicView.PLAYLISTS || v == MusicView.FOR_YOU) { query = ""; searching = false }; viewName = v.name; picked = emptySet() }, label = { Text(v.label) }) }
         }
         ComingCard(d, act)
-        if (view != MusicView.PLAYLISTS) SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        if (view != MusicView.PLAYLISTS && view != MusicView.FOR_YOU) SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             listOf("On this phone ${"%,d".format(d.here.size)}", "All ${"%,d".format(d.songs.size)}").forEachIndexed { i, t ->
                 SegmentedButton(selected = all == (i == 1), onClick = { all = i == 1 }, shape = SegmentedButtonDefaults.itemShape(i, 2), icon = {}) { Text(t, maxLines = 1) }
             }
         }
         when (view) {
+            MusicView.FOR_YOU -> ForYouView(d, cover, act)
             MusicView.PLAYLISTS -> Playlists(d, player, cover, act, go)
             MusicView.SONGS -> {
                 val ids = remember(shown) { shown.map { it.id } }
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     PlayButtons(shown.any { it.id in d.files }, { act.play(ids) }, { act.play(ids, shuffle = true) })
                     GenreButton(pool, d, genre) { genre = it }
-                    StarsButton(pool, d, genre, stars) { stars = it }
+                    TicksButton(SongFacet.STARRED, "Stars", pool, d, pickedOf(genre, stars, known)) { stars = it }
+                    if (remember(pool) { pool.any { it.listeners != null } }) TicksButton(SongFacet.KNOWN, "Popularity", pool, d, pickedOf(genre, stars, known)) { known = it }
                 }
-                if (shown.isEmpty()) Quiet(if (query.isBlank() && genre == null && stars.isEmpty()) "No songs on this phone yet. Under All, the arrow gets a song from the PC." else "No songs found.")
+                if (shown.isEmpty()) Quiet(if (query.isBlank() && genre == null && stars.isEmpty() && known.isEmpty()) "No songs on this phone yet. Under All, the arrow gets a song from the PC." else "No songs found.")
                 LazyColumn(Modifier.fillMaxSize()) { songRows(shown, d, player, cover, picked, { picked = it }, { act.play(ids, it) }, act, sheets::open) }
             }
             MusicView.ALBUMS -> {
@@ -285,27 +289,29 @@ private fun GenreButton(pool: List<Song>, d: PhoneMusic, genre: String?, onGenre
     }
 }
 
-private fun pickedOf(genre: String?, stars: List<String>) = buildMap {
+private fun pickedOf(genre: String?, stars: List<String>, known: List<String>) = buildMap {
     if (genre != null) put(SongFacet.GENRE, setOf(genre))
     if (stars.isNotEmpty()) put(SongFacet.STARRED, stars.toSet())
+    if (known.isNotEmpty()) put(SongFacet.KNOWN, known.toSet())
 }
 
-/** Songs with that many stars. The menu stays open: more than one number can be ticked. */
+/** Songs with so many stars, or that well known. The menu stays open: more than one thing can be ticked. */
 @Composable
-private fun StarsButton(pool: List<Song>, d: PhoneMusic, genre: String?, stars: List<String>, onStars: (List<String>) -> Unit) {
+private fun TicksButton(f: SongFacet, name: String, pool: List<Song>, d: PhoneMusic, picked: Map<SongFacet, Set<String>>, onPicked: (List<String>) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    val rule = SongRule(picked = pickedOf(genre, stars))
-    val options = remember(pool, d.plays, genre, stars) { rule.options(pool, d.plays, 0).getValue(SongFacet.STARRED) }
+    val rule = SongRule(picked = picked)
+    val on = picked[f].orEmpty()
+    val options = remember(pool, d.plays, picked) { rule.options(pool, d.plays, 0).getValue(f) }
     if (options.isEmpty()) return
     Box {
         FilterChip(
-            selected = stars.isNotEmpty(), onClick = { open = true }, trailingIcon = { Icon(Icons.Filled.ArrowDropDown, null) },
-            label = { Text(when { stars.isEmpty() -> "Stars"; SongRule.STARRED in stars -> "Any stars"; else -> stars.sortedDescending().joinToString(", ") + " ★" }) },
+            selected = on.isNotEmpty(), onClick = { open = true }, trailingIcon = { Icon(Icons.Filled.ArrowDropDown, null) },
+            label = { Text(when { on.isEmpty() -> name; f != SongFacet.STARRED -> options.filter { it.on }.joinToString(", ") { it.label }; SongRule.STARRED in on -> "Any stars"; else -> on.sortedDescending().joinToString(", ") + " ★" }) },
         )
         DropdownMenu(open, { open = false }) {
-            DropdownMenuItem(text = { Text("All songs") }, onClick = { onStars(emptyList()); open = false })
+            DropdownMenuItem(text = { Text("All songs") }, onClick = { onPicked(emptyList()); open = false })
             options.forEach { o ->
-                DropdownMenuItem(text = { Text("${if (o.on) "✓  " else ""}${o.label}  ${o.count}") }, onClick = { onStars(rule.toggle(SongFacet.STARRED, o.key).picked[SongFacet.STARRED].orEmpty().toList()) })
+                DropdownMenuItem(text = { Text("${if (o.on) "✓  " else ""}${o.label}  ${o.count}") }, onClick = { onPicked(rule.toggle(f, o.key).picked[f].orEmpty().toList()) })
             }
         }
     }
@@ -473,6 +479,7 @@ class SongSheets internal constructor(private val d: () -> PhoneMusic, private v
                         Item("Add to the end of the queue") { act.playLast(id) }
                         Item("Play after this podcast") { act.afterPodcast(id) }
                     }
+                    if (here) Item("Play more like this") { act.moreLike(s) }
                     Item("Add to a playlist") { adding = id }
                     playlist?.takeIf { !it.fillsItself }?.let { p ->
                         if (p.songs.firstOrNull() != s.id) Item("Move up in ${p.name}") { act.changePlaylist(p.id) { it.moved(setOf(s.id), -1) } }

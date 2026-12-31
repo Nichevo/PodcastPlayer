@@ -23,7 +23,7 @@ import kotlin.concurrent.thread
  * one (measured, and copied if they're large or of a kind the phone can't play); the phone then
  * fetches them from [BookServer] over the home network.
  */
-class MusicSender(private val music: Music, private val words: SongWords, private val parts: SongParts, private val server: () -> BookServerInfo?, private val soon: () -> Unit) {
+class MusicSender(private val music: Music, private val words: SongWords, private val parts: SongParts, private val fame: SongFame, private val server: () -> BookServerInfo?, private val soon: () -> Unit) {
     private fun copy(id: String) = File(AppFiles.musicPhone, "$id.m4a")
 
     /** What the phone gets for a song that was sent, if it's ready. */
@@ -160,7 +160,7 @@ class MusicSender(private val music: Music, private val words: SongWords, privat
         prepare()
         val ready = d.sent.filterKeys { it in d.wanted && (it in d.onPhone || file(it) != null) }
         val out = MusicPc(catalogue = music.catalogue, shared = d.shared, ready = ready, server = server(), plays = d.mine, days = d.days, moved = music.moved, lyrics = words.ready(d.wanted),
-            parts = d.sentParts.filterKeys { it in d.partsWanted && (it in d.partsOnPhone || parts(it) != null) }, split = parts.state.value.known.keys.filterTo(HashSet()) { it in d.wanted })
+            parts = d.sentParts.filterKeys { it in d.partsWanted && (it in d.partsOnPhone || parts(it) != null) }, split = parts.state.value.known.keys.filterTo(HashSet()) { it in d.wanted }, news = fame.news.value.take(SongFame.SHOWN + 8))
         if (out == lastSent) return
         dropbox.write(MusicFiles.PC, out.copy(writtenAt = System.currentTimeMillis()).toJson())
         lastSent = out

@@ -4,13 +4,17 @@ import android.util.Log
 import app.podcastplayer.PodcastApp
 import app.podcastplayer.core.music.Between
 import app.podcastplayer.core.music.MusicEq
+import app.podcastplayer.core.music.NewSong
 import app.podcastplayer.core.music.PartsMix
 import app.podcastplayer.core.music.Playlist
 import app.podcastplayer.core.music.Repeat
+import app.podcastplayer.core.music.Song
 import app.podcastplayer.core.music.SongQueue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal fun songs(n: Int) = if (n == 1) "1 song" else "${"%,d".format(n)} songs"
 
@@ -82,6 +86,29 @@ class MusicActions(private val app: PodcastApp, private val say: (String) -> Uni
     fun star(ids: List<String>, stars: Int) {
         music.star(ids, stars)
         if (ids.size > 1) say(if (stars > 0) "${songs(ids.size)} have ${if (stars == 1) "1 star" else "$stars stars"} now" else "The stars are off")
+        share()
+    }
+
+    /** A mix that starts with [s] and goes on with songs like it. */
+    fun moreLike(s: Song) {
+        app.appScope.launch(Dispatchers.Default) {
+            val d = music.data.value
+            val list = d.forYou(System.currentTimeMillis(), 0).moreLike(s, d.here).filter { it.id in d.files }
+            withContext(Dispatchers.Main) {
+                if (list.size < 3) return@withContext say("There's nothing much like it on this phone")
+                play(list.map { it.id })
+                say("${songs(list.size)} like \"${s.title}\"")
+            }
+        }
+    }
+
+    /** Half a minute of a song that isn't in the music. */
+    val sample = SongSample(app) { say("The 30 seconds couldn't be played") }
+
+    fun want(s: NewSong, want: Boolean?) {
+        if (want != null) sample.stop(s)
+        music.want(s, want)
+        say(when (want) { true -> "\"${s.title}\" is on your list"; false -> "It won't be suggested again"; null -> "Taken off your list" })
         share()
     }
 

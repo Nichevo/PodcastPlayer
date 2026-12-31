@@ -226,6 +226,7 @@ fun SongPlayerScreen(
                 }
             }
         }
+        if (s != null && !words) FameCard(s) { act.moreLike(s) }
         if (next != null && !words) Card(Modifier.fillMaxWidth().padding(top = 14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))) {
             Column(Modifier.padding(16.dp)) {
                 Text("Next podcast", style = MaterialTheme.typography.labelMedium, color = quiet)
