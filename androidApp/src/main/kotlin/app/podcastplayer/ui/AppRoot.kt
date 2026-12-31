@@ -240,7 +240,10 @@ fun AppRoot(
                             NavigationBarItem(
                                 selected = route == t.route,
                                 onClick = {
-                                    nav.navigate(t.route) {
+                                    // Always to the tab's own page: what was opened on top of one is closed first, so that
+                                    // it isn't kept either. The tab's page itself is, with where it was scrolled to.
+                                    if (tabs.none { it.route == route }) tabs.sortedBy { it.route == "upnext" }.any { nav.popBackStack(it.route, inclusive = false) }
+                                    if (nav.currentDestination?.route != t.route) nav.navigate(t.route) {
                                         popUpTo(nav.graph.findStartDestination().id) { saveState = true }
                                         launchSingleTop = true
                                         restoreState = true
