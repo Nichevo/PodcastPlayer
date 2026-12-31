@@ -381,8 +381,10 @@ fun PlayerApp(
         }
         AutoPauseLine(auto)
         // Read again whenever either player changes.
-        if (musicNow.song != null && songs.inFront) MusicBar(songs, musicNow, auto, onSound = { songs.soundShown = !(songs.soundShown && tab == Tab.MUSIC); songs.queueShown = false; tab = Tab.MUSIC }) {
-            songs.queueShown = !(songs.queueShown && tab == Tab.MUSIC); songs.soundShown = false; tab = Tab.MUSIC
+        if (musicNow.song != null && songs.inFront) MusicBar(songs, musicNow, auto, onSound = { songs.soundShown = !(songs.soundShown && tab == Tab.MUSIC); songs.queueShown = false; songs.lyricsShown = false; tab = Tab.MUSIC }, onLyrics = {
+            songs.lyricsShown = !(songs.lyricsShown && tab == Tab.MUSIC); songs.soundShown = false; songs.queueShown = false; tab = Tab.MUSIC
+        }) {
+            songs.queueShown = !(songs.queueShown && tab == Tab.MUSIC); songs.soundShown = false; songs.lyricsShown = false; tab = Tab.MUSIC
         }
         else if (bookNow.book != null && desk.inFront) BookBar(desk, bookNow) else PlayerBar(now, player)
     }

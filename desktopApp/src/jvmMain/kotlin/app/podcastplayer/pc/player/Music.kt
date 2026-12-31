@@ -174,6 +174,9 @@ class Music {
 
     /** Called when the folders changed: music isn't taken for audiobooks. */
     var foldersChanged: () -> Unit = {}
+    /** Called after a look through the folders, and when songs go by another id than before (see [SongWords]). */
+    var scanned: () -> Unit = {}
+    var renamed: (Map<String, String>) -> Unit = {}
 
     init {
         val saved = AppFiles.read(savedFile) { SyncFiles.json.decodeFromString(Saved.serializer(), it) } ?: Saved()
@@ -293,6 +296,7 @@ class Music {
         _data.update { it.copy(locked = locked) }
         fillImports()
         scannedAt = System.currentTimeMillis()
+        scanned()
         covers(mine)
         countBeats()
     }
@@ -319,6 +323,7 @@ class Music {
         val all = SongMoves.add(moved, to).filterKeys { it !in ids }
         if (all == moved) return
         moved = all
+        if (to.isNotEmpty()) renamed(to)
         for ((was, id) in to) { speeds.remove(was)?.let { speeds[id] = it }; gains.remove(was)?.let { gains[id] = it } }
         if (to.isNotEmpty()) change { d ->
             val s = SongMoves.shared(d.shared, to)
@@ -556,7 +561,7 @@ class Music {
         d.copy(imports = d.imports + (playlist to l.copy(songs = l.songs.map { if (it.key in keys) it.copy(hidden = hidden) else it })))
     }
 
-    private fun text(bytes: ByteArray): String =
+    internal fun text(bytes: ByteArray): String =
         runCatching { Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString() }.getOrElse { String(bytes, Charset.forName("windows-1252")) }
 
     /** Writes down [ms] of listening to a song, and whether that made it a play. */

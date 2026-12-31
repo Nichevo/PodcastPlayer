@@ -64,6 +64,8 @@ data class PhoneMusicState(
     val catalogue: String = "",
     val server: BookServerInfo? = null,
     val eq: MusicEq = MusicEq(),
+    /** The words the PC has for the songs here (see [MusicPc.lyrics]). */
+    val lyrics: Map<String, String> = emptyMap(),
 ) {
     fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)
 

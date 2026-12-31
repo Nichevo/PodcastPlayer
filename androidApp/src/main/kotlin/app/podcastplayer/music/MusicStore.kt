@@ -8,6 +8,7 @@ import app.podcastplayer.core.books.BookServerInfo
 import app.podcastplayer.core.books.BookWish
 import app.podcastplayer.core.music.Between
 import app.podcastplayer.core.music.GapState
+import app.podcastplayer.core.music.Lyrics
 import app.podcastplayer.core.music.MusicCatalogue
 import app.podcastplayer.core.music.MusicDay
 import app.podcastplayer.core.music.MusicDays
@@ -69,6 +70,9 @@ data class PhoneMusic(
     val pcAt: Long = 0,
     /** Goes up when pictures arrive, so they're loaded again. */
     val pictures: Int = 0,
+    /** Songs whose words are here, and the ones the PC has words for, each with the name of its words (see [MusicPc.lyrics]). */
+    val lyrics: Map<String, String> = emptyMap(),
+    val lyricsReady: Map<String, String> = emptyMap(),
 ) {
     val byId: Map<String, Song> by lazy { songs.associateBy { it.id } }
     val have: Set<String> get() = files.keys
@@ -95,6 +99,7 @@ data class PhoneMusic(
 class MusicStore(private val context: Context, private val scope: CoroutineScope) {
     private val dir get() = File(context.filesDir, "music").apply { mkdirs() }
     private val coverDir get() = File(dir, "covers").apply { mkdirs() }
+    private val lyricsDir get() = File(dir, "lyrics").apply { mkdirs() }
     private val audioDir get() = File(context.getExternalFilesDir(null) ?: context.filesDir, "music").apply { mkdirs() }
     private val savedFile get() = File(dir, "state.json")
     private val catalogueFile get() = File(dir, "catalogue.json")
@@ -118,6 +123,7 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
                 _data.value = PhoneMusic(
                     loaded = true, songs = list.songs, covers = list.covers, shared = s.shared, files = files, usedBytes = files.values.sumOf { it.length() }, ready = s.ready,
                     mine = s.mine, pcPlays = s.pcPlays, days = s.days, pcDays = s.pcDays, between = s.between, gap = s.gap, queue = s.queue, pcAt = s.pcAt, eq = s.eq,
+                    lyrics = lyricsDir.list().orEmpty().filter { it.endsWith(LYRICS) }.associate { it.substringBefore('-') to it.substringAfter('-').removeSuffix(LYRICS) }, lyricsReady = s.lyrics,
                 )
             } finally {
                 ready.complete(Unit)
@@ -151,6 +157,23 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
 
     /** Albums with songs that are here or coming, whose picture isn't here yet. */
     fun picturesMissing(): List<String> = _data.value.let { d -> (d.here.map { it.albumId } + d.missing.mapNotNull { d.byId[it]?.albumId }).distinct().filter { it in d.covers && !coverFile(it).exists() } }
+
+    private fun lyricsFile(id: String, name: String) = File(lyricsDir, "$id-${name.filter { it.isLetterOrDigit() }}$LYRICS")
+
+    /** A song's words, if they're here. Reads a file. */
+    fun lyrics(id: String): Lyrics? = _data.value.lyrics[id]?.let { name -> runCatching { Lyrics.parse(lyricsFile(id, name).readText()) }.getOrNull() }
+
+    /** Songs that are here or coming, whose words aren't here yet or are others now. */
+    fun lyricsMissing(): Map<String, String> = _data.value.let { d -> d.lyricsReady.filter { (id, name) -> d.lyrics[id] != name && (id in d.files || id in d.wanted) } }
+
+    fun lyricsPart(id: String) = File(lyricsDir, id + PART)
+
+    /** Words came in, by song: the name they go by. */
+    fun lyricsCame(names: Map<String, String>) {
+        val came = names.filter { (id, name) -> lyricsPart(id).renameTo(lyricsFile(id, name)) }
+        val was = _data.getAndUpdate { it.copy(lyrics = it.lyrics + came) }.lyrics
+        came.forEach { (id, name) -> was[id]?.takeIf { it != name }?.let { lyricsFile(id, it).delete() } }
+    }
 
     /** What the player opens, under [mediaId]; null for a song that isn't here. */
     fun playable(id: String, mediaId: String = MEDIA + id): MediaItem? {
@@ -189,7 +212,7 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
             synchronized(saveTurn) {
                 val d = _data.value
                 if (!d.loaded) return@launch
-                write(savedFile, PhoneMusicState(d.shared, d.ready, d.mine, d.pcPlays, d.days, d.pcDays, d.between, d.gap, d.queue, d.pcAt, catalogue, server, d.eq).toJson())
+                write(savedFile, PhoneMusicState(d.shared, d.ready, d.mine, d.pcPlays, d.days, d.pcDays, d.between, d.gap, d.queue, d.pcAt, catalogue, server, d.eq, d.lyricsReady).toJson())
             }
         }
     }
@@ -271,6 +294,12 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
             _data.getAndUpdate { x -> x.copy(files = x.files - gone).let { it.copy(usedBytes = it.files.values.sumOf(File::length)) } }
             gone.forEach { d.files[it]?.delete() }
         }
+        // Words of songs that left, and ones that were taken away on the PC.
+        val words = _data.value.let { x -> x.lyrics.filterKeys { it !in x.lyricsReady || it !in x.files && it !in x.wanted } }
+        if (words.isNotEmpty()) {
+            _data.getAndUpdate { it.copy(lyrics = it.lyrics - words.keys) }
+            words.forEach { (id, name) -> lyricsFile(id, name).delete() }
+        }
         val albums = _data.value.let { x -> x.here.mapTo(HashSet()) { it.albumId } + x.missing.mapNotNull { x.byId[it]?.albumId } }
         coverDir.listFiles().orEmpty().filter { it.nameWithoutExtension !in albums }.forEach { it.delete() }
     }
@@ -319,7 +348,7 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
                 server = pc.server
                 change {
                     it.copy(
-                        shared = it.shared.with(pc.shared), ready = pc.ready, pcAt = pc.writtenAt,
+                        shared = it.shared.with(pc.shared), ready = pc.ready, lyricsReady = pc.lyrics, pcAt = pc.writtenAt,
                         pcPlays = MusicSync.keepPlays(it.pcPlays, pc.plays), pcDays = MusicSync.keepDays(it.pcDays, pc.days),
                     )
                 }
@@ -334,7 +363,7 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
                     lastSent = out
                 }
             }
-            if (d.missing.isNotEmpty() || picturesMissing().isNotEmpty() && server != null) MusicReceiver.start(context)
+            if (d.missing.isNotEmpty() || (picturesMissing().isNotEmpty() || lyricsMissing().isNotEmpty()) && server != null) MusicReceiver.start(context)
         }
     }
 
@@ -344,6 +373,7 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
         /** A song after an episode: "gap:<episode>:<song>". */
         const val GAP = "gap:"
         private const val PART = ".part"
+        private const val LYRICS = ".json"
         private const val MOST = 1000
 
         fun gapId(episodeId: Long, song: String) = "$GAP$episodeId:$song"

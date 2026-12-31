@@ -87,6 +87,8 @@ import app.podcastplayer.pc.player.YouTube
 import app.podcastplayer.pc.player.YouTubeAccount
 import app.podcastplayer.pc.player.AutoPause
 import app.podcastplayer.pc.player.AutoPauseSettings
+import app.podcastplayer.pc.player.LyricsSettings
+import app.podcastplayer.pc.player.SongWords
 import app.podcastplayer.pc.player.BetweenPodcasts
 import app.podcastplayer.pc.player.Music
 import app.podcastplayer.pc.player.MusicDesk
@@ -172,14 +174,18 @@ private fun runApp() = application {
     val songs = remember {
         val music = Music()
         music.foldersChanged = { desk.books.rescan() }
+        val musicPlayer = MusicPlayer(music, scope, turn)
+        val words = SongWords(music)
+        words.playing = { musicPlayer.now.value.song?.id }
+        words.start()
         music.rescan { syncRef[0]?.soon() }
         music.watchFolders()
-        val musicPlayer = MusicPlayer(music, scope, turn)
-        val sender = MusicSender(music, desk.server::info) { syncRef[0]?.soon() }
+        val sender = MusicSender(music, words, desk.server::info) { syncRef[0]?.soon() }
         desk.server.songs = sender::file
         desk.server.pictures = sender::picture
+        desk.server.lyrics = sender::lyrics
         desk.server.songsWanted = { sender.wanted }
-        MusicDesk(music, musicPlayer, BetweenPodcasts(music, musicPlayer, library, player, scope).also { it.start() }, turn, sender) { syncRef[0]?.soon() }
+        MusicDesk(music, words, musicPlayer, BetweenPodcasts(music, musicPlayer, library, player, scope).also { it.start() }, turn, sender) { syncRef[0]?.soon() }
     }
     val auto = remember {
         AutoPause(
@@ -343,7 +349,7 @@ private fun runApp() = application {
             PlayerApp(
                 library, player, sync, news, statsData, videos, videoServer, discover, youtube, desk, songs, auto, updater, ui.config.dropboxConnected, label,
                 processing = { HelperScreen(engine, ui) },
-                settings = { SettingsScreen(engine, ui, youtube, updater, auto, ::update) },
+                settings = { SettingsScreen(engine, ui, youtube, updater, auto, songs, ::update) },
             )
         }
     }
@@ -410,7 +416,7 @@ private fun HelperScreen(engine: Engine, ui: HelperUi) {
 }
 
 @Composable
-private fun SettingsScreen(engine: Engine, ui: HelperUi, youtube: YouTube, updater: Updater, auto: AutoPause, onUpdate: () -> Unit) {
+private fun SettingsScreen(engine: Engine, ui: HelperUi, youtube: YouTube, updater: Updater, auto: AutoPause, songs: MusicDesk, onUpdate: () -> Unit) {
     val prefs by Prefs.flow.collectAsState()
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(24.dp),
@@ -425,6 +431,7 @@ private fun SettingsScreen(engine: Engine, ui: HelperUi, youtube: YouTube, updat
             Text("Speed follows the phone: each show's own speed, else the phone's default. Shift+← / → changes it while playing.", color = Quiet, fontSize = 12.sp)
         }
         Section("Auto-pause") { AutoPauseSettings(auto) }
+        Section("Lyrics") { LyricsSettings(songs) }
         Section("New page") {
             Choice("Look back", prefs.newDays, listOf(3, 7, 14, 30), { "$it days" }) { v -> Prefs.change { it.copy(newDays = v) } }
             Choice("\"My usual shows\" means heard in the last", prefs.usualDays, listOf(14, 30, 60, 90), { "$it days" }) { v -> Prefs.change { it.copy(usualDays = v) } }

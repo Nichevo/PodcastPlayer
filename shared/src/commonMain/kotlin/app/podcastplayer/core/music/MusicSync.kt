@@ -12,8 +12,9 @@ object MusicFiles {
     const val PC = SyncFiles.FOLDER + "music-pc.json"
     const val PHONE = SyncFiles.FOLDER + "music-phone.json"
 
-    /** Where the PC's server has a song, and an album's picture. */
+    /** Where the PC's server has a song, its words, and an album's picture. */
     fun song(id: String) = "/song/$id"
+    fun lyrics(id: String) = "/lyrics/$id"
     fun cover(albumId: String) = "/album/$albumId"
 
     /** The names wishes go by. */
@@ -108,6 +109,8 @@ data class MusicPc(
     val days: List<MusicDay> = emptyList(),
     /** Songs whose tags were changed, from the id they had to the one they have: see [SongMoves]. */
     val moved: Map<String, String> = emptyMap(),
+    /** Songs for the phone that have words, and a name for each that changes when the words do. */
+    val lyrics: Map<String, String> = emptyMap(),
 ) {
     fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)
 

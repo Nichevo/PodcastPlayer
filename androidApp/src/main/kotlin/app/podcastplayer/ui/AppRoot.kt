@@ -936,8 +936,12 @@ private fun Player(
         val music by vm.music.music.data.collectAsStateWithLifecycle()
         val nextId = player.nextEpisodeId
         val next by remember(nextId) { vm.episode(nextId ?: -1L) }.collectAsStateWithLifecycle(null)
+        val song = player.songId
+        val words by androidx.compose.runtime.produceState<Pair<String?, app.podcastplayer.core.music.Lyrics?>?>(null, song, music.lyrics[song]) {
+            value = song to kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { song?.let(vm.music.music::lyrics) }
+        }
         SongPlayerScreen(
-            d = music, state = player, cover = remember(music.pictures) { { vm.music.music.coverUrl(it) } }, next = next.takeIf { nextId != null }, onClose = onClose,
+            lyrics = words?.takeIf { it.first == song }?.second, lyricsLoading = words?.first != song, d = music, state = player, cover = remember(music.pictures) { { vm.music.music.coverUrl(it) } }, next = next.takeIf { nextId != null }, onClose = onClose,
             onPlayPause = vm.player::togglePlayPause, onNext = vm.player::nextSong, onPrevious = vm.player::previousSong, onSeek = vm.player::seekTo, onSleep = vm.player::sleep,
             onGoToPodcast = vm.player::nextEpisode, onPutAway = vm.player::closeMusic, onSongAt = vm.player::songAt, onBetween = { nav("music/between") }, act = vm.music,
         )
