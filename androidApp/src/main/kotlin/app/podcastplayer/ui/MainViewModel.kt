@@ -98,6 +98,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val repo = podcastApp.repository
     val player = podcastApp.player
     val books = podcastApp.books
+    val updates = podcastApp.updates
+
+    /** Outlives the screen: a restore that has begun is finished. */
+    val restore by lazy { RestoreModel(podcastApp, podcastApp.appScope) }
 
     /** Null until it's been read. */
     val upNext = repo.db.queue().observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)

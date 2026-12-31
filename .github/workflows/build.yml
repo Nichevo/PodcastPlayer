@@ -92,3 +92,50 @@ jobs:
       - name: Remove signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
+
+  # The phone apps update themselves from here. Every merge that changes one gives it a new version.
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Not there when there's no signing key: then there's nothing to publish.
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*-release-apk"
+          path: apks
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ github.run_number }}
+        run: |
+          tag="phone-v0.1.$BUILD"
+          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > releases.json
+          mkdir -p out
+          add() { # app, its artifact, and what it's made from
+            local app=$1 from=$2 last; shift 2
+            local apk; apk=$(ls apks/"$from"/*.apk 2>/dev/null | head -1 || true)
+            [ -n "$apk" ] || return 0
+            last=$(jq -r --arg a "$app-" '[.[] | select(.tag_name | startswith("phone-v")) | select(any(.assets[]; .name | startswith($a)))][0].tag_name // ""' releases.json)
+            if [ -n "$last" ] && git diff --quiet "$last" HEAD -- "$@"; then echo "$app is as it was in $last"; return 0; fi
+            cp "$apk" "out/$app-$BUILD.apk"
+          }
+          common="shared/src/commonMain shared/src/jvmMain shared/build.gradle.kts phoneUpdate gradle build.gradle.kts gradle.properties"
+          add podcastplayer podcastplayer-release-apk androidApp $common
+          add books books-release-apk booksApp readerUi $common
+          ls -l out
+          if [ -z "$(ls out)" ]; then exit 0; fi
+          # A merge commit has the title of the pull request in its body: what's new, in one line.
+          what=$(git log -1 --format=%s)
+          case "$what" in "Merge pull request"*)
+            title=$(git log -1 --format=%b | grep -v '^$' | head -1 || true)
+            what=${title:-$what} ;;
+          esac
+          # Not "latest": that stays the Windows app's.
+          gh release create "$tag" out/*.apk --target "$GITHUB_SHA" --latest=false --title "PodcastPlayer for Android 0.1.$BUILD" --notes "$what"

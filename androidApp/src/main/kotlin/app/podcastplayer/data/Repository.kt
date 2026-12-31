@@ -170,10 +170,13 @@ class Repository(
                 feedUrl = moved ?: podcast.feedUrl,
                 at = System.currentTimeMillis(),
             )
-            val newIds = insertEpisodes(podcast.id, parsed.episodes)
+            // A show that came from a backup is read for the first time: its back catalogue isn't news.
+            val first = podcast.lastRefreshedAt == 0L
+            val newIds = insertEpisodes(podcast.id, parsed.episodes, all = first)
             discover.setMeta(podcast.id, parsed)
             // A moved feed starts over at its new address; otherwise remember this version.
             feedVersions.set(podcast.id, feed.validator.takeIf { moved == null })
+            if (first) return@withContext emptyList()
             // Rules read the podcast's settings as they are now, not as they were before the download.
             applyRules(db.podcasts().get(podcast.id) ?: podcast, newIds)
             newIds
@@ -199,7 +202,7 @@ class Repository(
      * the feed changed since: a new audio address (the old one may no longer work), corrected
      * notes, or chapters and a transcript that came later.
      */
-    internal suspend fun insertEpisodes(podcastId: Long, episodes: List<ParsedEpisode>): List<Long> {
+    internal suspend fun insertEpisodes(podcastId: Long, episodes: List<ParsedEpisode>, all: Boolean = false): List<Long> {
         val rows = episodes.map { it.toEntity(podcastId) }
         val ids = db.episodes().insertAll(rows)
         // An id used twice in a feed says nothing about which of the two is the episode here.
@@ -208,7 +211,7 @@ class Repository(
         if (known.isNotEmpty()) {
             val addresses = db.episodes().addresses(podcastId).associate { it.guid to it.audioUrl }
             // Details are only compared for recent episodes: nobody rewrites the notes of old ones.
-            db.episodes().setAllFeedInfo(known.filterIndexed { i, r -> i < FEED_CHECK || addresses[r.guid] != r.audioUrl })
+            db.episodes().setAllFeedInfo(known.filterIndexed { i, r -> all || i < FEED_CHECK || addresses[r.guid] != r.audioUrl })
         }
         return ids.filter { it > 0 }
     }
@@ -409,6 +412,9 @@ class Repository(
             db.queue().replace(UpNext.remove(q, ids), entries.associateBy { it.episodeId })
             if (logRemoval) ids.filter { it in q }.forEach { log(it, type) }
         }
+
+    /** Up Next and the playlists stay as they are while [block] runs. */
+    suspend fun <T> holdingLists(block: suspend () -> T): T = queueLock.withLock { playlistLock.withLock { block() } }
 
     suspend fun moveInUpNext(from: Int, to: Int) = queueLock.withLock {
         val entries = db.queue().entries()

@@ -10,6 +10,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.podcastplayer.books.data.LibraryStore
+import app.podcastplayer.update.AppUpdates
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,11 +22,15 @@ class BooksApp : Application() {
     lateinit var store: LibraryStore
         private set
 
+    lateinit var updates: AppUpdates
+        private set
+
     /** Something changed: the open app sends it at once. */
     val changed = Channel<Unit>(Channel.CONFLATED)
 
     override fun onCreate() {
         super.onCreate()
+        updates = AppUpdates(this, scope, Regex("""books-(\d+)\.apk"""), possible = !BuildConfig.DEBUG)
         store = LibraryStore(filesDir, scope) { changed.trySend(Unit); SendWorker.schedule(this) }
     }
 }

@@ -31,6 +31,12 @@ interface ExportTarget {
     suspend fun write(path: String, bytes: ByteArray)
     suspend fun delete(path: String)
 
+    /** Paths of the files directly in [folder]; empty when the folder isn't there yet. */
+    suspend fun list(folder: String): List<String>
+
+    /** A file's text, or null when it isn't there. */
+    suspend fun readText(path: String): String?
+
     /** Streams a big file (episode audio) without holding it in memory. Returns the bytes sent. */
     suspend fun upload(path: String, input: InputStream, onProgress: suspend (Long) -> Unit = {}): Long
 }
@@ -121,6 +127,17 @@ class FolderTarget(context: Context, private val tree: Uri) : ExportTarget {
         sent
     }
 
+    /** Looks without making the folder. */
+    private fun existing(path: String): Uri? = path.split('/').filter { it.isNotEmpty() }.fold(root as Uri?) { at, name -> at?.let { children(it)[name] } }
+
+    override suspend fun list(folder: String): List<String> = withContext(Dispatchers.IO) {
+        existing(folder)?.let { children(it).keys.map { name -> "${folder.trimEnd('/')}/$name" } }.orEmpty()
+    }
+
+    override suspend fun readText(path: String): String? = withContext(Dispatchers.IO) {
+        existing(path)?.let { doc -> resolver.openInputStream(doc)?.use { it.readBytes().toString(Charsets.UTF_8) } }
+    }
+
     override suspend fun delete(path: String) = withContext(Dispatchers.IO) {
         val parentPath = path.substringBeforeLast('/', "")
         val parent = runCatching { dir(parentPath) }.getOrNull() ?: return@withContext
@@ -199,8 +216,7 @@ class DropboxTarget(private val appKey: String, private val refreshToken: String
         total
     }
 
-    /** A small file's text, or null when it isn't there. */
-    suspend fun readText(path: String): String? {
+    override suspend fun readText(path: String): String? {
         var missing = false
         val text = call(okCodes = setOf(409), onCode = { missing = it == 409 }) { tok ->
             Request.Builder().url(DOWNLOAD)
@@ -227,8 +243,7 @@ class DropboxTarget(private val appKey: String, private val refreshToken: String
         }
     }
 
-    /** Paths of the files directly in [folder]; empty when the folder isn't there yet. */
-    suspend fun list(folder: String): List<String> {
+    override suspend fun list(folder: String): List<String> {
         val out = ArrayList<String>()
         var missing = false
         var body = call(okCodes = setOf(409), onCode = { missing = it == 409 }) { tok ->

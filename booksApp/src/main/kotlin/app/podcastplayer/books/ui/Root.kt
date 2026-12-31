@@ -49,8 +49,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import app.podcastplayer.books.BooksApp
 import app.podcastplayer.books.data.LibraryStore
 import app.podcastplayer.core.books.LibraryBook
+import app.podcastplayer.update.UpdateCard
 import kotlinx.coroutines.launch
 
 /** A way in from the app's icon. */
@@ -104,6 +107,7 @@ fun BooksRoot(store: LibraryStore, start: Start?, onStarted: () -> Unit) {
                             Text(tab.title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                             IconButton({ settings = !settings }) { Icon(Icons.Outlined.Settings, "Settings") }
                         }
+                        UpdateCard((LocalContext.current.applicationContext as BooksApp).updates, playing = false, after = "Your books stay where they are.")
                         val s = shelf
                         val open: (LibraryBook) -> Unit = { settings = false; opened = listOf(it.id) }
                         when {

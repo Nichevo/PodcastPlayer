@@ -106,7 +106,7 @@ private enum class SettingsPage(val title: String, val group: String, val icon: 
     SEARCH("Search & discovery", "Episodes", Icons.Filled.Search),
     DATA("Stats, history & clips", "Your data", Icons.Filled.BarChart),
     BACKUP("Backup & export", "Your data", Icons.Filled.CloudUpload),
-    HELP("Help & problems", "Your data", Icons.AutoMirrored.Filled.HelpOutline),
+    HELP("Help, version & updates", "Your data", Icons.AutoMirrored.Filled.HelpOutline),
 }
 
 /** Every setting by name, so search can jump straight to the page that has it. */
@@ -146,9 +146,11 @@ private val SETTINGS_INDEX: List<Pair<String, SettingsPage>> = listOf(
     "Sync with the PC player" to SettingsPage.BACKUP,
     "Back up episode audio (starred, clipped, Up Next)" to SettingsPage.BACKUP,
     "Back up all transcripts" to SettingsPage.BACKUP,
+    "Restore from a backup" to SettingsPage.BACKUP,
     "Export OPML (subscriptions)" to SettingsPage.BACKUP,
     "Crash report" to SettingsPage.HELP,
     "Version" to SettingsPage.HELP,
+    "Update the app" to SettingsPage.HELP,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -183,6 +185,7 @@ fun SettingsScreen(
     onConnectDropbox: (String) -> Unit = {},
     onFinishDropbox: (String) -> Unit = {},
     onExportNow: (Boolean) -> Unit = {},
+    onRestore: () -> Unit = {},
     /** Pause automatic downloads until a time (epoch millis), or resume them with 0. */
     onPauseAutoDownloads: (Long) -> Unit = {},
     onEditSwipes: () -> Unit = {},
@@ -190,6 +193,8 @@ fun SettingsScreen(
     onForgetVolume: (String) -> Unit = {},
     onForgetAllVolumes: () -> Unit = {},
     onShowCrashReport: () -> Unit = {},
+    /** Which version this is, and a newer one if there is. */
+    version: @Composable () -> Unit = { Text("PodcastPlayer ${BuildConfig.VERSION_NAME}") },
     /** What the app takes on the phone; null while it's being added up. */
     storage: PhoneStorage? = null,
     /** Opened from elsewhere to see the space used: "back" goes back there. */
@@ -254,13 +259,18 @@ fun SettingsScreen(
                             onExportNow = onExportNow,
                         ) }
                     }
+                    SettingsCard("Restore") {
+                        NavRow("Restore from a backup", "For a new phone, or when something went wrong. The nightly export makes one a day.", onRestore)
+                    }
                     SettingsCard("Subscriptions") {
                         NavRow("Export OPML", "A file other podcast apps can import") { export.launch("podcastplayer-subscriptions.opml") }
                     }
                 }
-                SettingsPage.HELP -> SettingsCard(null) {
-                    NavRow("Crash report", "If the app closes by itself, the reason is saved here so it can be shared and fixed", onShowCrashReport)
-                    Hint("PodcastPlayer ${BuildConfig.VERSION_NAME}")
+                SettingsPage.HELP -> {
+                    SettingsCard("Version") { Column(Inset) { version() } }
+                    SettingsCard("Problems") {
+                        NavRow("Crash report", "If the app closes by itself, the reason is saved here so it can be shared and fixed", onShowCrashReport)
+                    }
                 }
             }
         }

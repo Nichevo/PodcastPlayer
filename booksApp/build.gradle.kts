@@ -69,6 +69,8 @@ android {
 
     // The reader is the same on the PC.
     sourceSets["main"].kotlin.srcDir("../readerUi/src")
+    // Updating itself is the same in the podcast app.
+    sourceSets["main"].kotlin.srcDir("../phoneUpdate/src")
     sourceSets["main"].assets.srcDir("../readerUi/assets")
 
     testOptions { unitTests.isReturnDefaultValues = true }

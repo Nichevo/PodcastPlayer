@@ -255,6 +255,11 @@ Hyperlegible, both under the SIL Open Font License (texts in `readerUi/assets/fo
   - `stats/`: a summary, a recap per year, and the CSVs.
   - `data/`: the event log, subscriptions (OPML), and `library.json` with played, position and
     favourite per episode (by feed URL and guid), so the history can move to another app or device.
+  - `backups/`: one file a day for a week, with everything needed to go on with on another phone.
+- **Restore from a backup** (Settings › Backup & export, or Add podcasts on a new phone): podcasts
+  with their folders and settings, Up Next, playlists and rules, places, played marks, stars and
+  clips, stats, and the app's settings, each if you want it. It adds what's missing and removes
+  nothing. Dropbox and the Podcast Index key aren't in a backup.
 - **Dropbox** uses your own Dropbox app, so no keys are built into PodcastPlayer: create an app at
   dropbox.com/developers/apps with "App folder" access and the `files.content.write` and
   `files.content.read` permissions, paste its app key in Settings, tap Connect, approve, and paste
@@ -267,6 +272,7 @@ Hyperlegible, both under the SIL Open Font License (texts in `readerUi/assets/fo
 | --- | --- |
 | `shared` | Platform-independent Kotlin: XML, RSS and OPML parsing, Up Next operations, download and storage rules, auto-add rules, smart playlists, expiry and trim, transcript parsing and search queries, ad detection, MP3 frame cutting, clip export, playback event model, listening statistics, recaps, CSV and export pages. Unit-tested on the JVM. |
 | `androidApp` | Compose UI, Media3 playback service, Room database, WorkManager downloads and transcription, whisper.cpp JNI bridge (`src/main/cpp`, arm64 only). |
+| `phoneUpdate` | Source both phone apps build in: finding, checking and installing a newer version. |
 
 ## Building
 
@@ -282,3 +288,9 @@ Every push builds APKs in GitHub Actions (see the **Build** workflow's artifacts
 be installed with `adb install` or by opening the file on the phone. Once a release key is set
 up as repository secrets, `podcastplayer-release-apk` is signed with it and each build installs
 over the previous one. See [docs/SIGNING.md](docs/SIGNING.md).
+
+A merge to `main` that changes a phone app also publishes its signed APK on the releases page
+(`phone-v0.1.<build>`). Both phone apps look there a few times a day while they're open and offer
+"Update now" when there's a newer one (`phoneUpdate/`, shared by both). The first time, Android asks
+whether the app may install apps. Installing an APK by hand keeps working: it's the same file with
+the same key.

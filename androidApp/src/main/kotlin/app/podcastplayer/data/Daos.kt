@@ -240,6 +240,10 @@ interface EpisodeDao {
     @Query("UPDATE episodes SET played = :played, playedAt = :at, positionMs = 0 WHERE id IN (:ids)")
     suspend fun setPlayed(ids: List<Long>, played: Boolean, at: Long?)
 
+    /** All of the listener's own state at once, from a backup. */
+    @Query("UPDATE episodes SET played = :played, playedAt = :playedAt, lastPlayedAt = :lastPlayedAt, positionMs = :positionMs, favourite = :favourite WHERE id = :id")
+    suspend fun setPlace(id: Long, played: Boolean, playedAt: Long?, lastPlayedAt: Long?, positionMs: Long, favourite: Boolean)
+
     @Query("UPDATE episodes SET favourite = :fav WHERE id = :id")
     suspend fun setFavourite(id: Long, fav: Boolean)
 
@@ -345,6 +349,12 @@ interface PlaybackEventDao {
 
     @Query("SELECT * FROM playback_events ORDER BY atMillis")
     suspend fun all(): List<PlaybackEventEntity>
+
+    @Query("SELECT * FROM playback_events WHERE atMillis >= :since")
+    suspend fun since(since: Long): List<PlaybackEventEntity>
+
+    @Query("UPDATE playback_events SET episodeId = :to WHERE episodeId = :from")
+    suspend fun move(from: Long, to: Long)
 
     @Query("SELECT COUNT(*) FROM playback_events")
     fun observeCount(): Flow<Int>
@@ -563,8 +573,14 @@ interface StatsDao {
     suspend fun episodes(): List<StatsEpisodeRow>
 
     /** Episodes with listening state worth carrying to another app or device. */
-    @Query("SELECT * FROM episodes WHERE played = 1 OR positionMs > 0 OR favourite = 1")
+    @Query("SELECT $EP FROM episodes e WHERE e.played = 1 OR e.positionMs > 0 OR e.favourite = 1")
     suspend fun episodesWithState(): List<EpisodeEntity>
+
+    @Query("SELECT * FROM episode_archive")
+    suspend fun archived(): List<EpisodeArchiveEntity>
+
+    @Query("DELETE FROM episode_archive WHERE episodeId = :id")
+    suspend fun unarchive(id: Long)
 
     @Upsert
     suspend fun archive(list: List<EpisodeArchiveEntity>)
