@@ -22,7 +22,7 @@ import kotlin.concurrent.thread
  * one (measured, and copied if they're large or of a kind the phone can't play); the phone then
  * fetches them from [BookServer] over the home network.
  */
-class MusicSender(private val music: Music, private val server: () -> BookServerInfo?, private val soon: () -> Unit) {
+class MusicSender(private val music: Music, private val words: SongWords, private val server: () -> BookServerInfo?, private val soon: () -> Unit) {
     private fun copy(id: String) = File(AppFiles.musicPhone, "$id.m4a")
 
     /** What the phone gets for a song that was sent, if it's ready. */
@@ -34,8 +34,11 @@ class MusicSender(private val music: Music, private val server: () -> BookServer
 
     fun picture(albumId: String): File? = File(AppFiles.musicCovers, "$albumId.jpg").takeIf { it.exists() }
 
-    /** Songs are waiting to be fetched. */
-    val wanted: Boolean get() = music.data.value.let { d -> d.wanted.any { it !in d.onPhone } }
+    /** The words of a song that's on the phone or on its way. */
+    fun lyrics(id: String): File? = words.file(id).takeIf { id in music.data.value.wanted && it.exists() }
+
+    /** Songs are waiting to be fetched, or can have words the phone hasn't got yet. */
+    val wanted: Boolean get() = music.data.value.let { d -> d.wanted.any { it !in d.onPhone || words.state.value.known[it]?.from != null } }
 
     // ---------- Making them ready ----------
 
@@ -125,7 +128,7 @@ class MusicSender(private val music: Music, private val server: () -> BookServer
         }
         prepare()
         val ready = d.sent.filterKeys { it in d.wanted && (it in d.onPhone || file(it) != null) }
-        val out = MusicPc(catalogue = music.catalogue, shared = d.shared, ready = ready, server = server(), plays = d.mine, days = d.days, moved = music.moved)
+        val out = MusicPc(catalogue = music.catalogue, shared = d.shared, ready = ready, server = server(), plays = d.mine, days = d.days, moved = music.moved, lyrics = words.ready(d.wanted))
         if (out == lastSent) return
         dropbox.write(MusicFiles.PC, out.copy(writtenAt = System.currentTimeMillis()).toJson())
         lastSent = out

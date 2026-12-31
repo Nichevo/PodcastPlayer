@@ -100,6 +100,8 @@ data class PlayerPrefs(
     /** The sound of all music on this PC, and what's between two songs. */
     val musicEq: MusicEq = MusicEq(),
     val musicJoin: Join = Join.NONE,
+    /** Ask LRCLIB for lyrics that aren't in the files. */
+    val lyrics: Boolean = true,
     val autoPause: AutoPausePrefs = AutoPausePrefs(),
 ) {
     /** How many Up Next episodes get an offline copy (and so their sound and voices measured). */

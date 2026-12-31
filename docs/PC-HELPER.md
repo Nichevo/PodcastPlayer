@@ -347,6 +347,12 @@ MP3, M4A, FLAC, OGG, Opus, WAV, WMA, AIFF, APE and WavPack. The files are only r
 - **Sound**, in the player bar, has the EQ for all music on this PC (60 Hz to 15 kHz, up to 12 dB each way; what gets louder is held
   under full scale), and what's between two songs: *No gap*, *Blend* (5 seconds, but not between two tracks of an album that follow
   each other) or *Short pause* (2 seconds).
+- **Lyrics**, in the player bar, shows the words of the song. When their times are known, the line that's sung stands out and a click on
+  a line goes there. They're looked for in the background, what's playing first: in the song's tags and an `.lrc` file of the same
+  name beside it, then at [LRCLIB](https://lrclib.net), a free database that anyone can add to. It's sent the song's title, artist, album
+  and length, about one song a second, and each is asked for once (again after 90 days if nothing with times was found). *Wrong song?*
+  picks other lyrics, takes them away or lets you paste them in, and that stays. The switch is in **Settings › Lyrics**: off, only your
+  own files are used. Your files aren't changed.
 - **Between podcasts** sets the music that plays when an episode ends: a random mix from all music or some playlists (no song
   comes again until the others had a turn), or one playlist in its order, going on where it stopped; how much; and how often.
   Up Next has the songs under each episode, for the next dozen: *Others* draws again, *Choose* picks them, *None* leaves them out.
@@ -358,7 +364,7 @@ MP3, M4A, FLAC, OGG, Opus, WAV, WMA, AIFF, APE and WavPack. The files are only r
   artists, albums and genres heard most. A play counts after half a song or four minutes.
 - Space plays and pauses, the arrows jump, and Shift with an arrow is the song before or the next one.
 - Playlists and settings are in `music.json`, what was read from the files in `music-files.json`, listening by
-  day in `music-days.json`, measured speeds in `music-bpm.json`, in the app's own folder.
+  day in `music-days.json`, measured speeds in `music-bpm.json`, lyrics in the folder `music-lyrics`, in the app's own folder.
 
 ### Auto-pause
 
@@ -379,6 +385,7 @@ it again after a minute without any sound. It's off until you switch it on.
   ask for songs and playlists too. **On the phone** lists them. A song that's taken off, or falls out of every kept playlist, leaves the phone.
 - The files go straight from the PC to the phone over the home network, as audiobooks do, while the app runs here. Lossless files,
   and kinds the phone can't play (WMA, ALAC, APE), go as AAC copies of 256 kbit/s; the copies are removed once the phone has them.
+- Lyrics go along with the songs, also ones that are found or changed later.
 - Playlists, stars, songs that stay out of random mixes, plays and listening time go both ways. Music between podcasts and the EQ are set on each device.
 - Through Dropbox go the list of songs (`sync/music.json.gz`: titles, artists, albums, genres, BPM, lengths, no file names or folders),
   `sync/music-pc.json` and `sync/music-phone.json`.

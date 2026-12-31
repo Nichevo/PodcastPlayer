@@ -130,7 +130,7 @@ enum class MusicTab(val label: String) { PLAYLISTS("Playlists"), SONGS("Songs"),
 private fun songs(n: Int) = "%,d %s".format(n, if (n == 1) "song" else "songs")
 
 /** What the music screens work with, and the page as it was left. */
-class MusicDesk(val music: Music, val player: MusicPlayer, val between: BetweenPodcasts, private val turn: Turn, val sender: MusicSender, val syncSoon: () -> Unit) {
+class MusicDesk(val music: Music, val words: SongWords, val player: MusicPlayer, val between: BetweenPodcasts, private val turn: Turn, val sender: MusicSender, val syncSoon: () -> Unit) {
     /** The keys, the tray and the player bar belong to the music until something else is started. */
     val inFront: Boolean get() = player.now.value.song != null && turn.sound == Turn.Who.MUSIC
 
@@ -152,6 +152,7 @@ class MusicDesk(val music: Music, val player: MusicPlayer, val between: BetweenP
     var queueShown by mutableStateOf(false)
     /** The EQ, and what's between two songs. */
     var soundShown by mutableStateOf(false)
+    var lyricsShown by mutableStateOf(false)
     var foldersShown by mutableStateOf(false)
     var betweenShown by mutableStateOf(false)
     /** The list of a playlist that's sorted by a column for now; null is its own order. */
@@ -167,7 +168,7 @@ class MusicDesk(val music: Music, val player: MusicPlayer, val between: BetweenP
     val songList = LazyListState()
     val playlistList = LazyListState()
 
-    fun tab(t: MusicTab) { chosen = emptySet(); queueShown = false; soundShown = false; Prefs.change { it.copy(musicTab = t) } }
+    fun tab(t: MusicTab) { chosen = emptySet(); queueShown = false; soundShown = false; lyricsShown = false; Prefs.change { it.copy(musicTab = t) } }
 
     fun star(ids: List<String>, on: Boolean) {
         val some = ids.filter { (it in music.data.value.starred) != on }
@@ -434,7 +435,7 @@ fun MusicPage(desk: MusicDesk) {
                         val albums = remember(d.songs) { Songs.albums(d.songs) }
                         val words = BookText.plain(desk.query)
                         val some = remember(albums, words) { albums.filter { words in BookText.plain(it.title + " " + it.artist) } }
-                        Tiles(some, { it.id }) { a -> GroupTile(desk, d, a.title, listOfNotNull(a.artist.ifBlank { null }, a.year?.toString()).joinToString(" · "), a.songs, picked = desk.album == a.id, album = true) { desk.album = a.id; desk.queueShown = false; desk.soundShown = false } }
+                        Tiles(some, { it.id }) { a -> GroupTile(desk, d, a.title, listOfNotNull(a.artist.ifBlank { null }, a.year?.toString()).joinToString(" · "), a.songs, picked = desk.album == a.id, album = true) { desk.album = a.id; desk.queueShown = false; desk.soundShown = false; desk.lyricsShown = false } }
                     }
                     MusicTab.ARTISTS -> {
                         val groups = remember(d.songs) { Songs.artists(d.songs) }
@@ -442,7 +443,7 @@ fun MusicPage(desk: MusicDesk) {
                         val some = remember(groups, words) { groups.filter { words in BookText.plain(it.name) } }
                         Tiles(some, { BookText.plain(it.name) }) { g ->
                             val id = BookText.plain(g.name)
-                            GroupTile(desk, d, artistName(g), listOfNotNull(g.albums.takeIf { it > 0 }?.let { "$it ${if (it == 1) "album" else "albums"}" }, songs(g.songs.size)).joinToString(" · "), g.songs, picked = desk.artist == id, album = false) { desk.artist = id; desk.queueShown = false; desk.soundShown = false }
+                            GroupTile(desk, d, artistName(g), listOfNotNull(g.albums.takeIf { it > 0 }?.let { "$it ${if (it == 1) "album" else "albums"}" }, songs(g.songs.size)).joinToString(" · "), g.songs, picked = desk.artist == id, album = false) { desk.artist = id; desk.queueShown = false; desk.soundShown = false; desk.lyricsShown = false }
                         }
                     }
                     MusicTab.GENRES -> GenresBody(desk, d)
@@ -452,6 +453,7 @@ fun MusicPage(desk: MusicDesk) {
         }
         when {
             desk.soundShown -> SoundPane(desk, prefs)
+            desk.lyricsShown && now.song != null -> now.song?.let { LyricsPane(desk, it, now) }
             desk.queueShown && now.song != null -> QueuePane(desk, d, now)
             tab == MusicTab.SONGS -> if (d.songs.isNotEmpty()) SongFilters(desk, d, rule, nowMs)
             tab == MusicTab.PLAYLISTS -> if (playlist != null) key(playlist.id) { PlaylistPane(desk, d, playlist) }
@@ -789,7 +791,7 @@ private fun PickOne(d: MusicData, title: String, start: String, onClose: () -> U
 private fun PlaylistTile(desk: MusicDesk, d: MusicData, p: Playlist, picked: Boolean, modifier: Modifier) {
     val list = remember(p, d.byId, d.plays) { d.songs(p) }
     Box(modifier) { ContextMenuArea(items = { playlistMenu(desk, p, list).map { (label, act) -> ContextMenuItem(label, act) } }) {
-        Column(Modifier.clip(RoundedCornerShape(12.dp)).background(if (picked) Soft else Color.Transparent).clickable { desk.playlist = p.id; desk.listOrder = null; desk.missingShown = false; desk.chosen = emptySet(); desk.queueShown = false; desk.soundShown = false }.padding(8.dp)) {
+        Column(Modifier.clip(RoundedCornerShape(12.dp)).background(if (picked) Soft else Color.Transparent).clickable { desk.playlist = p.id; desk.listOrder = null; desk.missingShown = false; desk.chosen = emptySet(); desk.queueShown = false; desk.soundShown = false; desk.lyricsShown = false }.padding(8.dp)) {
             Box {
                 Mosaic(desk.music, list, p.name, d.coversMade, Modifier.fillMaxWidth().aspectRatio(1f))
                 if (list.isNotEmpty()) PlayDot(false) { desk.player.play(list.map { it.id }) }
@@ -876,10 +878,10 @@ private fun GenresBody(desk: MusicDesk, d: MusicData) {
     val open = groups.firstOrNull { it.key == desk.genreGroup && it.genres.size > 1 }
     val words = BookText.plain(desk.query)
     @Composable fun Group(g: GenreGroup) = GroupTile(desk, d, g.label, songs(g.songs.size) + if (g.genres.size > 1) " · ${g.genres.size} genres" else "", g.songs, picked = desk.genre == g.key, album = false) {
-        desk.genre = g.key; desk.queueShown = false; desk.soundShown = false
+        desk.genre = g.key; desk.queueShown = false; desk.soundShown = false; desk.lyricsShown = false
         if (g.genres.size > 1) { desk.query = ""; desk.genreGroup = g.key }
     }
-    @Composable fun Genre(g: SongGroup, family: GenreFamily) = GroupTile(desk, d, Genres.label(g.name, family), songs(g.songs.size), g.songs, picked = desk.genre == Genres.plain(g.name), album = false) { desk.genre = Genres.plain(g.name); desk.queueShown = false; desk.soundShown = false }
+    @Composable fun Genre(g: SongGroup, family: GenreFamily) = GroupTile(desk, d, Genres.label(g.name, family), songs(g.songs.size), g.songs, picked = desk.genre == Genres.plain(g.name), album = false) { desk.genre = Genres.plain(g.name); desk.queueShown = false; desk.soundShown = false; desk.lyricsShown = false }
     when {
         // A search looks through all of them, however deep.
         words.isNotEmpty() -> {
@@ -994,7 +996,7 @@ private fun PlayRow(desk: MusicDesk, ids: List<String>, more: @Composable RowSco
 }
 
 @Composable
-private fun Pane(width: Int = 330, scroll: Boolean = true, content: @Composable ColumnScope.() -> Unit) =
+internal fun Pane(width: Int = 330, scroll: Boolean = true, content: @Composable ColumnScope.() -> Unit) =
     Column(Modifier.width(width.dp).fillMaxHeight().background(Color.White).then(if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(16.dp), content = content)
 
 // ---------- The sound ----------
@@ -1290,7 +1292,7 @@ fun PickSongs(desk: MusicDesk, d: MusicData, e: SyncEpisode, now: List<String>, 
 // ---------- The player bar ----------
 
 @Composable
-fun MusicBar(desk: MusicDesk, now: MusicNow, auto: AutoPause, onSound: () -> Unit, onQueue: () -> Unit) {
+fun MusicBar(desk: MusicDesk, now: MusicNow, auto: AutoPause, onSound: () -> Unit, onLyrics: () -> Unit, onQueue: () -> Unit) {
     val s = now.song ?: return
     val player = desk.player
     val d by desk.music.data.collectAsState()
@@ -1325,6 +1327,7 @@ fun MusicBar(desk: MusicDesk, now: MusicNow, auto: AutoPause, onSound: () -> Uni
         }
         AutoPauseButton(auto)
         BarChoice("Sound", desk.soundShown, onSound)
+        BarChoice("Lyrics", desk.lyricsShown, onLyrics)
         BarChoice("Queue", desk.queueShown, onQueue)
         if (!between) TextButton(onClick = { player.close() }) { Text("✕") }
     }

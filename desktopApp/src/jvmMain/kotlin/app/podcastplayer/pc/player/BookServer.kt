@@ -28,9 +28,10 @@ class BookServer(private val books: Books, private val firstPort: Int = 47812) {
     /** The file of an ebook the phone may have, and if it wants any. */
     var ebooks: (String) -> File? = { null }
     var ebooksWanted: () -> Boolean = { false }
-    /** The music that was sent (see [MusicSender]): a song's file, and an album's picture. */
+    /** The music that was sent (see [MusicSender]): a song's file, its words, and an album's picture. */
     var songs: (String) -> File? = { null }
     var pictures: (String) -> File? = { null }
+    var lyrics: (String) -> File? = { null }
     var songsWanted: () -> Boolean = { false }
     private val _sending = MutableStateFlow<Map<String, Sending>>(emptyMap())
     val sending: StateFlow<Map<String, Sending>> = _sending
@@ -89,6 +90,10 @@ class BookServer(private val books: Books, private val firstPort: Int = 47812) {
             val file = songs(m.groupValues[1])?.takeIf { it.exists() } ?: return ex.sendResponseHeaders(404, -1)
             return give(ex, file, range) { }
         }
+        LYRICS.matchEntire(path)?.let { m ->
+            val file = lyrics(m.groupValues[1])?.takeIf { it.exists() } ?: return ex.sendResponseHeaders(404, -1)
+            return give(ex, file, range) { }
+        }
         ALBUM.matchEntire(path)?.let { m ->
             val file = pictures(m.groupValues[1])?.takeIf { it.exists() } ?: return ex.sendResponseHeaders(404, -1)
             return give(ex, file, range) { }
@@ -134,6 +139,7 @@ class BookServer(private val books: Books, private val firstPort: Int = 47812) {
     private companion object {
         val EBOOK = Regex("""/ebook/([0-9a-f]{16})""")
         val SONG = Regex("""/song/([0-9a-f]{16})""")
+        val LYRICS = Regex("""/lyrics/([0-9a-f]{16})""")
         val ALBUM = Regex("""/album/([0-9a-f]{16})""")
         val PATH = Regex("""/book/([0-9a-f]{16})/(\d{1,4})""")
         val VIRTUAL = Regex("virtual|vethernet|vmware|hyper-v|docker|wsl|vpn|tailscale|zerotier|tap|tun", RegexOption.IGNORE_CASE)

@@ -46,6 +46,7 @@ class MusicReceiver(context: Context, params: WorkerParameters) : CoroutineWorke
                 val spare = app.repository.settings.current().download.minFreeBytes
                 val pc = PcLink.reach(music.server)
                 pictures(pc)
+                lyrics(pc)
                 while (idle < 8) {
                     val got = round(pc, spare)
                     if (music.data.value.missing.isEmpty()) break
@@ -54,6 +55,7 @@ class MusicReceiver(context: Context, params: WorkerParameters) : CoroutineWorke
                     if (got == 0) { music.coming(null, "The PC is getting them ready"); delay(15_000L * idle) }
                     sync()
                 }
+                lyrics(pc)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: PcLink.Stuck) {
@@ -111,6 +113,24 @@ class MusicReceiver(context: Context, params: WorkerParameters) : CoroutineWorke
             } catch (_: PcLink.Away) {
                 part.delete()
             }
+        }
+    }
+
+    private suspend fun lyrics(pc: PcLink) {
+        val came = HashMap<String, String>()
+        try {
+            for ((id, name) in music.lyricsMissing()) {
+                try {
+                    pc.fetch(MusicFiles.lyrics(id), music.lyricsPart(id), null)
+                    came[id] = name
+                } catch (_: PcLink.Away) {
+                    // They're others by now, or gone: the next exchange says so.
+                    music.lyricsPart(id).delete()
+                }
+                if (came.size >= 25) { music.lyricsCame(came); came.clear() }
+            }
+        } finally {
+            music.lyricsCame(came)
         }
     }
 

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
@@ -73,6 +75,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,6 +96,7 @@ import app.podcastplayer.core.music.Between
 import app.podcastplayer.core.music.EqPreset
 import app.podcastplayer.core.music.Gap
 import app.podcastplayer.core.music.GapEvery
+import app.podcastplayer.core.music.Lyrics
 import app.podcastplayer.core.music.MusicEq
 import app.podcastplayer.core.music.Repeat
 import app.podcastplayer.core.util.Durations
@@ -124,6 +128,9 @@ fun SongPlayerScreen(
     onSongAt: (Int) -> Unit,
     onBetween: () -> Unit,
     act: MusicActions,
+    /** The song's words, and whether they're still being read. */
+    lyrics: Lyrics? = null,
+    lyricsLoading: Boolean = false,
 ) {
     val s = d.byId[state.songId]
     var scrubbing by remember(state.songId) { mutableStateOf(false) }
@@ -132,11 +139,15 @@ fun SongPlayerScreen(
     var menu by remember { mutableStateOf(false) }
     var queue by remember { mutableStateOf(false) }
     var sound by remember { mutableStateOf(false) }
+    var words by rememberSaveable { mutableStateOf(false) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val long = state.durationMs.coerceAtLeast(1)
     val pos = if (scrubbing) (scrub * long).toLong() else state.positionMs
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    // The words fill what's left of the screen; on a very low one everything scrolls.
+    val fill = words && maxHeight >= 520.dp
+    Column(Modifier.fillMaxSize().then(if (fill) Modifier else Modifier.verticalScroll(rememberScrollState())).padding(horizontal = 20.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (onClose != null) IconButton(onClick = onClose) { Icon(Icons.Filled.ExpandMore, "Close player") }
             Text(
@@ -152,11 +163,12 @@ fun SongPlayerScreen(
                 }
             }
         }
-        BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { MusicArt(s?.let { cover(it.albumId) }, (maxWidth * 0.78f).coerceAtMost(340.dp), 16.dp) }
-        Spacer(Modifier.height(18.dp))
+        if (!words) BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { MusicArt(s?.let { cover(it.albumId) }, (maxWidth * 0.78f).coerceAtMost(340.dp), 16.dp) }
+        if (!words) Spacer(Modifier.height(18.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(s?.title ?: state.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (words) MusicArt(s?.let { cover(it.albumId) }, 52.dp, 8.dp)
+            Column(Modifier.weight(1f).padding(start = if (words) 12.dp else 0.dp)) {
+                Text(s?.title ?: state.title, style = if (words) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(
                     listOf(s?.artist ?: state.podcastTitle, s?.album.orEmpty()).filter { it.isNotBlank() }.joinToString(" · "),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -164,7 +176,8 @@ fun SongPlayerScreen(
             }
             if (s != null) StarButton(s.id in d.starred, 40.dp) { act.star(listOf(s.id), s.id !in d.starred) }
         }
-        Spacer(Modifier.height(12.dp))
+        if (words) LyricsView(lyrics, lyricsLoading, pos, onSeek, if (fill) Modifier.weight(1f).padding(vertical = 8.dp).fillMaxWidth() else Modifier.height(240.dp).fillMaxWidth())
+        else Spacer(Modifier.height(12.dp))
         Slider(
             value = if (scrubbing) scrub else (state.positionMs.toFloat() / long).coerceIn(0f, 1f),
             onValueChange = { scrubbing = true; scrub = it },
@@ -184,21 +197,26 @@ fun SongPlayerScreen(
             IconButton(onClick = onNext, modifier = Modifier.size(56.dp)) { Icon(Icons.Filled.SkipNext, "Next song", Modifier.size(36.dp)) }
         }
         Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        Row(Modifier.fillMaxWidth()) {
+            val part = Modifier.weight(1f)
             if (state.music) {
                 val q = d.queue
-                Tool(Icons.Filled.Shuffle, if (q.shuffled) "Shuffled" else "Shuffle", on = q.shuffled) { act.shuffle(!q.shuffled) }
-                Tool(if (q.repeat == Repeat.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat, when (q.repeat) { Repeat.OFF -> "Repeat"; Repeat.ALL -> "Repeat all"; Repeat.ONE -> "Repeat song" }, on = q.repeat != Repeat.OFF) { act.repeat() }
-                Tool(Icons.Filled.Tune, "Sound", on = d.eq.on) { sound = true }
-                Tool(Icons.AutoMirrored.Filled.QueueMusic, "Queue") { queue = true }
+                Tool(Icons.Filled.Shuffle, "Shuffle", part, on = q.shuffled) { act.shuffle(!q.shuffled) }
+                Tool(
+                    if (q.repeat == Repeat.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat, "Repeat", part, on = q.repeat != Repeat.OFF,
+                    what = when (q.repeat) { Repeat.OFF -> null; Repeat.ALL -> "all"; Repeat.ONE -> "this song" },
+                ) { act.repeat() }
+                Tool(Icons.Filled.Tune, "Sound", part, on = d.eq.on) { sound = true }
             }
-            Box {
+            Tool(Icons.Filled.Lyrics, "Lyrics", part, on = words) { words = !words }
+            if (state.music) Tool(Icons.AutoMirrored.Filled.QueueMusic, "Queue", part) { queue = true }
+            Box(part) {
                 val label = when {
-                    state.sleepEndOfEpisode -> "End of song"
+                    state.sleepEndOfEpisode -> "Song end"
                     state.sleepAtMillis > 0 -> "${((state.sleepAtMillis - System.currentTimeMillis()) / 60_000 + 1).coerceAtLeast(1)} min"
                     else -> "Sleep"
                 }
-                Tool(Icons.Filled.Bedtime, label, on = label != "Sleep") { sleepOpen = true }
+                Tool(Icons.Filled.Bedtime, label, Modifier.fillMaxWidth(), on = label != "Sleep") { sleepOpen = true }
                 DropdownMenu(sleepOpen, { sleepOpen = false }) {
                     listOf(5, 15, 30, 45, 60).forEach { m -> DropdownMenuItem(text = { Text("$m minutes") }, onClick = { onSleep(m); sleepOpen = false }) }
                     DropdownMenuItem(text = { Text("End of this song") }, onClick = { onSleep(Commands.SLEEP_END_OF_EPISODE); sleepOpen = false })
@@ -206,7 +224,7 @@ fun SongPlayerScreen(
                 }
             }
         }
-        if (next != null) Card(Modifier.fillMaxWidth().padding(top = 14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))) {
+        if (next != null && !words) Card(Modifier.fillMaxWidth().padding(top = 14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))) {
             Column(Modifier.padding(16.dp)) {
                 Text("Next podcast", style = MaterialTheme.typography.labelMedium, color = quiet)
                 Text(next.episode.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -214,7 +232,8 @@ fun SongPlayerScreen(
                 Button(onClick = onGoToPodcast, modifier = Modifier.padding(top = 10.dp)) { Text("Go to the podcast") }
             }
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(if (words) 8.dp else 24.dp))
+    }
     }
     if (sound) SoundSheet(d.eq, act::setEq) { sound = false }
     if (queue) QueueSheet(d, state, onSongAt, act) { queue = false }
@@ -298,9 +317,11 @@ private fun EqBand(name: String, db: Float, on: Boolean, modifier: Modifier, onM
 }
 
 @Composable
-private fun Tool(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, on: Boolean = false, onClick: () -> Unit) {
+private fun Tool(
+    icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, modifier: Modifier, on: Boolean = false, /** Said to a screen reader: how it's set. */ what: String? = null, onClick: () -> Unit,
+) {
     val tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-    TextButton(onClick = onClick) {
+    TextButton(onClick = onClick, modifier = if (on) modifier.semantics { stateDescription = what ?: "on" } else modifier, contentPadding = PaddingValues(vertical = 8.dp)) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(icon, null, tint = tint)
             Text(label, style = MaterialTheme.typography.labelMedium, color = tint, maxLines = 1)
