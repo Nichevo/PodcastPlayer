@@ -1,5 +1,6 @@
 package app.podcastplayer.ui.screens
 
+import app.podcastplayer.ui.components.StarRow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -96,7 +97,7 @@ fun EpisodeScreen(
     onAddToPlaylist: () -> Unit = {},
     onDownload: (getNow: Boolean) -> Unit,
     onDeleteDownload: () -> Unit,
-    onFavourite: (Boolean) -> Unit,
+    onStars: (Int) -> Unit,
     onSetPlayed: (Boolean) -> Unit,
     onSeek: (Long) -> Unit,
     transcript: TranscriptEntity? = null,
@@ -120,17 +121,6 @@ fun EpisodeScreen(
         TopAppBar(
             title = { Text("Episode") },
             navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
-            actions = {
-                if (item != null) {
-                    IconButton(onClick = { onFavourite(!item.episode.favourite) }) {
-                        Icon(
-                            if (item.episode.favourite) Icons.Filled.Star else Icons.Filled.StarBorder,
-                            if (item.episode.favourite) "Remove from favourites" else "Add to favourites",
-                            tint = if (item.episode.favourite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            },
         )
         if (item == null) return
         val e = item.episode
@@ -151,7 +141,7 @@ fun EpisodeScreen(
                     Text(e.title, style = MaterialTheme.typography.titleMedium)
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            StarRow(e.stars, Modifier.padding(top = 4.dp), onStars = onStars)
 
             // Facts line: date, length, time left, size, season and episode.
             val facts = listOfNotNull(

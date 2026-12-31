@@ -80,7 +80,8 @@ data class PhoneMusic(
     val here: List<Song> by lazy { songs.filter { it.id in files } }
     val plays: Map<String, SongPlays> by lazy { shared.withStars(MusicSync.plays(mine, pcPlays)) }
     val never: Set<String> by lazy { shared.never.filterValues { it.onPhone }.keys }
-    val starred: Set<String> get() = shared.starred
+    /** The songs with stars: how many each has. */
+    val given: Map<String, Int> get() = shared.given
     val playlists: List<Playlist> get() = shared.playlists
     /** Songs that should be here, whether they are yet or not. */
     val wanted: Set<String> by lazy { if (shared.wishes.isEmpty()) emptySet() else shared.onPhone(byId, plays, System.currentTimeMillis()) }
@@ -241,7 +242,7 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
 
     fun setNever(ids: Collection<String>, never: Boolean) = change { d -> d.copy(shared = d.shared.copy(never = d.shared.never + ids.associateWith { BookWish(never, System.currentTimeMillis()) })) }
 
-    fun star(ids: Collection<String>, on: Boolean) = change { d -> d.copy(shared = d.shared.star(ids, on, System.currentTimeMillis())) }
+    fun star(ids: Collection<String>, stars: Int) = change { d -> d.copy(shared = d.shared.star(ids.associateWith { stars }, System.currentTimeMillis())) }
 
     fun setEq(block: (MusicEq) -> MusicEq) = change { it.copy(eq = block(it.eq)) }
 

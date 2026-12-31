@@ -82,6 +82,7 @@ import app.podcastplayer.core.pc.PcAd
 import app.podcastplayer.core.pc.PcFiles
 import app.podcastplayer.core.pc.PcResult
 import app.podcastplayer.core.sync.SyncEpisode
+import app.podcastplayer.core.insights.EpisodeAbout
 import app.podcastplayer.core.sync.SyncPodcast
 import app.podcastplayer.core.transcript.CopyLine
 import app.podcastplayer.core.transcript.TranscriptCopy
@@ -121,6 +122,7 @@ class EpisodeActions(
     /** Choose the songs that play after an episode. */
     val songsAfter: (SyncEpisode) -> Unit = {},
     val hasMusic: () -> Boolean = { false },
+    val clipper: Clipper,
 ) {
     fun menu(e0: SyncEpisode): List<ContextMenuItem> {
         val e = lib.episode(e0.key) ?: e0
@@ -147,6 +149,7 @@ class EpisodeActions(
                 if (nowKey == e.key) player.markPlayedAndNext()
                 else { lib.remember(e); lib.log(e.key, "MARKED_PLAYED", e.positionMs); lib.markPlayed(e.key, true); done() }
             })
+            addAll(starItems(clipper.marks.data.value.of(e)) { clipper.star(e, it) })
             if (video != null) add(ContextMenuItem("Watch video") { videoServer.open(e, if (e.played) 0 else e.positionMs) })
             if (videos.isListed(e.key)) add(ContextMenuItem("Remove from Videos") { videos.remove(e.key) })
             else add(ContextMenuItem(if (video != null) "Add to Videos (save it)" else "Find the video") { videos.add(e) })
@@ -192,7 +195,7 @@ fun EpisodeMenu(e: SyncEpisode, content: @Composable () -> Unit) {
 }
 
 enum class Tab(val label: String) {
-    UP_NEXT("Up Next"), NEW("New"), VIDEOS("Videos"), PODCASTS("Podcasts"),
+    UP_NEXT("Up Next"), NEW("New"), VIDEOS("Videos"), PODCASTS("Podcasts"), SEARCH("Search"),
     LIBRARY("Library"), READ_NEXT("Read next"), AUDIOBOOKS("Audiobooks"), EBOOKS("Ebooks"), MUSIC("Music"), DISCOVER("Discover"),
     HISTORY("History"), STATS("Stats"), PROCESSING("Processing"), SETTINGS("Settings"),
 }
@@ -216,6 +219,7 @@ fun PlayerApp(
     songs: MusicDesk,
     auto: AutoPause,
     updater: Updater,
+    clipper: Clipper,
     dropboxConnected: Boolean,
     processingLabel: String?,
     processing: @Composable () -> Unit,
@@ -289,12 +293,29 @@ fun PlayerApp(
         if (opened?.key == o.key) opened = o.copy(audioUrl = fe.audioUrl, artworkUrl = o.artworkUrl ?: fe.imageUrl)
     }
 
+    // Play an episode from a place in it (something found, a clip). One that isn't in the library needs its audio link first.
+    fun playAt(e0: SyncEpisode, ms: Long) {
+        if (now.episode?.key == e0.key) { player.seekTo(ms); if (!now.playing) player.toggle(); return }
+        scope.launch {
+            val known = lib.episode(e0.key) ?: e0
+            val e = if (known.audioUrl.isNotBlank()) known else {
+                val fe = withContext(Dispatchers.IO) { runCatching { Net.feedEpisode(known.feedUrl, known.guid) }.getOrNull() } ?: return@launch
+                known.copy(audioUrl = fe.audioUrl, artworkUrl = known.artworkUrl ?: fe.imageUrl)
+            }
+            lib.addToUpNext(e, next = true)
+            player.play(e)
+            if (player.now.value.episode?.key == e.key) player.seekTo(ms)
+            sync.soon()
+        }
+    }
+
     val podcastsDesk = remember { PodcastsDesk() }
+    val spokenDesk = remember { SpokenDesk() }
     val shelfDesk = remember { ShelfDesk(desk.shelves, desk.room, desk.maker) }
     val actions = remember(lib, player, videos, videoServer, sync) {
         EpisodeActions(lib, player, videos, videoServer, sync, select = { select(it) },
             openShow = { feed -> lib.data.value.podcasts.firstOrNull { it.feedUrl == feed }?.let { podcast = it; tab = Tab.PODCASTS } },
-            songsAfter = { songsAfter = it }, hasMusic = { songs.music.data.value.songs.isNotEmpty() })
+            songsAfter = { songsAfter = it }, hasMusic = { songs.music.data.value.songs.isNotEmpty() }, clipper = clipper)
     }
     CompositionLocalProvider(LocalEpisodeActions provides actions) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -319,6 +340,7 @@ fun PlayerApp(
                         if (p == null) PodcastsPage(podcastsDesk, lib, newState, statsState, now, onRefresh = { news.refresh() }, onSelect = { select(it) }, onPlay = { player.play(it) }, sync = sync) { podcast = it }
                         else key(p.feedUrl) { PodcastPage(p, lib, now, onBack = { podcast = null }, onSelect = { select(it) }, onPlay = { player.play(it) }, sync = sync) }
                     }
+                    Tab.SEARCH -> SpokenPage(spokenDesk, clipper, lib, statsState, onSelect = { select(it) }, onPlay = ::playAt)
                     Tab.AUDIOBOOKS -> BooksPage(desk, dropboxConnected)
                     Tab.LIBRARY, Tab.EBOOKS -> key(tab) { LibraryPage(desk.books, shelfDesk, ebooks = tab == Tab.EBOOKS) { desk.picked = it; tab = Tab.AUDIOBOOKS } }
                     Tab.READ_NEXT -> ReadNextPage(shelfDesk, onListen = { desk.picked = it; tab = Tab.AUDIOBOOKS }) { b -> shelfDesk.picked = b.id; shelfDesk.query = ""; tab = Tab.LIBRARY }
@@ -357,7 +379,9 @@ fun PlayerApp(
                     )
                 }
             }
-            if (tab != Tab.PROCESSING && tab != Tab.SETTINGS && tab !in BOOK_TABS && paneKey != null && ((tab != Tab.STATS && tab != Tab.HISTORY && tab != Tab.DISCOVER) || selected != null)) {
+            val draft = clipper.draft
+            if (draft != null) ClipPane(clipper, draft, now)
+            else if (tab != Tab.PROCESSING && tab != Tab.SETTINGS && tab !in BOOK_TABS && paneKey != null && ((tab != Tab.STATS && tab != Tab.HISTORY && tab != Tab.DISCOVER && tab != Tab.SEARCH) || selected != null)) {
                 val ep = data.episodes[paneKey] ?: now.episode?.takeIf { it.key == paneKey } ?: opened?.takeIf { it.key == paneKey } ?: picked?.takeIf { it.key == paneKey }
                 val prefs by Prefs.flow.collectAsState()
                 if (ep != null && prefs.paneHidden) {
@@ -386,7 +410,7 @@ fun PlayerApp(
         }) {
             songs.queueShown = !(songs.queueShown && tab == Tab.MUSIC); songs.soundShown = false; songs.lyricsShown = false; tab = Tab.MUSIC
         }
-        else if (bookNow.book != null && desk.inFront) BookBar(desk, bookNow) else PlayerBar(now, player)
+        else if (bookNow.book != null && desk.inFront) BookBar(desk, bookNow) else PlayerBar(now, player, clipper)
     }
     songsAfter?.let { e -> PickSongs(songs, musicData, e, gaps[e.key]?.songs.orEmpty()) { songsAfter = null } }
     }
@@ -415,7 +439,7 @@ private fun Nav(tab: Tab, data: LibraryData, books: Int, songs: Int, shelf: Shel
                     Tab.LIBRARY -> shelf.have.takeIf { it > 0 }?.toString()
                     Tab.READ_NEXT -> shelf.next.size.takeIf { it > 0 }?.toString()
                     Tab.EBOOKS -> shelf.books.count { isEbook(it) }.takeIf { it > 0 }?.toString()
-                    Tab.STATS, Tab.VIDEOS, Tab.DISCOVER, Tab.HISTORY, Tab.SETTINGS -> null
+                    Tab.STATS, Tab.VIDEOS, Tab.SEARCH, Tab.DISCOVER, Tab.HISTORY, Tab.SETTINGS -> null
                     Tab.PROCESSING -> processingLabel
                 }
                 Row(
@@ -543,6 +567,7 @@ private fun UpNextPage(data: LibraryData, now: NowPlaying, onSelect: (SyncEpisod
                         "↓" to { lib.moveInUpNext(e.key, 1); sync.soon() },
                         "✕" to { lib.removeFromUpNext(e.key); sync.soon() },
                     ),
+                    about = true,
                 )
                 gaps[e.key]?.let { GapRow(songs, e, it) }
                 }
@@ -552,12 +577,15 @@ private fun UpNextPage(data: LibraryData, now: NowPlaying, onSelect: (SyncEpisod
 }
 
 @Composable
-private fun EpisodeRow(e: SyncEpisode, now: NowPlaying, onClick: () -> Unit, onPlay: () -> Unit, actions: List<Pair<String, () -> Unit>>) {
+private fun EpisodeRow(e: SyncEpisode, now: NowPlaying, onClick: () -> Unit, onPlay: () -> Unit, actions: List<Pair<String, () -> Unit>>, about: Boolean = false) {
     val playing = now.episode?.key == e.key
     val changed by Net.resultsChanged.collectAsState()
     val result by produceState<PcResult?>(null, e.key, changed) { value = withContext(Dispatchers.IO) { Net.result(e.key) } }
     val offline by Offline.have.collectAsState()
     val downloading by Offline.downloading.collectAsState()
+    val prefs by Prefs.flow.collectAsState()
+    val abouts by Abouts.known.collectAsState()
+    val text = if (!about || !prefs.showAbout) null else remember(result?.summary, abouts[e.key]) { EpisodeAbout.of(result?.summary, null) ?: abouts[e.key] }
     EpisodeMenu(e) {
     Row(
         Modifier.fillMaxWidth().background(if (playing) Soft else Color.Transparent, RoundedCornerShape(10.dp))
@@ -569,6 +597,7 @@ private fun EpisodeRow(e: SyncEpisode, now: NowPlaying, onClick: () -> Unit, onP
         Column(Modifier.weight(1f)) {
             Text(e.title, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(listOfNotNull(e.podcastTitle.ifBlank { null }, e.durationMs?.let { hm(it) }, date(e.publishedAt)).joinToString(" · "), color = Quiet, fontSize = 12.sp)
+            text?.let { Text(it, color = Quiet, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp)) }
             val r = result
             val saved = e.key in offline
             val getting = downloading == e.key
@@ -592,7 +621,11 @@ private fun EpisodeRow(e: SyncEpisode, now: NowPlaying, onClick: () -> Unit, onP
                 },
                 color = Quiet, fontSize = 12.sp, maxLines = 1, softWrap = false,
             )
-            Row {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                LocalEpisodeActions.current?.clipper?.takeIf { !YouTube.isYouTubeOnly(e) }?.let { c ->
+                    val marks by c.marks.data.collectAsState()
+                    Stars(marks.of(e), modifier = Modifier.padding(start = 10.dp)) { c.star(e, it) }
+                }
                 TextButton(onClick = onPlay) { Text(if (playing && now.playing) "❚❚" else "▶") }
                 actions.forEach { (label, act) -> TextButton(onClick = act) { Text(label, color = Quiet, maxLines = 1, softWrap = false) } }
             }
@@ -698,6 +731,7 @@ private fun NewPage(state: NewState, lib: Library, now: NowPlaying, stats: Stats
                         "Play next" to { lib.addToUpNext(e, next = true); sync.soon() },
                         "+ Up Next" to { lib.addToUpNext(e, next = false); sync.soon() },
                     ),
+                    about = true,
                 )
             }
         }
@@ -915,7 +949,7 @@ private fun EpisodePane(e: SyncEpisode, now: NowPlaying, player: Player, videos:
     }
     val feedTx by produceState<List<TranscriptSegment>?>(null, e.key, result) {
         value = if (result != null) emptyList() else withContext(Dispatchers.IO) {
-            runCatching { Net.feedTranscript(e.key, e.feedUrl, e.guid) }.getOrDefault(emptyList())
+            runCatching { Net.feedTranscript(e.key, e.feedUrl, e.guid) }.getOrDefault(emptyList()).ifEmpty { Spoken.phoneLines(e.key) }
         }
     }
     var tab by remember(e.key) { mutableStateOf(PaneTab.TRANSCRIPT) }
@@ -1046,6 +1080,7 @@ private fun Transcript(
     var from by remember(e.key, segments) { mutableStateOf<Int?>(null) }
     var to by remember(e.key, segments) { mutableStateOf<Int?>(null) }
     val picked = from?.let { a -> val b = to ?: a; minOf(a, b)..maxOf(a, b) }
+    val clipper = LocalEpisodeActions.current?.clipper
     fun adAt(s: TranscriptSegment) = ads.firstOrNull { s.startMs >= it.startMs && s.startMs < it.endMs }
     fun copy(range: IntRange, heading: List<String>): Boolean = copyText(
         TranscriptCopy.text(
@@ -1061,6 +1096,13 @@ private fun Transcript(
             onCopyAll = { copy(segments.indices, listOf(e.title, listOfNotNull(e.podcastTitle.ifBlank { null }, longDate(e.publishedAt)).joinToString(" · "))) },
             onPick = { on -> picking = on; from = null; to = null },
             onCopyPicked = { picked?.let { copy(it, emptyList()) } == true },
+            onClip = clipper?.takeIf { timed }?.let { c -> {
+                picked?.let { r ->
+                    val end = segments[r.last].endMs.takeIf { it > segments[r.last].startMs } ?: segments.getOrNull(r.last + 1)?.startMs ?: (segments[r.last].startMs + 10_000)
+                    c.clip(e, segments[r.first].startMs, end, whole)
+                }
+                picking = false; from = null; to = null
+            } },
         )
         LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             itemsIndexed(segments) { i, s ->
@@ -1103,7 +1145,7 @@ private fun Transcript(
 /** Above the transcript: copy all of it, or pick a part. [lines] is how many are picked. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CopyBar(picking: Boolean, lines: Int, timed: Boolean, onCopyAll: () -> Boolean, onPick: (Boolean) -> Unit, onCopyPicked: () -> Boolean) {
+private fun CopyBar(picking: Boolean, lines: Int, timed: Boolean, onCopyAll: () -> Boolean, onPick: (Boolean) -> Unit, onCopyPicked: () -> Boolean, onClip: (() -> Unit)? = null) {
     val prefs by Prefs.flow.collectAsState()
     var said by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(said) { if (said != null) { delay(2_500); said = null } }
@@ -1121,6 +1163,7 @@ private fun CopyBar(picking: Boolean, lines: Int, timed: Boolean, onCopyAll: () 
                     tell(ok)
                     if (ok) onPick(false)
                 }
+                if (onClip != null) action("Make a clip", enabled = lines > 0) { onClip() }
                 action("Cancel", Quiet) { onPick(false) }
             } else {
                 action("Copy all") { tell(onCopyAll()) }
@@ -1129,7 +1172,7 @@ private fun CopyBar(picking: Boolean, lines: Int, timed: Boolean, onCopyAll: () 
             if (timed) action(if (prefs.copyTimes) "✓ With times" else "With times", if (prefs.copyTimes) Accent else Quiet) { Prefs.change { it.copy(copyTimes = !it.copyTimes) } }
             said?.let { Text(it, color = Good, fontSize = 13.sp, maxLines = 1, softWrap = false, modifier = Modifier.padding(vertical = 4.dp)) }
         }
-        if (picking) Text(if (lines == 0) "Click the first line, then the last." else "Click the last line, or copy.", color = Quiet, fontSize = 12.sp)
+        if (picking) Text(if (lines == 0) "Click the first line, then the last." else "Click the last line, or go on.", color = Quiet, fontSize = 12.sp)
     }
 }
 
@@ -1157,7 +1200,7 @@ private fun Chapters(chapters: List<AutoChapter>, positionMs: Long, onJump: (Lon
 
 
 @Composable
-private fun PlayerBar(now: NowPlaying, player: Player) {
+private fun PlayerBar(now: NowPlaying, player: Player, clipper: Clipper) {
     val e = now.episode
     val changed by Net.resultsChanged.collectAsState()
     val result by produceState<PcResult?>(null, e?.key, changed) { value = e?.key?.let { withContext(Dispatchers.IO) { Net.result(it) } } }
@@ -1219,7 +1262,13 @@ private fun PlayerBar(now: NowPlaying, player: Player) {
                 }
             }
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(8.dp))
+        if (e != null) {
+            val marks by clipper.marks.data.collectAsState()
+            Stars(marks.of(e), 19) { clipper.star(e, it) }
+            TextButton(onClick = { if (clipper.draft == null) clipper.clip() else clipper.draft = null }) { Text("Clip") }
+            Spacer(Modifier.width(4.dp))
+        }
         Box {
             OutlinedButton(enabled = e != null, onClick = { speedMenu = true }) { Text(speedLabel(now.speed)) }
             DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
@@ -1228,8 +1277,13 @@ private fun PlayerBar(now: NowPlaying, player: Player) {
         }
         Spacer(Modifier.width(8.dp))
         OutlinedButton(enabled = e != null, onClick = { player.markPlayedAndNext() }) { Text("Played ✓") }
+        MiniButton()
     }
 }
+
+/** Shows the small player that stays on top. */
+@Composable
+internal fun MiniButton() = TextButton(onClick = { Prefs.change { it.copy(miniPlayer = true) } }) { Text("Mini player", maxLines = 1, softWrap = false) }
 
 // ---------- Formatting ----------
 

@@ -688,9 +688,11 @@ class Repository(
         playlistLock.withLock { ids.chunked(500).forEach { db.playlists().removeEpisodesEverywhere(it) } }
     }
 
-    suspend fun setFavourite(id: Long, fav: Boolean) {
-        db.episodes().setFavourite(id, fav)
-        log(id, if (fav) PlaybackEventType.FAVOURITED else PlaybackEventType.UNFAVOURITED)
+    suspend fun setStars(id: Long, stars: Int) {
+        val had = db.episodes().get(id)?.favourite == true
+        db.episodes().setStars(id, stars.coerceIn(0, 5))
+        // Another number of stars isn't another favourite.
+        if (had != stars > 0) log(id, if (stars > 0) PlaybackEventType.FAVOURITED else PlaybackEventType.UNFAVOURITED)
     }
 
     /** Chapters already stored with the episode; never fetches. */

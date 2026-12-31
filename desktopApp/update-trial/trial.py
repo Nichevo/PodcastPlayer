@@ -187,6 +187,16 @@ def other_sounds():
     check("Windows tells which programs make a sound", "deaf=false" in said and "deaf=true" not in said)
 
 
+def media_keys():
+    """Presses the keyboard's play, next and previous keys while another window is in front."""
+    out = os.path.join(WORK, "keys.txt")
+    subprocess.Popen([os.path.join(APP, "PodcastPlayer.exe"), "--media-keys-trial", out])
+    wait("the media keys", lambda: os.path.exists(out) and "problem" in open(out, encoding="utf-8").read(), 60)
+    said = open(out, encoding="utf-8").read(); print(said)
+    check("Windows takes what's playing", "ready true" in said and "no problem" in said)
+    check("the keys arrive", "PAUSE NEXT PREVIOUS PLAY" in said)
+
+
 def has(name): return os.path.exists(os.path.join(APP, name))
 def log(): return open(os.path.join(DATA, "update.log"), encoding="utf-8", errors="replace").read()
 def tidy(): return not os.listdir(os.path.join(DATA, "updates")) and not os.path.exists(APP + "-new")
@@ -217,6 +227,7 @@ time.sleep(4)
 picture("menu"); picture("settings", click=(100, 585))
 file_windows()
 other_sounds()
+media_keys()
 stop()
 
 for name, slow in (("ONE", 0), ("TWO", 6000)):

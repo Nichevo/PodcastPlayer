@@ -1,5 +1,7 @@
 package app.podcastplayer.ui.screens
 
+import app.podcastplayer.ui.components.StarCount
+import app.podcastplayer.ui.components.StarRow
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -360,7 +362,7 @@ private fun PickedBar(picked: Set<String>, shown: List<Song>, d: PhoneMusic, act
             act("Play next", Icons.Filled.VerticalAlignTop) { act.playNext(ids) },
             act("Play after this podcast", Icons.AutoMirrored.Filled.PlaylistAdd) { act.afterPodcast(ids) },
             act(if (gone) "Take off this phone" else "Get from the PC", if (gone) Icons.Filled.RemoveCircleOutline else Icons.Filled.Download) { act.send(ids, !gone) },
-            ids.all { it in d.starred }.let { all -> act(if (all) "Take the star off" else "Give a star", if (all) Icons.Filled.StarBorder else Icons.Filled.Star) { act.star(ids, !all) } },
+            act("Give stars", Icons.Filled.Star) { sheets.rate(ids) },
             SelectionAction("Select all shown", Icons.Filled.DoneAll) { onPicked(shown.mapTo(HashSet()) { it.id }) },
         ),
     )
@@ -393,7 +395,7 @@ private fun SongRow(s: Song, d: PhoneMusic, playing: Boolean, picked: Boolean, c
             Text(s.title, style = MaterialTheme.typography.bodyLarge, color = if (playing) MaterialTheme.colorScheme.primary else if (here) MaterialTheme.colorScheme.onSurface else quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(listOfNotNull(s.artist.ifBlank { null }, Durations.clock(s.durationMs / 1000)).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (s.id in d.starred) Icon(Icons.Filled.Star, "Has a star", tint = StarGold, modifier = Modifier.size(18.dp))
+        StarCount(d.given[s.id] ?: 0)
         if (playing) Icon(Icons.Filled.GraphicEq, "Playing", tint = MaterialTheme.colorScheme.primary)
         when {
             picked -> Icon(Icons.Filled.CheckCircle, "Picked", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(12.dp))
@@ -409,11 +411,13 @@ private fun SongRow(s: Song, d: PhoneMusic, playing: Boolean, picked: Boolean, c
 class SongSheets internal constructor(private val d: () -> PhoneMusic, private val cover: (String) -> String?, private val act: MusicActions, private val go: MusicPlaces) {
     private var song by mutableStateOf<Song?>(null)
     private var adding by mutableStateOf<List<String>?>(null)
+    private var rating by mutableStateOf<List<String>?>(null)
     /** Set on a playlist's own page. */
     internal var playlist by mutableStateOf<Playlist?>(null)
 
     fun open(s: Song) { song = s }
     fun addTo(ids: List<String>) { adding = ids }
+    fun rate(ids: List<String>) { rating = ids }
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
@@ -429,6 +433,7 @@ class SongSheets internal constructor(private val d: () -> PhoneMusic, private v
                             Text(listOf(s.artist, s.album, Durations.clock(s.durationMs / 1000)).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
+                    StarRow(d.given[s.id] ?: 0, Modifier.padding(horizontal = 14.dp)) { act.star(listOf(s.id), it) }
                     @Composable
                     fun Item(label: String, run: () -> Unit) = Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.fillMaxWidth().clickable { song = null; run() }.padding(horizontal = 20.dp, vertical = 13.dp))
                     val id = listOf(s.id)
@@ -439,8 +444,6 @@ class SongSheets internal constructor(private val d: () -> PhoneMusic, private v
                         Item("Add to the end of the queue") { act.playLast(id) }
                         Item("Play after this podcast") { act.afterPodcast(id) }
                     }
-                    val starred = s.id in d.starred
-                    Item(if (starred) "Take the star off" else "Give it a star") { act.star(id, !starred) }
                     Item("Add to a playlist") { adding = id }
                     playlist?.takeIf { !it.fillsItself }?.let { p ->
                         if (p.songs.firstOrNull() != s.id) Item("Move up in ${p.name}") { act.changePlaylist(p.id) { it.moved(setOf(s.id), -1) } }
@@ -453,6 +456,16 @@ class SongSheets internal constructor(private val d: () -> PhoneMusic, private v
                     if (s.id in d.wanted || here) Item(if (here) "Take off this phone" else "Don't get it from the PC") { act.send(id, false) } else Item("Get it from the PC") { act.send(id, true) }
                 }
             }
+        }
+        rating?.let { ids ->
+            val now = ids.map { d.given[it] ?: 0 }.distinct().singleOrNull() ?: 0
+            AlertDialog(
+                onDismissRequest = { rating = null },
+                title = { Text(if (ids.size == 1) "Stars for this song" else "Stars for ${ids.size} songs") },
+                text = { StarRow(now) { act.star(ids, it); rating = null } },
+                confirmButton = { TextButton(onClick = { rating = null }) { Text("Close") } },
+                dismissButton = { if (ids.any { it in d.given }) TextButton(onClick = { act.star(ids, 0); rating = null }) { Text("No stars") } },
+            )
         }
         adding?.let { ids ->
             var name by remember { mutableStateOf("") }

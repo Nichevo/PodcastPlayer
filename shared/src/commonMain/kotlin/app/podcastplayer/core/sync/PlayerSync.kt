@@ -22,6 +22,9 @@ object SyncFiles {
     /** Each side's saved voices by show (VoiceBook), so a voice named on one is known on the other. */
     const val PHONE_VOICES = FOLDER + "voices-phone.json"
     const val PC_VOICES = FOLDER + "voices-pc.json"
+    /** Each side's starred episodes and clips ([Marks]). */
+    const val PHONE_MARKS = FOLDER + "marks-phone.json"
+    const val PC_MARKS = FOLDER + "marks-pc.json"
     /** The phone's transcripts of Up Next episodes, for the PC's transcript pane (PcResult format). */
     const val TRANSCRIPTS = FOLDER + "transcripts/"
     fun transcript(key: String) = "$TRANSCRIPTS$key.json"
@@ -93,6 +96,8 @@ data class SyncEpisode(
     val positionMs: Long = 0,
     val played: Boolean = false,
     val favourite: Boolean = false,
+    /** How many stars, 1 to 5; 0 from an app that only knew [favourite]. */
+    val stars: Int = 0,
     /** When this device last changed the position or played state. */
     val updatedAt: Long = 0,
 ) {

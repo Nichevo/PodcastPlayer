@@ -20,7 +20,7 @@ private const val EP =
     "e.id, e.podcastId, e.guid, e.title, e.audioUrl, e.mimeType, e.sizeBytes, e.publishedAt, e.durationSec, " +
         "NULL AS showNotes, e.link, e.imageUrl, e.season, e.episodeNumber, e.episodeType, e.chaptersUrl, " +
         "e.chaptersJson, e.transcriptsJson, e.personsJson, e.positionMs, e.played, e.playedAt, e.lastPlayedAt, " +
-        "e.favourite, e.downloadState, e.downloadPath, e.downloadedBytes, e.downloadProgress, e.downloadError, e.addedAt"
+        "e.favourite, e.stars, e.downloadState, e.downloadPath, e.downloadedBytes, e.downloadProgress, e.downloadError, e.addedAt"
 
 @Dao
 interface PodcastDao {
@@ -154,6 +154,12 @@ interface EpisodeDao {
     )
     suspend fun touchedSince(since: Long, limit: Int): List<EpisodeWithPodcast>
 
+    @Query(
+        """SELECT $EP, p.title AS podcastTitle, p.imageUrl AS podcastImageUrl
+           FROM episodes e JOIN podcasts p ON p.id = e.podcastId WHERE e.favourite = 1 ORDER BY e.id"""
+    )
+    suspend fun favourites(): List<EpisodeWithPodcast>
+
     @Query("SELECT id FROM episodes WHERE favourite = 1 ORDER BY id")
     suspend fun favouriteIds(): List<Long>
 
@@ -241,11 +247,11 @@ interface EpisodeDao {
     suspend fun setPlayed(ids: List<Long>, played: Boolean, at: Long?)
 
     /** All of the listener's own state at once, from a backup. */
-    @Query("UPDATE episodes SET played = :played, playedAt = :playedAt, lastPlayedAt = :lastPlayedAt, positionMs = :positionMs, favourite = :favourite WHERE id = :id")
-    suspend fun setPlace(id: Long, played: Boolean, playedAt: Long?, lastPlayedAt: Long?, positionMs: Long, favourite: Boolean)
+    @Query("UPDATE episodes SET played = :played, playedAt = :playedAt, lastPlayedAt = :lastPlayedAt, positionMs = :positionMs, favourite = :stars > 0, stars = :stars WHERE id = :id")
+    suspend fun setPlace(id: Long, played: Boolean, playedAt: Long?, lastPlayedAt: Long?, positionMs: Long, stars: Int)
 
-    @Query("UPDATE episodes SET favourite = :fav WHERE id = :id")
-    suspend fun setFavourite(id: Long, fav: Boolean)
+    @Query("UPDATE episodes SET favourite = :stars > 0, stars = :stars WHERE id = :id")
+    suspend fun setStars(id: Long, stars: Int)
 
     @Query("UPDATE episodes SET chaptersJson = :json WHERE id = :id")
     suspend fun setChapters(id: Long, json: String)
@@ -596,6 +602,13 @@ interface InsightDao {
 
     @Upsert
     suspend fun save(insight: EpisodeInsightEntity)
+
+    /** The summary, and the start of the show notes, for a line on what each episode is about. */
+    @Query(
+        """SELECT e.id AS id, i.summary AS summary, CASE WHEN i.summary IS NULL THEN substr(e.showNotes, 1, :notes) END AS notes
+           FROM episodes e LEFT JOIN episode_insights i ON i.episodeId = e.id WHERE e.id IN (:ids)"""
+    )
+    suspend fun about(ids: List<Long>, notes: Int): List<AboutRow>
 
     @Query("DELETE FROM episode_insights WHERE episodeId = :episodeId")
     suspend fun delete(episodeId: Long)

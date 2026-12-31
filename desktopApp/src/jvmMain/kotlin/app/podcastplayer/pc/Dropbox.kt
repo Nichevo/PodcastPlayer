@@ -83,9 +83,10 @@ class Dropbox(private val appKey: String, private val refreshToken: String) {
     }
 
     /** Files directly in [folder]; empty if the folder doesn't exist yet. */
-    fun list(folder: String): List<Entry> {
+    /** The files in [folder]; [deep]: also those in folders inside it. */
+    fun list(folder: String, deep: Boolean = false): List<Entry> {
         val out = ArrayList<Entry>()
-        var resp = rpc(LIST, """{"path":${DropboxAuth.jsonString("/" + folder.trimEnd('/'))},"recursive":false,"limit":2000}""", okCodes = setOf(409))
+        var resp = rpc(LIST, """{"path":${DropboxAuth.jsonString("/" + folder.trimEnd('/'))},"recursive":$deep,"limit":2000}""", okCodes = setOf(409))
             ?: return out
         while (true) {
             (resp["entries"] as? JsonArray)?.forEach { e ->

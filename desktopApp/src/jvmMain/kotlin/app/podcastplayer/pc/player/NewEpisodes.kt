@@ -78,7 +78,7 @@ class NewEpisodes(private val lib: Library) {
     }
 
     private fun newest(p: SyncPodcast): List<SyncEpisode> =
-        Net.feed(p.feedUrl, keep = false).episodes
+        Net.feed(p.feedUrl, keep = false).episodes.also { runCatching { Abouts.learn(p.feedUrl, it, PER_SHOW, lib.data.value.upNext.toSet()) } }
             .filter { it.audioUrl.isNotBlank() }
             .sortedByDescending { it.publishedAtMillis ?: 0 }
             .take(PER_SHOW)

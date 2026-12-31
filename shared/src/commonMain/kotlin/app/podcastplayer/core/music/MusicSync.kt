@@ -44,7 +44,7 @@ data class SharedMusic(
     val wishes: Map<String, BookWish> = emptyMap(),
     /** Songs that stay out of random mixes (true) or may be in them again (false), and since when. */
     val never: Map<String, BookWish> = emptyMap(),
-    /** Songs that were given a star (true) or lost it again (false), and when. */
+    /** Songs that were given stars (true) or lost them again (false), when, and how many. */
     val stars: Map<String, BookWish> = emptyMap(),
 ) {
     /** The newer word on each thing. My playlists keep their order; ones that are new here come after them. */
@@ -58,18 +58,21 @@ data class SharedMusic(
     /** An app from before a filter was there loses it from a playlist: of two that are as old, the one with more filters is right. */
     private fun newer(a: Playlist, b: Playlist) = a.changedAt > b.changedAt || a.changedAt == b.changedAt && (a.rule?.picked?.size ?: 0) > (b.rule?.picked?.size ?: 0)
 
-    private fun newer(a: Map<String, BookWish>, b: Map<String, BookWish>) = a + b.filter { (k, w) -> (a[k]?.at ?: -1) < w.at }
+    private fun newer(a: Map<String, BookWish>, b: Map<String, BookWish>) = a + b.filter { (k, w) -> a[k].let { it == null || it.at < w.at || it.at == w.at && it.stars < w.stars } }
 
-    val starred: Set<String> by lazy { stars.filterValues { it.on }.keys }
+    /** The songs with stars, and how many each has: 1 to 5. A star from before there were five counts as all of them. */
+    val given: Map<String, Int> by lazy { stars.filterValues { it.on }.mapValues { (_, w) -> if (w.stars in 1..5) w.stars else 5 } }
+
+    val starred: Set<String> get() = given.keys
 
     /** [plays], with the stars in it. */
     fun withStars(plays: Map<String, SongPlays>): Map<String, SongPlays> =
-        if (starred.isEmpty()) plays else plays + starred.associateWith { (plays[it] ?: SongPlays()).copy(starred = true) }
+        if (given.isEmpty()) plays else plays + given.mapValues { (id, n) -> (plays[id] ?: SongPlays()).copy(stars = n) }
 
-    /** Gives songs a star or takes it. The first star makes the playlist of them, unless it was removed before. */
-    fun star(ids: Collection<String>, on: Boolean, now: Long): SharedMusic = copy(
-        stars = stars + ids.associateWith { BookWish(on, now) },
-        playlists = if (on && Playlist.STARRED !in gone && playlists.none { it.id == Playlist.STARRED }) listOf(Playlist.starred(now)) + playlists else playlists,
+    /** Gives each song its number of stars; 0 takes them off. The first stars make the playlist of them, unless it was removed before. */
+    fun star(ids: Map<String, Int>, now: Long): SharedMusic = copy(
+        stars = stars + ids.mapValues { (_, n) -> BookWish(n > 0, now, n.coerceIn(0, 5)) },
+        playlists = if (ids.values.any { it > 0 } && Playlist.STARRED !in gone && playlists.none { it.id == Playlist.STARRED }) listOf(Playlist.starred(now)) + playlists else playlists,
     )
 
     fun keeps(list: String): Boolean = wishes[MusicFiles.listKey(list)]?.on == true

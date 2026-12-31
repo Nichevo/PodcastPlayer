@@ -11,6 +11,7 @@ import app.podcastplayer.core.clips.ClipExport
 import app.podcastplayer.core.clips.ClipRecord
 import app.podcastplayer.core.clips.Mp3Frames
 import app.podcastplayer.core.playback.PlaybackEventType
+import app.podcastplayer.core.sync.SharedClip
 import app.podcastplayer.core.transcript.Transcripts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -60,6 +61,20 @@ class ClipStore(private val context: Context, private val db: AppDatabase, priva
         }
         repo.log(episodeId, PlaybackEventType.CLIP_SAVED, start, end)
         Saved(clip, audio != null)
+    }
+
+    /** A clip made on the PC. [episodeId] is null when its episode isn't on the phone: the words are kept all the same. */
+    suspend fun add(c: SharedClip, episodeId: Long?) = withContext(Dispatchers.IO) {
+        val r = c.clip
+        val clip = ClipEntity(
+            episodeId = episodeId ?: 0, startMs = r.startMs, endMs = r.endMs, text = r.text, note = r.note, createdAt = r.createdAtMillis,
+            podcastTitle = r.podcastTitle, episodeTitle = r.episodeTitle, episodeGuid = r.episodeGuid, feedUrl = r.feedUrl,
+            episodeLink = r.episodeUrl, artworkUrl = c.artworkUrl,
+        )
+        val id = db.clips().insert(clip)
+        val source = episodeId?.let { db.episodes().get(it) }?.takeIf { it.downloadState == DownloadState.DONE }?.downloadPath?.let(::File)?.takeIf { it.exists() }
+        source?.let { runCatching { cutAudio(it, r.startMs, r.endMs, File(dir(), "clip-$id")) }.getOrNull() }
+            ?.let { db.clips().update(clip.copy(id = id, audioPath = it.path)) }
     }
 
     suspend fun updateNote(clip: ClipEntity, note: String) = db.clips().update(clip.copy(note = note.trim().ifEmpty { null }))

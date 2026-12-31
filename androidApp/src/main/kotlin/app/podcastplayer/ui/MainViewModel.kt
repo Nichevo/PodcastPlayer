@@ -56,6 +56,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -70,6 +71,7 @@ import app.podcastplayer.data.toModel
 import android.content.Intent
 import androidx.core.content.FileProvider
 import app.podcastplayer.core.clips.ClipExport
+import app.podcastplayer.core.insights.EpisodeAbout
 import app.podcastplayer.core.playback.PlaybackEventType
 import app.podcastplayer.core.transcript.WhisperModel
 import app.podcastplayer.core.transcript.WhisperModels
@@ -105,6 +107,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Null until it's been read. */
     val upNext = repo.db.queue().observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    /** What each episode is about, for New and Up Next, read again whenever such a list changes or is opened. */
+    private val _about = MutableStateFlow<Map<Long, String>>(emptyMap())
+    val about: StateFlow<Map<Long, String>> = _about.asStateFlow()
+    suspend fun readAbout(ids: List<Long>) = withContext(Dispatchers.IO) {
+        for (part in ids.chunked(200)) {
+            val rows = repo.db.insights().about(part, EpisodeAbout.NOTES)
+            val found = rows.mapNotNull { r -> EpisodeAbout.of(r.summary, r.notes)?.let { r.id to it } }
+            _about.update { it + found }
+        }
+    }
     val podcasts = repo.db.podcasts().observeAllWithCounts().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val latest = repo.db.episodes().observeLatest(100).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val settings = repo.settings.flow.stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
@@ -254,7 +266,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun reorderUpNext(ids: List<Long>) = scope.launch { repo.reorderUpNext(ids) }
 
     fun setPlayed(ids: List<Long>, played: Boolean) = scope.launch { repo.setPlayed(ids, played) }
-    fun setFavourite(id: Long, fav: Boolean) = scope.launch { repo.setFavourite(id, fav) }
+    fun setStars(id: Long, stars: Int) = scope.launch { repo.setStars(id, stars) }
 
     // ----- Downloads -----
     fun download(ids: List<Long>, getNow: Boolean) = scope.launch {

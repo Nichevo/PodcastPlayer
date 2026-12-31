@@ -46,8 +46,8 @@ data class Song(
 data class SongPlays(
     val count: Int = 0,
     val lastAt: Long = 0,
-    /** It has a star. Filled in from [SharedMusic.stars], for the filters: it isn't written down here. */
-    @Transient val starred: Boolean = false,
+    /** How many stars it has, 0 to 5. Filled in from [SharedMusic.stars], for the filters: it isn't written down here. */
+    @Transient val stars: Int = 0,
 )
 
 data class Album(val id: String, val title: String, val artist: String, val year: Int?, val songs: List<Song>)

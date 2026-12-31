@@ -47,8 +47,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import app.podcastplayer.data.AppSettings
 import app.podcastplayer.ui.components.CrashPrompt
 import app.podcastplayer.ui.components.CrashReportDialog
+import app.podcastplayer.ui.components.LocalEpisodeAbout
 import app.podcastplayer.ui.components.LocalTranscriptStatus
 import app.podcastplayer.ui.components.MiniPlayer
 import app.podcastplayer.core.library.RecentWindow
@@ -265,6 +267,7 @@ fun AppRoot(
             NavHost(nav, startDestination = "upnext") {
                 composable("upnext") {
                     val gaps by vm.music.between.gaps.collectAsStateWithLifecycle()
+                    WithAbout(vm, settings, queue?.map { it.episode.id }) {
                     val upNext = @Composable {
                         UpNextScreen(
                             queue = queue,
@@ -294,6 +297,7 @@ fun AppRoot(
                     } else {
                         upNext()
                     }
+                    }
                 }
                 composable("podcasts") {
                     var page by rememberSaveable { mutableStateOf(PodcastsPage.NEW) }
@@ -317,7 +321,7 @@ fun AppRoot(
                         onSettings = openSettings,
                     )
                     when (page) {
-                        PodcastsPage.NEW -> RecentScreen(
+                        PodcastsPage.NEW -> WithAbout(vm, settings, recent?.map { it.episode.id }) { RecentScreen(
                             home = home,
                             loaded = recent,
                             options = opts,
@@ -331,7 +335,7 @@ fun AppRoot(
                             onSetPlayed = { ids, played -> vm.setPlayed(ids, played) },
                             onDownload = { vm.download(it, getNow = false) },
                             usualShows = usualShows,
-                        )
+                        ) }
                         PodcastsPage.SHOWS -> {
                             val tidy = remember(interests, podcasts) {
                                 val ids = interests?.values?.filter { it.tidy != null }?.map { it.podcastId }?.toSet().orEmpty()
@@ -829,7 +833,7 @@ fun AppRoot(
                         onAddToPlaylist = { addToPlaylist = listOf(id) },
                         onDownload = { getNow -> vm.download(listOf(id), getNow) },
                         onDeleteDownload = { e?.let { vm.deleteDownload(it) } },
-                        onFavourite = { vm.setFavourite(id, it) },
+                        onStars = { vm.setStars(id, it) },
                         onSetPlayed = { vm.setPlayed(listOf(id), it) },
                         onSeek = vm.player::seekTo,
                         transcript = transcript,
@@ -1018,8 +1022,8 @@ private fun Player(
                 onEffects = { e -> vm.updateSettings { it.copy(effects = e) } },
                 shelf = settings.playerShelf,
                 onShelf = { b -> vm.updateSettings { it.copy(playerShelf = b) } },
-                favourite = episode?.favourite == true,
-                onStar = { vm.setFavourite(id, it) },
+                stars = episode?.stars ?: 0,
+                onStars = { vm.setStars(id, it) },
                 onMarkPlayed = { vm.markPlayedAndNext(id) },
                 onAddToPlaylist = { onAddToPlaylist(listOf(id)) },
                 onShare = { vm.shareEpisode(id) },
@@ -1141,4 +1145,12 @@ private fun NameVoice(vm: MainViewModel, id: Long, named: app.podcastplayer.core
         onName = { name, remember -> vm.chooseVoiceName(id, named, voice, name, remember); close() },
         onDismiss = ::close,
     )
+}
+
+/** Lets the rows in [content] say what their episodes are about, unless that's switched off. */
+@Composable
+private fun WithAbout(vm: MainViewModel, settings: AppSettings, ids: List<Long>?, content: @Composable () -> Unit) {
+    val about by vm.about.collectAsStateWithLifecycle()
+    LaunchedEffect(ids, settings.showAbout) { if (settings.showAbout && ids != null) vm.readAbout(ids) }
+    CompositionLocalProvider(LocalEpisodeAbout provides if (settings.showAbout) about else emptyMap(), content = content)
 }

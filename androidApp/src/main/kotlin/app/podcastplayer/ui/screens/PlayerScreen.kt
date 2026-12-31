@@ -1,5 +1,6 @@
 package app.podcastplayer.ui.screens
 
+import app.podcastplayer.ui.components.StarRow
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -109,8 +110,8 @@ fun PlayerScreen(
     onEffects: (SpeechEffects) -> Unit = {},
     shelf: List<ShelfButton> = PlayerShelf.defaults,
     onShelf: (List<ShelfButton>) -> Unit = {},
-    favourite: Boolean = false,
-    onStar: (Boolean) -> Unit = {},
+    stars: Int = 0,
+    onStars: (Int) -> Unit = {},
     onMarkPlayed: () -> Unit = {},
     onAddToPlaylist: () -> Unit = {},
     onShare: () -> Unit = {},
@@ -311,7 +312,11 @@ fun PlayerScreen(
                     }
                     ShelfButton.EFFECTS -> ShelfChip(b, "Effects", on = effects.active) { effectsOpen = true }
                     ShelfButton.NEXT -> ShelfChip(b, "Next", onClick = onNextEpisode)
-                    ShelfButton.STAR -> ShelfChip(b, if (favourite) "Starred" else "Star", on = favourite, starred = favourite) { onStar(!favourite) }
+                    ShelfButton.STAR -> Box {
+                        var open by remember { mutableStateOf(false) }
+                        ShelfChip(b, if (stars == 0) "Stars" else if (stars == 1) "1 star" else "$stars stars", on = stars > 0, starred = stars > 0) { open = true }
+                        DropdownMenu(open, { open = false }) { StarRow(stars, Modifier.padding(horizontal = 12.dp)) { onStars(it); open = false } }
+                    }
                     ShelfButton.MARK_PLAYED -> ShelfChip(b, "Played", onClick = onMarkPlayed)
                     ShelfButton.DETAILS -> ShelfChip(b, "Details") { onOpenEpisode(state.episodeId) }
                     ShelfButton.PLAYLIST -> ShelfChip(b, "Playlist", onClick = onAddToPlaylist)

@@ -7,9 +7,11 @@ import app.podcastplayer.core.music.MusicEq
 import app.podcastplayer.core.music.Playlist
 import app.podcastplayer.core.music.SharedMusic
 import app.podcastplayer.core.music.Song
+import app.podcastplayer.core.music.SongFacet
 import app.podcastplayer.core.music.SongMoves
 import app.podcastplayer.core.music.SongPlays
 import app.podcastplayer.core.music.SongRule
+import app.podcastplayer.core.music.SongSort
 import app.podcastplayer.core.sync.SyncFiles
 import kotlin.math.PI
 import kotlin.math.abs
@@ -26,25 +28,25 @@ class StarsAndEqTest {
     private fun SharedMusic.list() = playlists.first { it.id == Playlist.STARRED }.songs(songs, withStars(mapOf("b" to SongPlays(4, 9))), 100).map { it.id }
 
     @Test fun aStarFillsThePlaylistOnBothDevices() {
-        val pc = SharedMusic().star(listOf("a", "b"), true, 10)
-        val phone = SharedMusic().star(listOf("c"), true, 20).with(pc)
+        val pc = SharedMusic().star(listOf("a", "b").associateWith { 5 }, 10)
+        val phone = SharedMusic().star(listOf("c").associateWith { 5 }, 20).with(pc)
         assertEquals(listOf("a", "b", "c"), phone.list())
         assertEquals(1, phone.playlists.size)
         // The newest word on a song counts, from either side.
-        val off = phone.star(listOf("a"), false, 30)
+        val off = phone.star(listOf("a").associateWith { 0 }, 30)
         assertEquals(listOf("b", "c"), pc.with(off).list())
         assertEquals(listOf("b", "c"), off.with(pc).list())
         assertEquals(4, off.withStars(mapOf("b" to SongPlays(4, 9)))["b"]?.count)
     }
 
     @Test fun aRemovedPlaylistStaysAway() {
-        val gone = SharedMusic(gone = mapOf(Playlist.STARRED to 5L)).star(listOf("a"), true, 10)
+        val gone = SharedMusic(gone = mapOf(Playlist.STARRED to 5L)).star(listOf("a").associateWith { 5 }, 10)
         assertEquals(emptyList(), gone.playlists)
         assertEquals(setOf("a"), gone.starred)
     }
 
     @Test fun anOlderAppDoesntSpoilThePlaylist() {
-        val pc = SharedMusic().star(listOf("a"), true, 10)
+        val pc = SharedMusic().star(listOf("a").associateWith { 5 }, 10)
         // It passes over the filter it doesn't know, and sends the playlist back without it.
         val old = pc.copy(playlists = pc.playlists.map { it.copy(rule = SongRule()) }, stars = emptyMap())
         assertEquals(listOf("a"), pc.with(old).list())
@@ -55,7 +57,25 @@ class StarsAndEqTest {
     }
 
     @Test fun aStarGoesAlongWithNewTags() =
-        assertEquals(mapOf("z" to BookWish(true, 10)), SongMoves.shared(SharedMusic().star(listOf("a"), true, 10), mapOf("a" to "z")).stars)
+        assertEquals(mapOf("z" to BookWish(true, 10, 5)), SongMoves.shared(SharedMusic().star(listOf("a").associateWith { 5 }, 10), mapOf("a" to "z")).stars)
+
+    @Test fun songsCanBePickedAndSortedByTheirStars() {
+        val s = SharedMusic(stars = mapOf("a" to BookWish(true, 1))).star(mapOf("b" to 2, "c" to 4), 10)
+        // One star from before there were five is all of them.
+        assertEquals(mapOf("a" to 5, "b" to 2, "c" to 4), s.given)
+        val plays = s.withStars(emptyMap())
+        fun ids(r: SongRule) = r.apply(songs.values.toList(), plays, 100).joinToString("") { it.id }
+        assertEquals("abc", ids(SongRule().toggle(SongFacet.STARRED, SongRule.STARRED)))
+        val best = SongRule(sort = SongSort.STARS, down = true).toggle(SongFacet.STARRED, "4").toggle(SongFacet.STARRED, "5")
+        assertEquals("ac", ids(best))
+        assertEquals("5 stars or 4 stars", best.label)
+        assertEquals(best, SyncFiles.json.decodeFromString(SongRule.serializer(), SyncFiles.json.encodeToString(SongRule.serializer(), best)))
+        assertEquals(listOf("Any stars" to 3, "★★★★★" to 1, "★★★★" to 1, "★★" to 1), best.options(songs.values.toList(), plays, 100).getValue(SongFacet.STARRED).map { it.label to it.count })
+        // An older app sends them back without the numbers.
+        val old = s.copy(stars = s.stars.mapValues { it.value.copy(stars = 0) })
+        assertEquals(s.given, old.with(s).given)
+        assertEquals(s.given, s.with(old).given)
+    }
 
     /** How much louder a tone comes out, in dB. */
     private fun change(eq: MusicEq, hz: Int, level: Float = 0.1f): Double {

@@ -78,7 +78,13 @@ import app.podcastplayer.pc.player.ReaderWindow
 import app.podcastplayer.pc.player.ReadingRoom
 import app.podcastplayer.pc.player.Reciter
 import app.podcastplayer.pc.player.Shelves
+import app.podcastplayer.pc.player.Clipper
 import app.podcastplayer.pc.player.Discover
+import app.podcastplayer.pc.player.MarkStore
+import app.podcastplayer.pc.player.MediaKeys
+import app.podcastplayer.pc.player.MiniPlayer
+import app.podcastplayer.pc.player.onNow
+import app.podcastplayer.pc.player.pressed
 import app.podcastplayer.pc.player.FileWindows
 import app.podcastplayer.pc.player.Library
 import app.podcastplayer.pc.player.Picker
@@ -149,6 +155,7 @@ fun main(args: Array<String>) = when (args.firstOrNull()) {
     Reciter.WORD -> Reciter.run(File(args[1]))
     BookMaker.TRIAL -> BookMaker.trial(File(args[1]), Reader.valueOf(args.getOrElse(2) { "EMMA" }))
     AutoPause.TRIAL -> AutoPause.trial(File(args[1]), args[2].toInt())
+    MediaKeys.TRIAL -> MediaKeys.trial(File(args[1]))
     FileWindows.TRIAL -> FileWindows.trial(File(args[1]))
     else -> if (OnlyCopy.claim()) runApp() else Unit
 }
@@ -197,9 +204,11 @@ private fun runApp() = application {
             turn, { player.videoOn }, log = engine::log,
         ).also { it.start() }
     }
+    val clipper = remember { Clipper(MarkStore(), player) { syncRef[0]?.soon() } }
+    val keys = remember { MediaKeys({ onNow(player, desk, songs) }, { Prefs.value.mediaKeys }) { pressed(it, player, desk, songs) } }
     val statsData = remember { StatsData() }
     val sync = remember {
-        SyncLoop(library, { engine.ui.value.config }, { player.playingKey }, statsData, books = { d -> SyncLoop.each(d, desk.books::sync, desk.shelves::sync, desk.room::sync, songs.sender::sync) }).also { syncRef[0] = it; it.start(scope) }
+        SyncLoop(library, { engine.ui.value.config }, { player.playingKey }, statsData, books = { d -> SyncLoop.each(d, desk.books::sync, desk.shelves::sync, desk.room::sync, songs.sender::sync) }, marks = clipper.marks::sync).also { syncRef[0] = it; it.start(scope) }
     }
     val news = remember { NewEpisodes(library).also { it.start(scope) } }
     val videos = remember { Videos(library).also { it.start(scope) } }
@@ -286,6 +295,7 @@ private fun runApp() = application {
         if (updating) thread(isDaemon = true) { Thread.sleep(45_000); Runtime.getRuntime().halt(0) }
         withContext(Dispatchers.IO) {
             dock.stop()
+            keys.stop()
             player.close()
             desk.player.close()
             songs.player.close()
@@ -312,6 +322,7 @@ private fun runApp() = application {
         menu = {
             Item("Open", onClick = { show() })
             Item("Hide to tray", onClick = { visible = false })
+            Item("Mini player", onClick = { Prefs.change { it.copy(miniPlayer = !it.miniPlayer) } })
             if (musicNow.song != null && songs.inFront) {
                 Item(if (musicNow.playing) "Pause" else "Play", onClick = { songs.player.toggle() })
                 Item("Next song", onClick = { songs.player.next() })
@@ -322,6 +333,12 @@ private fun runApp() = application {
         },
     )
     ReaderWindow(desk.room, icon)
+    val prefs by Prefs.flow.collectAsState()
+    if (prefs.miniPlayer && !quitting) MiniPlayer(
+        player, desk, songs, clipper, icon, onKey = { ev -> ev.type == KeyEventType.KeyDown && shortcut(ev, player, desk, songs) },
+    ) { Prefs.change { it.copy(miniPlayer = false) }; show() }
+    // The small player takes the big window's place.
+    LaunchedEffect(prefs.miniPlayer) { if (prefs.miniPlayer) windowState.isMinimized = true }
     // Closing the window keeps processing (and any playing episode) going: it minimises to the
     // taskbar, or hides to the tray if that's chosen. Quit from the tray menu ends the app.
     Window(
@@ -334,6 +351,7 @@ private fun runApp() = application {
     ) {
         // Open from the tray, and a second start, also bring it out from behind other windows.
         LaunchedEffect(Unit) { updater.started() }
+        LaunchedEffect(Unit) { keys.start(window.windowHandle) }
         if (updater.pressesItself) LaunchedEffect(Unit) {
             // What was found before doesn't count: after an update that would press it again.
             while (!withContext(Dispatchers.IO) { updater.look(asked = false) } || updater.ui.value.next == null) delay(2_000)
@@ -347,7 +365,7 @@ private fun runApp() = application {
                 else -> null
             }
             PlayerApp(
-                library, player, sync, news, statsData, videos, videoServer, discover, youtube, desk, songs, auto, updater, ui.config.dropboxConnected, label,
+                library, player, sync, news, statsData, videos, videoServer, discover, youtube, desk, songs, auto, updater, clipper, ui.config.dropboxConnected, label,
                 processing = { HelperScreen(engine, ui) },
                 settings = { SettingsScreen(engine, ui, youtube, updater, auto, songs, ::update) },
             )
@@ -428,10 +446,20 @@ private fun SettingsScreen(engine: Engine, ui: HelperUi, youtube: YouTube, updat
             Choice("Skip back", prefs.skipBackSec, listOf(5, 10, 15, 30, 60), { "$it s" }) { v -> Prefs.change { it.copy(skipBackSec = v) } }
             Choice("Skip forward", prefs.skipForwardSec, listOf(10, 15, 30, 45, 60, 90), { "$it s" }) { v -> Prefs.change { it.copy(skipForwardSec = v) } }
             Choice("Keep on this PC", prefs.upNextKept, listOf(PlayerPrefs.ALL, 25, 10, 5, 3, 0), { if (it == 0) "none" else if (it >= PlayerPrefs.ALL) "all of Up Next" else "top $it of Up Next" }) { v -> Prefs.change { it.copy(keepUpNext = v) } }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(prefs.mediaKeys, onCheckedChange = { v -> Prefs.change { it.copy(mediaKeys = v) } })
+                Text("The play, next and previous keys on the keyboard work in other programs too. For podcasts and books, next and previous skip.", fontSize = 13.sp, modifier = Modifier.padding(start = 12.dp))
+            }
             Text("Speed follows the phone: each show's own speed, else the phone's default. Shift+← / → changes it while playing.", color = Quiet, fontSize = 12.sp)
         }
         Section("Auto-pause") { AutoPauseSettings(auto) }
         Section("Lyrics") { LyricsSettings(songs) }
+        Section("Lists") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(prefs.showAbout, onCheckedChange = { v -> Prefs.change { it.copy(showAbout = v) } })
+                Text("Say what each episode is about, in New and Up Next", fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp))
+            }
+        }
         Section("New page") {
             Choice("Look back", prefs.newDays, listOf(3, 7, 14, 30), { "$it days" }) { v -> Prefs.change { it.copy(newDays = v) } }
             Choice("\"My usual shows\" means heard in the last", prefs.usualDays, listOf(14, 30, 60, 90), { "$it days" }) { v -> Prefs.change { it.copy(usualDays = v) } }

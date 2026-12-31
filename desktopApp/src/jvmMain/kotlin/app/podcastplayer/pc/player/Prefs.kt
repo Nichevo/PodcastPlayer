@@ -102,6 +102,14 @@ data class PlayerPrefs(
     val musicJoin: Join = Join.NONE,
     /** Ask LRCLIB for lyrics that aren't in the files. */
     val lyrics: Boolean = true,
+    /** Under each episode in New and Up Next: a line or two on what it's about. */
+    val showAbout: Boolean = true,
+    /** The keyboard's play, next and previous keys work while another program is in front. */
+    val mediaKeys: Boolean = true,
+    /** The small player that stays on top, and where on the screen it was put. */
+    val miniPlayer: Boolean = false,
+    val miniX: Int? = null,
+    val miniY: Int? = null,
     val autoPause: AutoPausePrefs = AutoPausePrefs(),
 ) {
     /** How many Up Next episodes get an offline copy (and so their sound and voices measured). */

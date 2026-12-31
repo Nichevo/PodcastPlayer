@@ -41,10 +41,14 @@ class BackupTest {
         val fresh = EpisodePlace()
         val old = EpisodePlace(positionMs = 100, lastPlayedAt = 10, favourite = true)
         val new = EpisodePlace(played = true, playedAt = 20, lastPlayedAt = 19)
-        assertEquals(old, fresh.with(old))
-        assertEquals(old, old.with(fresh))
-        assertEquals(new.copy(favourite = true), old.with(new))
-        assertEquals(new.copy(favourite = true), new.with(old))
+        // A favourite from before there were five stars has all of them.
+        assertEquals(old.copy(stars = 5), fresh.with(old))
+        assertEquals(old.copy(stars = 5), old.with(fresh))
+        assertEquals(new.copy(favourite = true, stars = 5), old.with(new))
+        assertEquals(new.copy(favourite = true, stars = 5), new.with(old))
+        // The number stays with it; the phone's own goes before the backup's.
+        assertEquals(new.copy(favourite = true, stars = 3), old.copy(stars = 3).with(new))
+        assertEquals(2, old.copy(stars = 2).with(old.copy(stars = 4)).stars)
         // Marked by hand in an older version, without a time.
         assertEquals(EpisodePlace(played = true), fresh.with(EpisodePlace(played = true)))
     }

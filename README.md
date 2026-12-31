@@ -13,7 +13,7 @@ platforms can reuse the core later.
   charging-only, and a per-episode **Get now** that downloads once on any network.
   Keep rule: latest N episodes of each podcast (default 3) plus everything in Up Next.
   Settings shows what podcasts, audiobooks and music each take and the shows taking the most, and so does the PC app.
-  Storage cap, minimum free space, delete-after-played, favourites protected. A download you delete
+  Storage cap, minimum free space, delete-after-played, starred episodes protected. A download you delete
   or cancel yourself stays away (the episode streams) until you tap Download or queue it anew.
   **Pause auto-downloads** (for plane or hotel Wi-Fi) from Settings, a Quick Settings tile or
   the download notification, for 1/3/8/24 hours or until turned back on; **Get now** still works.
@@ -30,6 +30,9 @@ platforms can reuse the core later.
 - **Controls everywhere**: media notification, lock screen, Bluetooth / headset (next and
   previous skip within the episode), Android Auto browse (Up Next, new, downloaded), watch
   media controls.
+- **Stars**, one to five, for an episode: on its page, or in the player when *Star* is one of its buttons.
+  Any number counts as a favourite in filters, rules and downloads. Shared with the PC app, like clips.
+- **What it's about**: a line or two under each episode in Up Next and New (Settings › Player & gestures › Lists).
 - **Episode details**: show notes with links, chapters, date, length, size, people, status.
 - **Listening log**: every play, pause, seek, skip, speed change and queue change is recorded
   from day one for future statistics.
@@ -58,7 +61,7 @@ One tab with **New**, **Shows** and **Playlists**, picked at the top. Discover, 
   years, how often and when a song was played, and when it was added are filters.
 - **Playlists** you make yourself, ones that fill themselves by filters, and ones from `.m3u` files or a Spotify list (`.csv`), which
   also shows the songs you don't have.
-- **Stars** for the songs you like, on the PC and the phone. A star given on one shows on the other, and the starred songs are a playlist by themselves.
+- **Stars**, one to five, for the songs you like, on the PC and the phone. Those given on one show on the other, and the starred songs are a playlist by themselves.
 - **An EQ for music**, on each device: ready-made sounds or your own with seven sliders. Podcasts keep their own sound settings.
 - **Lyrics** that move along with the song, on the PC and the phone; a line takes you to its place. They come from your files, or from
   [LRCLIB](https://lrclib.net), a free database. That can be switched off.
@@ -228,7 +231,8 @@ Hyperlegible, both under the SIL Open Font License (texts in `readerUi/assets/fo
   seconds; in a transcript, long-press a line and tap more lines to choose the words. Each clip
   keeps its time range and transcript text, plus the audio cut from the downloaded file without
   re-encoding (MP3 frames, or AAC / Opus / Vorbis remuxed). Share a clip's audio and text, add a
-  note, and export everything as a zip (`clips.md`, `clips.json` and the audio files).
+  note, and export everything as a zip (`clips.md`, `clips.json` and the audio files). Clips made in the PC app
+  come along too, and yours go there.
 - **Ads**: ad breaks are found in on-device transcripts (sponsor phrases such as "brought to you
   by" or "promo code", grown over the surrounding lines and ended by "back to the show") and in
   chapters titled as ads. They show on the progress bar, "Skip ad" lights up and jumps to the

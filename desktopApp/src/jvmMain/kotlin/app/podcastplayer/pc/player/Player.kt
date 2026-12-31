@@ -147,6 +147,33 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
         publish(fresh)
     }
 
+    /** A part being tried out: it stops at [to] and goes back to where you were. */
+    private class Part(val key: String, val to: Long, val back: Long?)
+    private var part: Part? = null
+
+    /** Plays [e] from [from] to [to], then stops. In the episode that was on you're put back where you were. */
+    @Synchronized
+    fun playPart(e: SyncEpisode, from: Long, to: Long) {
+        val here = _now.value.episode?.key == e.key
+        val back = if (here) part?.back ?: audio.position() else null
+        part = null
+        if (!here) play(e)
+        if (_now.value.episode?.key != e.key) return
+        seekTo(from)
+        if (!audio.state.value.playing) toggle()
+        part = Part(e.key, to, back)
+    }
+
+    @Synchronized
+    private fun endPart() {
+        val p = part ?: return
+        if (_now.value.episode?.key != p.key) { part = null; return }
+        if (audio.state.value.playing && audio.position() < p.to) return
+        part = null
+        if (audio.state.value.playing) toggle()
+        p.back?.let { seekTo(it) }
+    }
+
     @Synchronized
     fun toggle() {
         val e = _now.value.episode ?: return
@@ -171,6 +198,7 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
     @Synchronized
     fun seekTo(ms: Long) {
         val e = _now.value.episode ?: return
+        part = null
         val from = audio.position()
         val d = duration(e)
         val to = if (d > 1000) ms.coerceIn(0, d - 1000) else ms.coerceAtLeast(0)
@@ -367,6 +395,7 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
                 withContext(Dispatchers.IO) { runCatching { loadAds(e.key, source) } }
             }
             measure(source)
+            endPart()
             keepPlace(e)
         }
     }
@@ -401,7 +430,7 @@ class Player(private val lib: Library, private val scope: CoroutineScope, privat
     private fun keepPlace(e: SyncEpisode) {
         if (_now.value.episode?.key != e.key) return
         val playing = audio.state.value.playing
-        if (playing) checkAds(e)
+        if (playing && part == null) checkAds(e)
         publish(e)
         val now = System.currentTimeMillis()
         if (playing && now - lastSaved > 10_000) {

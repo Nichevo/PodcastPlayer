@@ -78,9 +78,9 @@ class MusicActions(private val app: PodcastApp, private val say: (String) -> Uni
         share()
     }
 
-    fun star(ids: List<String>, on: Boolean) {
-        music.star(ids, on)
-        if (ids.size > 1) say(if (on) "${songs(ids.size)} have a star now" else "The stars are off")
+    fun star(ids: List<String>, stars: Int) {
+        music.star(ids, stars)
+        if (ids.size > 1) say(if (stars > 0) "${songs(ids.size)} have ${if (stars == 1) "1 star" else "$stars stars"} now" else "The stars are off")
         share()
     }
 
