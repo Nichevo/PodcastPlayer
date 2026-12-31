@@ -65,6 +65,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -127,7 +128,7 @@ private val Red = Color(0xFFB3261E)
 
 enum class MusicTab(val label: String) { PLAYLISTS("Playlists"), SONGS("Songs"), ALBUMS("Albums"), ARTISTS("Artists"), GENRES("Genres"), PHONE("On the phone") }
 
-private fun songs(n: Int) = "%,d %s".format(n, if (n == 1) "song" else "songs")
+internal fun songs(n: Int) = "%,d %s".format(n, if (n == 1) "song" else "songs")
 
 /** What the music screens work with, and the page as it was left. */
 class MusicDesk(val music: Music, val words: SongWords, val player: MusicPlayer, val between: BetweenPodcasts, private val turn: Turn, val sender: MusicSender, val syncSoon: () -> Unit) {
@@ -155,6 +156,9 @@ class MusicDesk(val music: Music, val words: SongWords, val player: MusicPlayer,
     var lyricsShown by mutableStateOf(false)
     var foldersShown by mutableStateOf(false)
     var betweenShown by mutableStateOf(false)
+    /** Making a playlist by beat; and the songs that are there twice. */
+    var beatShown by mutableStateOf(false)
+    var twiceShown by mutableStateOf(false)
     /** The list of a playlist that's sorted by a column for now; null is its own order. */
     var listOrder by mutableStateOf<SongRule?>(null)
     /** The playlist that fills itself whose filters are being changed on the Songs page. */
@@ -168,7 +172,7 @@ class MusicDesk(val music: Music, val words: SongWords, val player: MusicPlayer,
     val songList = LazyListState()
     val playlistList = LazyListState()
 
-    fun tab(t: MusicTab) { chosen = emptySet(); queueShown = false; soundShown = false; lyricsShown = false; Prefs.change { it.copy(musicTab = t) } }
+    fun tab(t: MusicTab) { chosen = emptySet(); queueShown = false; soundShown = false; lyricsShown = false; twiceShown = false; Prefs.change { it.copy(musicTab = t) } }
 
     fun star(ids: List<String>, stars: Int) {
         val was = ids.associateWith { music.data.value.given[it] ?: 0 }.filterValues { it != stars }
@@ -327,6 +331,7 @@ fun MusicPage(desk: MusicDesk) {
                     DropdownMenu(newMenu, onDismissRequest = { newMenu = false }) {
                         DropdownMenuItem(text = { Text("Pick the songs myself") }, onClick = { newMenu = false; desk.newPlaylist() })
                         DropdownMenuItem(text = { Text("One that fills itself, by filters") }, onClick = { newMenu = false; desk.tab(MusicTab.SONGS); desk.say("Tick filters on the right, then \"Save as a playlist\".") })
+                        DropdownMenuItem(text = { Text("By beat, for a walk or a run") }, onClick = { newMenu = false; desk.beatShown = true; desk.twiceShown = false; desk.foldersShown = false; desk.betweenShown = false })
                         DropdownMenuItem(text = { Text("Import a Spotify list (.csv)") }, onClick = {
                             newMenu = false
                             scope.launch {
@@ -367,6 +372,12 @@ fun MusicPage(desk: MusicDesk) {
                 d.scanning ?: if (from == 0) "No music folder yet" else "${songs(d.songs.size)} from $from ${if (from == 1) "folder" else "folders"} · new files show up by themselves" + (d.counting?.let { " · counting beats, $it" } ?: ""),
                 color = Quiet, fontSize = 13.sp,
             )
+            val twice by produceState(0, d.files, d.hidden, d.apart, d.byId.keys) { value = withContext(Dispatchers.Default) { d.twice.size } }
+            if (twice > 0 || d.hidden.isNotEmpty()) Text(
+                if (twice > 0) "${songs(twice)} you have more than once" else "Hidden copies ${"%,d".format(d.hidden.size)}", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                modifier = Modifier.clickable { desk.twiceShown = !desk.twiceShown; desk.beatShown = false; desk.foldersShown = false; desk.betweenShown = false }.padding(vertical = 2.dp),
+            )
+            if (desk.beatShown) BeatPanel(desk, d) { desk.beatShown = false }
             if (desk.foldersShown || from == 0) MusicFolders(desk, d, prefs) { desk.foldersShown = false }
             if (desk.betweenShown) BetweenPanel(desk, d, prefs) { desk.betweenShown = false }
             Row(Modifier.padding(top = 10.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -376,6 +387,7 @@ fun MusicPage(desk: MusicDesk) {
                 note?.second?.let { undo -> Text("Undo", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { undo(); desk.said = null }) }
                 Pill("♪ Between podcasts" + if (d.between.on) ": on" else "", desk.betweenShown) { desk.betweenShown = !desk.betweenShown; desk.foldersShown = false }
             }
+            if (desk.twiceShown) { TwicePage(desk, d, Modifier.weight(1f)) { desk.twiceShown = false }; return@Column }
             if (tab == MusicTab.SONGS && d.songs.isNotEmpty()) Row(Modifier.padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val only = rule.picked[SongFacet.STARRED].orEmpty().isNotEmpty()
                 fun show(starred: Boolean) = Prefs.change { p -> p.copy(musicView = p.musicView.let { it.copy(picked = if (starred) it.picked + (SongFacet.STARRED to setOf(SongRule.STARRED)) else it.picked - SongFacet.STARRED) }) }
@@ -463,6 +475,7 @@ fun MusicPage(desk: MusicDesk) {
             desk.soundShown -> SoundPane(desk, prefs)
             desk.lyricsShown && now.song != null -> now.song?.let { LyricsPane(desk, it, now) }
             desk.queueShown && now.song != null -> QueuePane(desk, d, now)
+            desk.twiceShown || desk.beatShown -> {}
             tab == MusicTab.SONGS -> if (d.songs.isNotEmpty()) SongFilters(desk, d, rule, nowMs)
             tab == MusicTab.PLAYLISTS -> if (playlist != null) key(playlist.id) { PlaylistPane(desk, d, playlist) }
             tab == MusicTab.ALBUMS -> remember(d.songs, desk.album) { Songs.albums(d.songs.filter { it.albumId == desk.album }).firstOrNull() }?.let { a ->
@@ -1150,7 +1163,7 @@ private fun FilterRow(o: SongOption, /** Null when there's nothing in it. */ ope
 // ---------- Folders, and what's between podcasts ----------
 
 @Composable
-private fun PanelBox(content: @Composable ColumnScope.() -> Unit) = Column(
+internal fun PanelBox(content: @Composable ColumnScope.() -> Unit) = Column(
     Modifier.fillMaxWidth().padding(top = 12.dp).background(Color.White, RoundedCornerShape(12.dp)).border(1.dp, Border, RoundedCornerShape(12.dp)).padding(16.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp), content = content,
 )

@@ -61,6 +61,7 @@ One tab with **New**, **Shows** and **Playlists**, picked at the top. Discover, 
   years, how often and when a song was played, and when it was added are filters.
 - **Playlists** you make yourself, ones that fill themselves by filters, and ones from `.m3u` files or a Spotify list (`.csv`), which
   also shows the songs you don't have.
+- **Playlists by beat** for a stroll, a walk or a run, and **songs you have twice**: keep the best copy and hide the others, in the PC app.
 - **Stars**, one to five, for the songs you like, on the PC and the phone. Those given on one show on the other, and the starred songs are a playlist by themselves.
 - **An EQ for music**, on each device: ready-made sounds or your own with seven sliders. Podcasts keep their own sound settings.
 - **Lyrics** that move along with the song, on the PC and the phone; a line takes you to its place. They come from your files, or from

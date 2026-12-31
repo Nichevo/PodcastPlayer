@@ -356,6 +356,13 @@ MP3, M4A, FLAC, OGG, Opus, WAV, WMA, AIFF, APE and WavPack. The files are only r
 - **BPM** (beats a minute) comes from the file's tag, or from a Spotify list, or is measured in the background from the middle minute of
   the song, about a second for each. It's a column to sort by, and *Speed* is a filter. A measured song can be counted
   at half or twice its speed, and one without a clear beat stays empty.
+- **By beat**: *New playlist*, *By beat* makes one that fills itself with songs to stroll (90 to 110 beats a minute), walk (110 to 130) or run
+  (150 to 180) to, or between two speeds of your own. It can count half and double speed too (a song at 60 fits a walk at 120), take only starred
+  songs, and go from slow to fast, so each song is close to the one before.
+- **Songs you have twice**: the same song from an album and a best-of, or as two files. The link above the tabs lists them, the best sounding
+  copy first (lossless, then by bitrate). Hidden copies leave the lists here and on the phone; their plays, stars and places in playlists go to the one
+  that stays. The files aren't touched, hidden copies can be shown again, and when the kept file goes, a hidden one takes its place. Live versions,
+  remixes and songs of another length aren't taken for copies.
 - **Stars**, one to five: in front of a song and in the player bar. Click the one it has to take them off. *Starred* above the songs shows only those,
   or only the ones with five, four and so on; the *Stars* column sorts by them. The first stars make a playlist *Starred* that fills itself.
   Stars go to the phone and come from it. A song with one star from before there were five has five.
