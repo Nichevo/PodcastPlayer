@@ -65,6 +65,8 @@ class MusicSender(private val music: Music, private val server: () -> BookServer
             if (id !in d.wanted || id in d.onPhone && id in d.sent || id in d.away || id in bad || file(id) != null) continue
             // They take space here until the phone has them.
             if (AppFiles.musicPhone.list().orEmpty().size >= MOST) break
+            // A drive that dropped out: it can be made ready when that's back.
+            if (music.file(id)?.exists() != true) continue
             val made = ready(id)
             if (made == null) { bad += id; continue }
             music.sent(id, made)
@@ -110,8 +112,9 @@ class MusicSender(private val music: Music, private val server: () -> BookServer
         MusicPhone.parse(dropbox.readText(MusicFiles.PHONE))?.let(music::fromPhone)
         val d = music.data.value
         if (d.songs.isEmpty() && d.phoneAt == 0L && music.catalogue.isEmpty()) return
-        // Half a library mustn't replace a whole one on the phone while the folders are being read.
-        if (d.scanning == null) {
+        // Half a library mustn't replace a whole one on the phone while the folders are being read, or when one
+        // isn't there and it isn't known what's in it: the phone deletes what the PC no longer has.
+        if (d.scanning == null && music.looked && d.missing.none { (d.folders[it] ?: 0) == 0 }) {
             val pictures = AppFiles.musicCovers.list().orEmpty().filter { it.endsWith("-s.jpg") }.mapTo(HashSet()) { it.removeSuffix("-s.jpg") }
             val text = MusicCatalogue(songs = d.songs.sortedBy { it.id }, covers = d.songs.map { it.albumId }.filter { it in pictures }.toSortedSet()).toJson()
             val hash = ExportManifest.hash(text)
@@ -122,7 +125,7 @@ class MusicSender(private val music: Music, private val server: () -> BookServer
         }
         prepare()
         val ready = d.sent.filterKeys { it in d.wanted && (it in d.onPhone || file(it) != null) }
-        val out = MusicPc(catalogue = music.catalogue, shared = d.shared, ready = ready, server = server(), plays = d.mine, days = d.days)
+        val out = MusicPc(catalogue = music.catalogue, shared = d.shared, ready = ready, server = server(), plays = d.mine, days = d.days, moved = music.moved)
         if (out == lastSent) return
         dropbox.write(MusicFiles.PC, out.copy(writtenAt = System.currentTimeMillis()).toJson())
         lastSent = out

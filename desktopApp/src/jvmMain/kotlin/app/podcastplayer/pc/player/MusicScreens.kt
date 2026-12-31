@@ -213,7 +213,7 @@ class MusicDesk(val music: Music, val player: MusicPlayer, val between: BetweenP
 
     /** What a right click on a song offers. With several picked it's for all of them. */
     fun menu(s: Song, d: MusicData, inList: Playlist? = null, playHere: (() -> Unit)? = null): List<ContextMenuItem> {
-        val ids = if (s.id in chosen && chosen.size > 1) d.songs.filter { it.id in chosen }.map { it.id } else listOf(s.id)
+        val ids = if (s.id in chosen && chosen.size > 1) (inList?.let(d::songs) ?: d.songs).filter { it.id in chosen }.map { it.id } else listOf(s.id)
         val many = ids.size > 1
         return buildList {
             add(ContextMenuItem(if (many) "Play these ${ids.size}" else "Play") { if (many || playHere == null) player.play(ids) else playHere() })

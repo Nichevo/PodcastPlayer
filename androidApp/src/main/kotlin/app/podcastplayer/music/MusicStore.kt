@@ -20,6 +20,7 @@ import app.podcastplayer.core.music.Playlist
 import app.podcastplayer.core.music.SentSong
 import app.podcastplayer.core.music.SharedMusic
 import app.podcastplayer.core.music.Song
+import app.podcastplayer.core.music.SongMoves
 import app.podcastplayer.core.music.SongPlays
 import app.podcastplayer.core.music.SongQueue
 import app.podcastplayer.export.DropboxTarget
@@ -269,6 +270,23 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
 
     // ---------- The PC ----------
 
+    /** Songs that go by another id since their tags were changed on the PC: what's known here, and their files, go along. */
+    internal fun moved(to: Map<String, String>) {
+        // What's in the player goes by the old ids: that waits until it's put away.
+        if (to.isEmpty() || _data.value.queue.loaded) return
+        for ((was, id) in to) {
+            val from = _data.value.files[was] ?: continue
+            val file = File(audioDir, "$id.${from.extension}")
+            if (id in _data.value.files || !from.renameTo(file)) continue
+            _data.getAndUpdate { it.copy(files = it.files - was + (id to file)) }
+        }
+        fun go(d: PhoneMusic) = d.copy(
+            shared = SongMoves.shared(d.shared, to), mine = SongMoves.plays(d.mine, to), pcPlays = SongMoves.plays(d.pcPlays, to), days = SongMoves.days(d.days, to), pcDays = SongMoves.days(d.pcDays, to),
+            gap = SongMoves.gap(d.gap, to), queue = SongMoves.queue(d.queue, to), ready = d.ready.mapKeys { to[it.key] ?: it.key },
+        )
+        if (_data.value.let { go(it) != it }) change(::go)
+    }
+
     private val syncTurn = Mutex()
     private var lastSent: MusicPhone? = null
 
@@ -278,6 +296,7 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
         withContext(Dispatchers.IO) {
             val pc = MusicPc.parse(target.readText(MusicFiles.PC))
             if (pc != null) {
+                moved(pc.moved)
                 if (pc.catalogue.isNotEmpty() && pc.catalogue != catalogue) {
                     val zip = File(dir, "catalogue.gz")
                     if (target.download(MusicFiles.CATALOGUE, zip)) {

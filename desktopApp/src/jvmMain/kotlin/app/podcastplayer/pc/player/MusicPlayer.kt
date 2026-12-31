@@ -62,7 +62,7 @@ class MusicPlayer(
     private var listenedMs = 0L
 
     /** Music between two podcasts, and what was in the player before it. */
-    private class Pause(val before: MusicNow, val plain: List<String>, val onSong: (String) -> Unit, val done: () -> Unit)
+    private class Pause(val before: MusicNow, val counted: Boolean, val plain: List<String>, val onSong: (String) -> Unit, val done: () -> Unit)
     private var pause: Pause? = null
 
     init {
@@ -143,7 +143,8 @@ class MusicPlayer(
         audio.close()
         val mine = ++opening
         starting = play
-        counted = at > 0
+        // Going on halfway: it counts as played once, whether that was before or is still to come.
+        if (at <= 0) counted = false
         wasPlaying = false
         _now.value = n.copy(song = song ?: n.song, index = index, playing = play, positionMs = at, error = null)
         if (!play) return
@@ -260,7 +261,7 @@ class MusicPlayer(
     fun between(ids: List<String>, then: String, onSong: (String) -> Unit, done: () -> Unit) {
         val at = current()
         writeDown()
-        pause = Pause(_now.value.copy(playing = false, positionMs = at), plain, onSong, done)
+        pause = Pause(_now.value.copy(playing = false, positionMs = at), counted, plain, onSong, done)
         failed = 0
         _now.value = MusicNow(queue = ids, then = then, shuffle = _now.value.shuffle, repeat = _now.value.repeat)
         open(0)
@@ -286,6 +287,7 @@ class MusicPlayer(
         starting = false
         audio.close()
         plain = p.plain
+        counted = p.counted
         _now.value = p.before
     }
 
@@ -409,7 +411,8 @@ class BetweenPodcasts(
         // Nothing is loaded for a moment when the app starts, or between two episodes: what was chosen by hand is kept.
         val hand = d.gap.byHand.filterKeys { k -> lib.data.value.episodes[k]?.played == false }
         _gaps.value = gaps
-        if (state.copy(byHand = hand) != d.gap) music.changeGap { state.copy(byHand = hand) }
+        // Songs that were picked in the meantime stay: then it's planned again.
+        if (state.copy(byHand = hand) != d.gap) music.changeGap { if (it == d.gap) state.copy(byHand = hand) else it }
     }
 
     private fun listenMs(e: SyncEpisode): Long = ((e.durationMs ?: 0) / lib.speedFor(e)).toLong()

@@ -246,13 +246,15 @@ class Shelves(private val books: Books, private val get: (String) -> String = Ne
         val kept = ArrayList(old.files.filter { it.folder in folders && it.folder !in here })
         val fresh = ArrayList<Pair<String, File>>()
         val seen = HashSet<String>()
-        for (folder in here.sortedByDescending { it.length }) for (f in EbookScan.files(File(folder), skip = Prefs.value.musicFolders.toSet())) {
+        val unread = ArrayList<File>()
+        for (folder in here.sortedByDescending { it.length }) for (f in EbookScan.files(File(folder), skip = Prefs.value.musicFolders.toSet(), unread)) {
             if (!seen.add(f.path)) continue
             val c = known[f.path]
             // PDFs from before their pages were counted are read once more.
             if (c != null && c.bytes == f.length() && c.modifiedAt == f.lastModified() && (c.book.form != BookForm.PDF || c.book.pages != null)) kept += if (c.folder == folder) c else c.copy(folder = folder, path = f.relativeTo(File(folder)).invariantSeparatorsPath)
             else fresh += folder to f
         }
+        kept += BookScan.keep(old.files.filter { it.folder in here }, unread, seen) { File(it.folder, it.path) }
         val pool = Executors.newFixedThreadPool(4) { r -> Thread(r, "ebook-read").apply { isDaemon = true } }
         try {
             val jobs = fresh.map { (folder, f) -> pool.submit(Callable { if (mine != scanAsked) null else EbookScan.read(f)?.let { Cached(folder, f.relativeTo(File(folder)).invariantSeparatorsPath, f.length(), f.lastModified(), known[f.path]?.foundAt ?: now, it) } }) }

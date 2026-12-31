@@ -19,6 +19,7 @@ import app.podcastplayer.core.music.SharedMusic
 import app.podcastplayer.core.music.Song
 import app.podcastplayer.core.music.SongBuilder
 import app.podcastplayer.core.music.SongFinder
+import app.podcastplayer.core.music.SongMoves
 import app.podcastplayer.core.music.SongLists
 import app.podcastplayer.core.music.SongPlays
 import app.podcastplayer.core.music.SongRule
@@ -49,6 +50,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
+import kotlin.math.abs
 
 /** What the Music page shows. */
 data class MusicData(
@@ -142,6 +144,7 @@ class Music {
         /** The list of songs that was last sent to Dropbox. */
         val catalogue: String = "",
         val imports: Map<String, ImportedList> = emptyMap(),
+        val moved: Map<String, String> = emptyMap(),
     )
 
     private val cacheFile get() = File(AppFiles.dir, "music-files.json")
@@ -154,6 +157,9 @@ class Music {
     private var cache: Map<String, Cached> = emptyMap()
     private var made: Boolean
     private var catalogueSent: String
+    /** Songs that go by another id since their tags were changed, for the phone. */
+    internal var moved: Map<String, String>
+        private set
     /** Where each song is. */
     @Volatile private var files: Map<String, File> = emptyMap()
     private val gains = ConcurrentHashMap<String, Double>()
@@ -166,13 +172,14 @@ class Music {
     var foldersChanged: () -> Unit = {}
 
     init {
-        val saved = runCatching { SyncFiles.json.decodeFromString(Saved.serializer(), savedFile.readText()) }.getOrDefault(Saved())
+        val saved = AppFiles.read(savedFile) { SyncFiles.json.decodeFromString(Saved.serializer(), it) } ?: Saved()
         cache = runCatching { SyncFiles.json.decodeFromString(CacheFile.serializer(), cacheFile.readText()) }.getOrDefault(CacheFile()).files.associateBy { it.file.path }
         made = saved.playlists != null
         gains += saved.gains
         speeds += runCatching { SyncFiles.json.decodeFromString(SPEEDS, speedFile.readText()) }.getOrDefault(emptyMap())
         catalogueSent = saved.catalogue
-        fun days(f: File) = runCatching { SyncFiles.json.decodeFromString(ListSerializer(MusicDay.serializer()), f.readText()) }.getOrDefault(emptyList())
+        moved = saved.moved
+        fun days(f: File) = AppFiles.read(f) { SyncFiles.json.decodeFromString(ListSerializer(MusicDay.serializer()), it) }.orEmpty()
         _data.value = MusicData(
             days = days(daysFile), phoneDays = days(phoneDaysFile), playlists = saved.playlists.orEmpty(), mine = saved.plays, phonePlays = saved.phonePlays,
             marks = saved.marks.ifEmpty { saved.never.associateWith { BookWish(true, 1) } }, gone = saved.gone, wishes = saved.wishes,
@@ -210,6 +217,8 @@ class Music {
     private val scanTurn = Any()
     @Volatile private var scanAsked = 0
     @Volatile private var scannedAt = 0L
+    /** All folders were looked through since the start. */
+    internal val looked: Boolean get() = scannedAt > 0
 
     /** Looks through the folders again, in the background. A second call while it runs starts it over. */
     fun rescan(then: () -> Unit = {}) {
@@ -235,7 +244,7 @@ class Music {
 
     private fun scan(mine: Int) {
         val folders = folders()
-        val missing = folders.filter { !File(it).isDirectory }
+        val missing = folders.filterTo(ArrayList()) { !File(it).isDirectory }
         if (folders.isNotEmpty()) _data.update { it.copy(scanning = "Looking for music") }
         // Audiobooks in a folder of their own below the music stay out of it.
         val books = Prefs.value.bookFolders.orEmpty().toSet() - folders.toSet()
@@ -243,7 +252,8 @@ class Music {
         val kept = ArrayList<Cached>()
         val fresh = ArrayList<Pair<String, File>>()
         val seen = HashSet<String>()
-        for (folder in folders - missing.toSet()) {
+        val off = missing.toSet()
+        for (folder in folders - off) {
             val found = BookScan.files(File(folder), skip = books, kinds = SongBuilder.AUDIO, lockedKinds = SongBuilder.LOCKED)
             locked += found.locked
             for (f in found.audio) {
@@ -251,16 +261,20 @@ class Music {
                 val c = cache[f.path]
                 if (c != null && c.folder == folder && c.bytes == f.length() && c.modifiedAt == f.lastModified()) kept += c else fresh += folder to f
             }
+            val keep = BookScan.keep(cache.values.filter { it.folder == folder }, found.unread, seen) { it.file }
+            if (File(folder) in found.unread && keep.isNotEmpty()) missing += folder
+            kept += keep
         }
         // A drive that's off keeps its songs in the lists.
-        kept += cache.values.filter { it.folder in missing }
+        kept += cache.values.filter { it.folder in off }
         val pool = Executors.newFixedThreadPool(4) { r -> Thread(r, "music-probe").apply { isDaemon = true } }
         try {
             val jobs = fresh.map { (folder, f) -> pool.submit(Callable { if (mine != scanAsked) null else read(folder, f) }) }
             var shownAt = System.currentTimeMillis()
             jobs.forEachIndexed { i, job ->
                 _data.update { it.copy(scanning = "Reading ${i + 1} of ${jobs.size}") }
-                runCatching { job.get() }.getOrNull()?.let { kept += it }
+                // One that can't be read now keeps what was known, and is tried again next time.
+                (runCatching { job.get() }.getOrNull() ?: cache[fresh[i].second.path]?.takeIf { it.folder == fresh[i].first })?.let { kept += it }
                 // Show what there is without waiting for a big library to be read.
                 if (mine == scanAsked && System.currentTimeMillis() - shownAt > 5_000) { show(kept, missing); shownAt = System.currentTimeMillis() }
             }
@@ -288,25 +302,31 @@ class Music {
 
     /** A song whose tags were changed is another one by its id: the playlists and plays go along with the file. */
     private fun renamed(kept: List<Cached>) {
-        val now = kept.associate { it.file.path to it.song().id }
-        val ids = now.values.toSet()
+        val now = kept.associate { it.file.path to (it.song().id to it.durationMs) }
+        val ids = now.values.mapTo(HashSet()) { it.first }
         val to = HashMap<String, String>()
-        for ((path, id) in now) {
-            val was = cache[path]?.song()?.id ?: continue
-            if (was != id && was !in ids) to[was] = id
+        for ((path, it) in now) {
+            val was = cache[path] ?: continue
+            val old = was.song().id
+            // Another song under the same file name isn't the old one with other tags.
+            if (old != it.first && old !in ids && abs(was.durationMs - it.second) < 3_000) to[old] = it.first
         }
-        if (to.isEmpty()) return
-        fun id(s: String) = to[s] ?: s
-        for ((was, now) in to) speeds.remove(was)?.let { speeds[now] = it }
-        change { d ->
+        // An id that's in use again is that song's own.
+        val all = SongMoves.add(moved, to).filterKeys { it !in ids }
+        if (all == moved) return
+        moved = all
+        for ((was, id) in to) { speeds.remove(was)?.let { speeds[id] = it }; gains.remove(was)?.let { gains[id] = it } }
+        if (to.isNotEmpty()) change { d ->
+            val s = SongMoves.shared(d.shared, to)
+            val at = System.currentTimeMillis()
             d.copy(
-                playlists = d.playlists.map { p -> if (p.songs.none { it in to }) p else p.copy(songs = p.songs.map(::id).distinct(), changedAt = System.currentTimeMillis()) },
-                imports = d.imports.mapValues { (_, l) -> l.copy(songs = l.songs.map { s -> if (s.song in to) s.copy(song = to[s.song]) else s }) },
-                mine = d.mine.mapKeys { id(it.key) }, days = d.days.map { it.copy(id = id(it.id)) }, marks = d.marks.mapKeys { id(it.key) },
-                wishes = d.wishes.mapKeys { (k, _) -> if (k.startsWith("song:")) MusicFiles.songKey(id(k.removePrefix("song:"))) else k },
-                gap = d.gap.copy(heard = d.gap.heard.mapTo(HashSet(), ::id), next = d.gap.next?.let(::id), drawn = d.gap.drawn.mapValues { it.value.map(::id) }, byHand = d.gap.byHand.mapValues { it.value.map(::id) }),
+                playlists = s.playlists.mapIndexed { i, p -> if (p == d.playlists[i]) p else p.copy(changedAt = at) }, wishes = s.wishes, marks = s.never,
+                imports = d.imports.mapValues { (_, l) -> l.copy(songs = l.songs.map { x -> if (x.song in to) x.copy(song = to[x.song]) else x }) },
+                mine = SongMoves.plays(d.mine, to), days = SongMoves.days(d.days, to), phonePlays = SongMoves.plays(d.phonePlays, to), phoneDays = SongMoves.days(d.phoneDays, to),
+                sent = d.sent.mapKeys { to[it.key] ?: it.key }, gap = SongMoves.gap(d.gap, to),
             )
         }
+        save()
     }
 
     private fun show(list: Collection<Cached>, missing: List<String>) {
@@ -329,19 +349,32 @@ class Music {
     }
 
     private fun covers(mine: Int) {
+        // By album: when its files, or a picture beside them, last changed. A cover from before that is made again.
+        val beside = HashMap<File, Long>()
+        val changed = HashMap<String, Long>()
+        for (c in cache.values) {
+            if (c.folder in _data.value.missing) continue
+            val s = c.song()
+            val picture = if (s.album.isBlank()) 0 else beside.getOrPut(c.file.parentFile) { BookScan.pictures(c.file.parentFile).maxOfOrNull { it.lastModified() } ?: 0 }
+            changed[s.albumId] = maxOf(changed[s.albumId] ?: 0, c.modifiedAt, picture)
+        }
         val none = File(AppFiles.musicCovers, "none.txt")
-        val without = runCatching { none.readLines().toMutableSet() }.getOrDefault(mutableSetOf())
-        val todo = _data.value.songs.filter { it.id !in _data.value.away }.distinctBy { it.albumId }
-            .filter { it.albumId !in without && !(cover(it).exists() && cover(it, small = false).exists()) }
+        // The albums that had no picture, as they were then.
+        val without = runCatching { none.readLines() }.getOrDefault(emptyList()).associateTo(HashMap()) { l -> l.substringBefore(' ') to l.substringAfter(' ', "").toLongOrNull() }
+        val todo = _data.value.songs.filter { it.id !in _data.value.away }.distinctBy { it.albumId }.filter { s ->
+            val at = changed[s.albumId] ?: 0
+            if (without.containsKey(s.albumId) && without[s.albumId] == at) false
+            else !cover(s, small = false).exists() || cover(s).lastModified() < at
+        }
         todo.forEachIndexed { i, s ->
             if (mine != scanAsked) return
             _data.update { it.copy(scanning = "Getting covers, ${i + 1} of ${todo.size}") }
             val f = file(s.id)?.takeIf { it.exists() } ?: return@forEachIndexed
             // A picture in a folder of loose songs isn't theirs.
             val ok = runCatching { BookScan.cover(f, cover(s, small = false), cover(s), lookBeside = s.album.isNotBlank()) }.getOrDefault(false)
-            if (ok) _data.update { it.copy(coversMade = it.coversMade + 1) } else without += s.albumId
+            if (ok) { without -= s.albumId; _data.update { it.copy(coversMade = it.coversMade + 1) } } else without[s.albumId] = changed[s.albumId] ?: 0
         }
-        if (todo.isNotEmpty()) AppFiles.writeAtomic(none, without.joinToString("\n"))
+        if (todo.isNotEmpty()) AppFiles.writeAtomic(none, without.entries.joinToString("\n") { "${it.key} ${it.value ?: ""}".trim() })
     }
 
     // ---------- Beats a minute ----------
@@ -427,7 +460,7 @@ class Music {
     private fun save() {
         val d = _data.value
         val s = Saved(d.playlists.takeIf { made || it.isNotEmpty() }, d.mine, emptySet(), d.between, d.gap, HashMap(gains),
-            d.marks, d.gone, d.wishes, d.onPhone, d.phoneBytes, d.phoneAt, d.phonePlays, d.sent, catalogueSent, d.imports)
+            d.marks, d.gone, d.wishes, d.onPhone, d.phoneBytes, d.phoneAt, d.phonePlays, d.sent, catalogueSent, d.imports, moved)
         runCatching { AppFiles.writeAtomic(savedFile, SyncFiles.json.encodeToString(Saved.serializer(), s)) }
     }
 
@@ -547,11 +580,12 @@ class Music {
     internal fun sent(id: String, how: SentSong) = change { d -> d.copy(sent = d.sent + (id to how)) }
 
     internal fun fromPhone(p: MusicPhone) = change { d ->
-        val both = d.shared.with(p.shared)
+        // It may not know yet that some songs go by another id now.
+        val both = d.shared.with(SongMoves.shared(p.shared, moved))
         if (both.playlists.isNotEmpty()) made = true
         d.copy(
             playlists = both.playlists, gone = both.gone, wishes = both.wishes, marks = both.never, onPhone = p.have, phoneBytes = p.usedBytes, phoneAt = p.writtenAt,
-            phonePlays = MusicSync.keepPlays(d.phonePlays, p.plays), phoneDays = MusicSync.keepDays(d.phoneDays, p.days),
+            phonePlays = MusicSync.keepPlays(d.phonePlays, SongMoves.plays(p.plays, moved)), phoneDays = MusicSync.keepDays(d.phoneDays, SongMoves.days(p.days, moved)),
         )
     }
 

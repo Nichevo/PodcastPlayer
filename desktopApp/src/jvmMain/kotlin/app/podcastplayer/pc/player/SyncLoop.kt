@@ -85,4 +85,11 @@ class SyncLoop(
             delay(3_000)
         }
     }
+
+    companion object {
+        /** All of [parts], also when one of them goes wrong: a book that can't be read is no reason for the music to stay behind. */
+        fun each(dropbox: Dropbox, vararg parts: (Dropbox) -> Unit) {
+            parts.mapNotNull { runCatching { it(dropbox) }.exceptionOrNull() }.firstOrNull()?.let { throw it }
+        }
+    }
 }
