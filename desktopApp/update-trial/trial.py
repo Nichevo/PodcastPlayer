@@ -153,7 +153,7 @@ def answer(title, text, shot):
 
 def file_windows():
     books = os.path.join(WORK, "Books here"); os.makedirs(books)
-    picture("library", click=(100, 293))
+    picture("library", click=(100, 337))
     for go in ("\x1b", books):  # Esc first: the app has to go on as before.
         at = big_button(); check("there is a button to add a folder", at is not None)
         began = time.time(); click(*at)
