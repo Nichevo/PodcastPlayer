@@ -3,6 +3,7 @@ package app.podcastplayer.music
 import android.util.Log
 import app.podcastplayer.PodcastApp
 import app.podcastplayer.core.music.Between
+import app.podcastplayer.core.music.MusicEq
 import app.podcastplayer.core.music.Playlist
 import app.podcastplayer.core.music.Repeat
 import app.podcastplayer.core.music.SongQueue
@@ -76,6 +77,14 @@ class MusicActions(private val app: PodcastApp, private val say: (String) -> Uni
         say(if (never) "Left out of random mixes" else "Can be in random mixes again")
         share()
     }
+
+    fun star(ids: List<String>, on: Boolean) {
+        music.star(ids, on)
+        if (ids.size > 1) say(if (on) "${songs(ids.size)} have a star now" else "The stars are off")
+        share()
+    }
+
+    fun setEq(block: (MusicEq) -> MusicEq) = music.setEq(block)
 
     fun setBetween(block: (Between) -> Between) = music.setBetween(block)
 

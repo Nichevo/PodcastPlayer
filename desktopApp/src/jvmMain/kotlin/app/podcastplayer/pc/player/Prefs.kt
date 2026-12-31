@@ -4,6 +4,7 @@ import app.podcastplayer.core.books.BookFilter
 import app.podcastplayer.core.books.BookSort
 import app.podcastplayer.core.books.LibraryView
 import app.podcastplayer.core.books.NextView
+import app.podcastplayer.core.music.MusicEq
 import app.podcastplayer.core.music.SongRule
 import app.podcastplayer.core.sync.SyncFiles
 import app.podcastplayer.pc.AppFiles
@@ -96,6 +97,9 @@ data class PlayerPrefs(
     val musicView: SongRule = SongRule(),
     /** Songs play at about the loudness of podcasts, whatever they were made at. */
     val musicLevel: Boolean = true,
+    /** The sound of all music on this PC, and what's between two songs. */
+    val musicEq: MusicEq = MusicEq(),
+    val musicJoin: Join = Join.NONE,
     val autoPause: AutoPausePrefs = AutoPausePrefs(),
 ) {
     /** How many Up Next episodes get an offline copy (and so their sound and voices measured). */

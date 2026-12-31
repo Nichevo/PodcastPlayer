@@ -43,7 +43,7 @@ enum class Added(val label: String, private val days: Int) {
     fun fits(at: Long, now: Long): Boolean = at > 0 && now - at <= days * DAY
 }
 
-enum class SongFacet(val label: String) { GENRE("Genre"), SPEED("Speed (BPM)"), YEARS("Years"), PLAYED("Played"), ADDED("Added") }
+enum class SongFacet(val label: String) { GENRE("Genre"), SPEED("Speed (BPM)"), YEARS("Years"), PLAYED("Played"), ADDED("Added"), STARRED("Starred") }
 
 data class SongOption(val key: String, val label: String, val count: Int, val on: Boolean, /** The big group it's in: a genre under "Rock". */ val under: String? = null)
 
@@ -67,6 +67,7 @@ data class SongRule(
                 SongFacet.YEARS -> on.sorted().map { if (it == NONE) "no year" else "${it}s" }
                 SongFacet.PLAYED -> Played.entries.filter { it.name in on }.map { it.said }
                 SongFacet.ADDED -> Added.entries.filter { it.name in on }.map { "added " + it.label.lowercase() }
+                SongFacet.STARRED -> on.map { "starred" }
                 SongFacet.SPEED -> Speed.entries.filter { it.name in on }.map { it.said } + listOfNotNull("no BPM".takeIf { NONE in on })
             }.joinToString(" or ").ifEmpty { null }
         } + listOfNotNull(limit?.let { "at most $it" })
@@ -108,6 +109,7 @@ data class SongRule(
         SongFacet.YEARS -> listOf(s.year?.let { "${it / 10 * 10}" } ?: NONE)
         SongFacet.PLAYED -> Played.entries.filter { it.fits(p, now) }.map { it.name }
         SongFacet.ADDED -> Added.entries.filter { it.fits(s.addedAt, now) }.map { it.name }
+        SongFacet.STARRED -> if (p?.starred == true) listOf(STARRED) else emptyList()
         SongFacet.SPEED -> listOf(s.bpm?.let { b -> Speed.entries.first { it.fits(b) }.name } ?: NONE)
     }
 
@@ -161,6 +163,7 @@ data class SongRule(
                 SongFacet.YEARS -> (counts.keys + on - NONE).sortedDescending().map { option(it, "${it}s") } + option(NONE, "No year")
                 SongFacet.PLAYED -> Played.entries.map { option(it.name, it.label) }
                 SongFacet.ADDED -> Added.entries.map { option(it.name, it.label) }
+                SongFacet.STARRED -> listOf(option(STARRED, "Starred"))
                 SongFacet.SPEED -> Speed.entries.map { option(it.name, it.label) } + option(NONE, "Not measured")
             }.filter { it.count > 0 || it.on }
         }
@@ -180,7 +183,11 @@ data class SongRule(
         } + SongOption(NONE, "No genre", counts[NONE] ?: 0, NONE in on)
     }
 
-    companion object { const val NONE = "-" }
+    companion object {
+        const val NONE = "-"
+        /** The one thing to tick under [SongFacet.STARRED]. */
+        const val STARRED = "YES"
+    }
 }
 
 /**
@@ -194,7 +201,7 @@ internal object SongRuleFile : KSerializer<SongRule> {
         val alsoPicked: Map<String, Set<String>> = emptyMap(), val sortNow: String? = null,
     )
 
-    private val LATER = setOf(SongFacet.SPEED.name, SongSort.BPM.name)
+    private val LATER = setOf(SongFacet.SPEED.name, SongFacet.STARRED.name, SongSort.BPM.name)
     override val descriptor: SerialDescriptor get() = Written.serializer().descriptor
 
     override fun serialize(encoder: Encoder, value: SongRule) {
@@ -244,6 +251,10 @@ data class Playlist(
     }
 
     companion object {
+        /** The playlist of the songs with a star. It has the same id on both devices, whichever made it. */
+        const val STARRED = "starred"
+        fun starred(now: Long) = Playlist(STARRED, "Starred", rule = SongRule(picked = mapOf(SongFacet.STARRED to setOf(SongRule.STARRED))), changedAt = now)
+
         /** The ones that are there to begin with. */
         fun first(now: Long): List<Playlist> = listOf(
             Playlist("not-heard-lately", "Not heard lately", rule = SongRule(picked = mapOf(SongFacet.PLAYED to setOf(Played.NEVER.name, Played.NOT_LATELY.name)), sort = SongSort.HEARD, limit = 50), changedAt = now),

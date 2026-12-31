@@ -342,6 +342,11 @@ MP3, M4A, FLAC, OGG, Opus, WAV, WMA, AIFF, APE and WavPack. The files are only r
 - **BPM** (beats a minute) comes from the file's tag, or from a Spotify list, or is measured in the background from the middle minute of
   the song, about a second for each. It's a column to sort by, and *Speed* is a filter. A measured song can be counted
   at half or twice its speed, and one without a clear beat stays empty.
+- **Stars**: the ☆ in front of a song and in the player bar. *Starred* above the songs shows only those, and the first star makes a
+  playlist *Starred* that fills itself. Stars go to the phone and come from it.
+- **Sound**, in the player bar, has the EQ for all music on this PC (60 Hz to 15 kHz, up to 12 dB each way; what gets louder is held
+  under full scale), and what's between two songs: *No gap*, *Blend* (5 seconds, but not between two tracks of an album that follow
+  each other) or *Short pause* (2 seconds).
 - **Between podcasts** sets the music that plays when an episode ends: a random mix from all music or some playlists (no song
   comes again until the others had a turn), or one playlist in its order, going on where it stopped; how much; and how often.
   Up Next has the songs under each episode, for the next dozen: *Others* draws again, *Choose* picks them, *None* leaves them out.
@@ -374,7 +379,7 @@ it again after a minute without any sound. It's off until you switch it on.
   ask for songs and playlists too. **On the phone** lists them. A song that's taken off, or falls out of every kept playlist, leaves the phone.
 - The files go straight from the PC to the phone over the home network, as audiobooks do, while the app runs here. Lossless files,
   and kinds the phone can't play (WMA, ALAC, APE), go as AAC copies of 256 kbit/s; the copies are removed once the phone has them.
-- Playlists, songs that stay out of random mixes, plays and listening time go both ways. Music between podcasts is set on each device.
+- Playlists, stars, songs that stay out of random mixes, plays and listening time go both ways. Music between podcasts and the EQ are set on each device.
 - Through Dropbox go the list of songs (`sync/music.json.gz`: titles, artists, albums, genres, BPM, lengths, no file names or folders),
   `sync/music-pc.json` and `sync/music-phone.json`.
 

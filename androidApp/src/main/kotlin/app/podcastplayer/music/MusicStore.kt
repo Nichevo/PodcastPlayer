@@ -11,6 +11,7 @@ import app.podcastplayer.core.music.GapState
 import app.podcastplayer.core.music.MusicCatalogue
 import app.podcastplayer.core.music.MusicDay
 import app.podcastplayer.core.music.MusicDays
+import app.podcastplayer.core.music.MusicEq
 import app.podcastplayer.core.music.MusicFiles
 import app.podcastplayer.core.music.MusicPc
 import app.podcastplayer.core.music.MusicPhone
@@ -63,6 +64,7 @@ data class PhoneMusic(
     val between: Between = Between(),
     val gap: GapState = GapState(),
     val queue: SongQueue = SongQueue(),
+    val eq: MusicEq = MusicEq(),
     /** When the PC last said something about music; 0 if it never did. */
     val pcAt: Long = 0,
     /** Goes up when pictures arrive, so they're loaded again. */
@@ -72,8 +74,9 @@ data class PhoneMusic(
     val have: Set<String> get() = files.keys
     /** The songs that are here. */
     val here: List<Song> by lazy { songs.filter { it.id in files } }
-    val plays: Map<String, SongPlays> by lazy { MusicSync.plays(mine, pcPlays) }
+    val plays: Map<String, SongPlays> by lazy { shared.withStars(MusicSync.plays(mine, pcPlays)) }
     val never: Set<String> by lazy { shared.never.filterValues { it.onPhone }.keys }
+    val starred: Set<String> get() = shared.starred
     val playlists: List<Playlist> get() = shared.playlists
     /** Songs that should be here, whether they are yet or not. */
     val wanted: Set<String> by lazy { if (shared.wishes.isEmpty()) emptySet() else shared.onPhone(byId, plays, System.currentTimeMillis()) }
@@ -114,7 +117,7 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
                 val files = onDisk()
                 _data.value = PhoneMusic(
                     loaded = true, songs = list.songs, covers = list.covers, shared = s.shared, files = files, usedBytes = files.values.sumOf { it.length() }, ready = s.ready,
-                    mine = s.mine, pcPlays = s.pcPlays, days = s.days, pcDays = s.pcDays, between = s.between, gap = s.gap, queue = s.queue, pcAt = s.pcAt,
+                    mine = s.mine, pcPlays = s.pcPlays, days = s.days, pcDays = s.pcDays, between = s.between, gap = s.gap, queue = s.queue, pcAt = s.pcAt, eq = s.eq,
                 )
             } finally {
                 ready.complete(Unit)
@@ -186,7 +189,7 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
             synchronized(saveTurn) {
                 val d = _data.value
                 if (!d.loaded) return@launch
-                write(savedFile, PhoneMusicState(d.shared, d.ready, d.mine, d.pcPlays, d.days, d.pcDays, d.between, d.gap, d.queue, d.pcAt, catalogue, server).toJson())
+                write(savedFile, PhoneMusicState(d.shared, d.ready, d.mine, d.pcPlays, d.days, d.pcDays, d.between, d.gap, d.queue, d.pcAt, catalogue, server, d.eq).toJson())
             }
         }
     }
@@ -214,6 +217,10 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
     }
 
     fun setNever(ids: Collection<String>, never: Boolean) = change { d -> d.copy(shared = d.shared.copy(never = d.shared.never + ids.associateWith { BookWish(never, System.currentTimeMillis()) })) }
+
+    fun star(ids: Collection<String>, on: Boolean) = change { d -> d.copy(shared = d.shared.star(ids, on, System.currentTimeMillis())) }
+
+    fun setEq(block: (MusicEq) -> MusicEq) = change { it.copy(eq = block(it.eq)) }
 
     fun newPlaylist(name: String, ids: List<String>): String {
         val id = UUID.randomUUID().toString().take(12)

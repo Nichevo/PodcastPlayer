@@ -1,11 +1,17 @@
 package app.podcastplayer.ui.screens
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,6 +41,9 @@ import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -57,21 +66,34 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.podcastplayer.core.music.Between
+import app.podcastplayer.core.music.EqPreset
 import app.podcastplayer.core.music.Gap
 import app.podcastplayer.core.music.GapEvery
+import app.podcastplayer.core.music.MusicEq
 import app.podcastplayer.core.music.Repeat
 import app.podcastplayer.core.util.Durations
 import app.podcastplayer.data.EpisodeWithPodcast
@@ -81,6 +103,7 @@ import app.podcastplayer.music.songs
 import app.podcastplayer.playback.Commands
 import app.podcastplayer.playback.PlayerUiState
 import app.podcastplayer.ui.components.ToggleRow
+import kotlin.math.roundToInt
 
 /** The player while a song is loaded: music by itself, or between podcasts. */
 @Composable
@@ -108,6 +131,7 @@ fun SongPlayerScreen(
     var sleepOpen by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var queue by remember { mutableStateOf(false) }
+    var sound by remember { mutableStateOf(false) }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val long = state.durationMs.coerceAtLeast(1)
     val pos = if (scrubbing) (scrub * long).toLong() else state.positionMs
@@ -130,11 +154,16 @@ fun SongPlayerScreen(
         }
         BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { MusicArt(s?.let { cover(it.albumId) }, (maxWidth * 0.78f).coerceAtMost(340.dp), 16.dp) }
         Spacer(Modifier.height(18.dp))
-        Text(s?.title ?: state.title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(
-            listOf(s?.artist ?: state.podcastTitle, s?.album.orEmpty()).filter { it.isNotBlank() }.joinToString(" · "),
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
-        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(s?.title ?: state.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    listOf(s?.artist ?: state.podcastTitle, s?.album.orEmpty()).filter { it.isNotBlank() }.joinToString(" · "),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (s != null) StarButton(s.id in d.starred, 40.dp) { act.star(listOf(s.id), s.id !in d.starred) }
+        }
         Spacer(Modifier.height(12.dp))
         Slider(
             value = if (scrubbing) scrub else (state.positionMs.toFloat() / long).coerceIn(0f, 1f),
@@ -160,6 +189,7 @@ fun SongPlayerScreen(
                 val q = d.queue
                 Tool(Icons.Filled.Shuffle, if (q.shuffled) "Shuffled" else "Shuffle", on = q.shuffled) { act.shuffle(!q.shuffled) }
                 Tool(if (q.repeat == Repeat.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat, when (q.repeat) { Repeat.OFF -> "Repeat"; Repeat.ALL -> "Repeat all"; Repeat.ONE -> "Repeat song" }, on = q.repeat != Repeat.OFF) { act.repeat() }
+                Tool(Icons.Filled.Tune, "Sound", on = d.eq.on) { sound = true }
                 Tool(Icons.AutoMirrored.Filled.QueueMusic, "Queue") { queue = true }
             }
             Box {
@@ -186,7 +216,85 @@ fun SongPlayerScreen(
         }
         Spacer(Modifier.height(24.dp))
     }
+    if (sound) SoundSheet(d.eq, act::setEq) { sound = false }
     if (queue) QueueSheet(d, state, onSongAt, act) { queue = false }
+}
+
+/** A song you like. */
+@Composable
+internal fun StarButton(on: Boolean, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) = IconButton(onClick = onClick, modifier = Modifier.size(size + 16.dp)) {
+    Icon(
+        if (on) Icons.Filled.Star else Icons.Filled.StarBorder, if (on) "Take the star off" else "Give it a star",
+        Modifier.size(size), tint = if (on) StarGold else MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+internal val StarGold = androidx.compose.ui.graphics.Color(0xFFDF9B00)
+
+/** The EQ of all music on this phone. */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun SoundSheet(eq: MusicEq, onChange: ((MusicEq) -> MusicEq) -> Unit, onDismiss: () -> Unit) =
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        // The sliders move at once; what's chosen is written down when a finger lets go.
+        var moving by remember { mutableStateOf<MusicEq?>(null) }
+        val now = moving ?: eq
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
+            Text("Sound", style = MaterialTheme.typography.titleLarge)
+            ToggleRow("EQ for music", eq.on) { on -> onChange { it.copy(on = on) } }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                EqPreset.entries.forEach { p -> FilterChip(eq.on && eq.preset == p, { onChange { it.copy(on = true, preset = p) } }, { Text(p.label) }) }
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                now.bands.forEachIndexed { i, db ->
+                    EqBand(MusicEq.name(i), db, now.on, Modifier.weight(1f), onMove = { v -> moving = (moving ?: eq).with(i, v) }) { moving?.let { m -> onChange { m } }; moving = null }
+                }
+            }
+            Text(
+                "Low sounds are on the left, high ones on the right. For all music on this phone. Podcasts keep their own sound settings.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp),
+            )
+        }
+    }
+
+/** An upright slider for one band, in whole dB. */
+@Composable
+private fun EqBand(name: String, db: Float, on: Boolean, modifier: Modifier, onMove: (Float) -> Unit, onDone: () -> Unit) = Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+    val v = db.roundToInt()
+    val move by rememberUpdatedState(onMove)
+    val done by rememberUpdatedState(onDone)
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val track = MaterialTheme.colorScheme.surfaceVariant
+    val knob = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+    Text(if (v > 0) "+$v" else if (v < 0) "−${-v}" else "0", style = MaterialTheme.typography.labelMedium, color = quiet, maxLines = 1)
+    Canvas(
+        Modifier.padding(vertical = 6.dp).fillMaxWidth().height(180.dp)
+            .semantics {
+                contentDescription = "$name hertz"
+                stateDescription = "$v decibels"
+                progressBarRangeInfo = ProgressBarRangeInfo(db, -MusicEq.MOST..MusicEq.MOST, 23)
+                setProgress { to -> move(to.roundToInt().toFloat()); done(); true }
+            }
+            .pointerInput(Unit) {
+                val r = 12.dp.toPx()
+                fun at(y: Float) = move((((1 - (y - r) / (size.height - 2 * r)) * 2 - 1) * MusicEq.MOST).coerceIn(-MusicEq.MOST, MusicEq.MOST).roundToInt().toFloat())
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    // Taken at once, or the sheet would move along with the finger.
+                    down.consume()
+                    at(down.position.y)
+                    drag(down.id) { it.consume(); at(it.position.y) }
+                    done()
+                }
+            },
+    ) {
+        val r = 12.dp.toPx()
+        val x = size.width / 2
+        val y = r + (1 - (db / MusicEq.MOST + 1) / 2) * (size.height - 2 * r)
+        drawLine(track, Offset(x, r), Offset(x, size.height - r), 5.dp.toPx(), StrokeCap.Round)
+        drawCircle(knob, r, Offset(x, y))
+    }
+    Text(name, style = MaterialTheme.typography.labelMedium, color = quiet, maxLines = 1)
 }
 
 @Composable
