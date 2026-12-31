@@ -96,6 +96,7 @@ import app.podcastplayer.pc.player.AutoPauseSettings
 import app.podcastplayer.pc.player.LyricsSettings
 import app.podcastplayer.pc.player.PartsSettings
 import app.podcastplayer.pc.player.SongParts
+import app.podcastplayer.pc.player.SplitApart
 import app.podcastplayer.pc.player.SongWords
 import app.podcastplayer.pc.player.BetweenPodcasts
 import app.podcastplayer.pc.player.Music
@@ -155,6 +156,8 @@ private val colors = lightColorScheme(
 fun main(args: Array<String>) = when (args.firstOrNull()) {
     // A second copy that reads a book aloud into a file, for the first one.
     Reciter.WORD -> Reciter.run(File(args[1]))
+    // And one that takes songs apart.
+    SplitApart.WORD -> SplitApart.run(File(args[1]))
     BookMaker.TRIAL -> BookMaker.trial(File(args[1]), Reader.valueOf(args.getOrElse(2) { "EMMA" }))
     AutoPause.TRIAL -> AutoPause.trial(File(args[1]), args[2].toInt())
     MediaKeys.TRIAL -> MediaKeys.trial(File(args[1]))

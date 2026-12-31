@@ -189,3 +189,28 @@ internal fun TwicePage(desk: MusicDesk, d: MusicData, modifier: Modifier, onClos
         }
     }
 }
+
+/** Songs that were taken off the list, to put back. */
+@Composable
+internal fun RemovedPage(desk: MusicDesk, d: MusicData, modifier: Modifier, onClose: () -> Unit) {
+    val list = remember(d.files, d.removed) { d.files.map { it.song }.filter { it.id in d.removed }.sortedWith(compareBy({ it.artist.lowercase() }, { it.album.lowercase() }, { it.disc }, { it.track }, { it.title.lowercase() })) }
+    LazyColumn(modifier) {
+        item(key = "top") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Removed from your music", fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = Indigo, modifier = Modifier.weight(1f))
+                TextButton(onClick = onClose) { Text("Close") }
+            }
+            Text("They stay off the list when the folders are looked through again. Your files are never changed.", color = Quiet, fontSize = 13.sp)
+            val gone = d.removed.size - list.size
+            if (gone > 0) Text("${songs(gone)} of them ${if (gone == 1) "has" else "have"} no file in your folders now.", color = Quiet, fontSize = 13.sp)
+            if (list.size > 1) TextButton(onClick = { desk.putBack(list.map { it.id }) }) { Text("Put them all back") }
+        }
+        items(list, key = { it.id }) { s ->
+            Row(Modifier.fillMaxWidth().padding(end = 12.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(s.title, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 10.dp))
+                Text(listOf(s.artist, s.album).filter { it.isNotBlank() }.joinToString(" · "), color = Quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 10.dp))
+                Text("Put back", color = Accent, fontSize = 13.sp, modifier = Modifier.clickable { desk.putBack(listOf(s.id)) })
+            }
+        }
+    }
+}

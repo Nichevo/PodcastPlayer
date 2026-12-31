@@ -137,6 +137,8 @@ fun MusicScreen(
     var viewName by rememberSaveable { mutableStateOf(MusicView.PLAYLISTS.name) }
     var all by rememberSaveable { mutableStateOf(false) }
     var genre by rememberSaveable { mutableStateOf<String?>(null) }
+    /** What's ticked under the stars, as in [SongRule]. */
+    var stars by rememberSaveable { mutableStateOf(listOf<String>()) }
     var sortName by rememberSaveable { mutableStateOf(SongSort.TITLE.name) }
     var down by rememberSaveable { mutableStateOf(false) }
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -150,9 +152,9 @@ fun MusicScreen(
     val view = MusicView.valueOf(viewName).let { if (it == MusicView.PLAYLISTS && query.isNotBlank()) MusicView.SONGS else it }
     val pool = if (all) d.songs else d.here
     val sort = SongSort.valueOf(sortName)
-    val shown = remember(pool, d.plays, genre, sort, down, query, view) {
+    val shown = remember(pool, d.plays, genre, stars, sort, down, query, view) {
         if (view != MusicView.SONGS) emptyList()
-        else SongRule(words = query, picked = genre?.let { mapOf(SongFacet.GENRE to setOf(it)) }.orEmpty(), sort = sort, down = down).apply(pool, d.plays, System.currentTimeMillis())
+        else SongRule(words = query, picked = pickedOf(genre, stars), sort = sort, down = down).apply(pool, d.plays, System.currentTimeMillis())
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -209,8 +211,9 @@ fun MusicScreen(
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     PlayButtons(shown.any { it.id in d.files }, { act.play(ids) }, { act.play(ids, shuffle = true) })
                     GenreButton(pool, d, genre) { genre = it }
+                    StarsButton(pool, d, genre, stars) { stars = it }
                 }
-                if (shown.isEmpty()) Quiet(if (query.isBlank() && genre == null) "No songs on this phone yet. Under All, the arrow gets a song from the PC." else "No songs found.")
+                if (shown.isEmpty()) Quiet(if (query.isBlank() && genre == null && stars.isEmpty()) "No songs on this phone yet. Under All, the arrow gets a song from the PC." else "No songs found.")
                 LazyColumn(Modifier.fillMaxSize()) { songRows(shown, d, player, cover, picked, { picked = it }, { act.play(ids, it) }, act, sheets::open) }
             }
             MusicView.ALBUMS -> {
@@ -277,6 +280,32 @@ private fun GenreButton(pool: List<Song>, d: PhoneMusic, genre: String?, onGenre
                     text = { Text("${o.label}  ${o.count}", Modifier.padding(start = if (o.under != null) 16.dp else 0.dp)) }, onClick = { onGenre(o.key); open = false },
                     trailingIcon = if (o.key !in within) null else { { IconButton(onClick = { inside = if (inside == o.key) null else o.key }) { Icon(if (inside == o.key) Icons.Filled.ArrowDropUp else Icons.Filled.ArrowDropDown, "Genres in ${o.label}") } } },
                 )
+            }
+        }
+    }
+}
+
+private fun pickedOf(genre: String?, stars: List<String>) = buildMap {
+    if (genre != null) put(SongFacet.GENRE, setOf(genre))
+    if (stars.isNotEmpty()) put(SongFacet.STARRED, stars.toSet())
+}
+
+/** Songs with that many stars. The menu stays open: more than one number can be ticked. */
+@Composable
+private fun StarsButton(pool: List<Song>, d: PhoneMusic, genre: String?, stars: List<String>, onStars: (List<String>) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val rule = SongRule(picked = pickedOf(genre, stars))
+    val options = remember(pool, d.plays, genre, stars) { rule.options(pool, d.plays, 0).getValue(SongFacet.STARRED) }
+    if (options.isEmpty()) return
+    Box {
+        FilterChip(
+            selected = stars.isNotEmpty(), onClick = { open = true }, trailingIcon = { Icon(Icons.Filled.ArrowDropDown, null) },
+            label = { Text(when { stars.isEmpty() -> "Stars"; SongRule.STARRED in stars -> "Any stars"; else -> stars.sortedDescending().joinToString(", ") + " ★" }) },
+        )
+        DropdownMenu(open, { open = false }) {
+            DropdownMenuItem(text = { Text("All songs") }, onClick = { onStars(emptyList()); open = false })
+            options.forEach { o ->
+                DropdownMenuItem(text = { Text("${if (o.on) "✓  " else ""}${o.label}  ${o.count}") }, onClick = { onStars(rule.toggle(SongFacet.STARRED, o.key).picked[SongFacet.STARRED].orEmpty().toList()) })
             }
         }
     }

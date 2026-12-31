@@ -359,24 +359,32 @@ MP3, M4A, FLAC, OGG, Opus, WAV, WMA, AIFF, APE and WavPack. The files are only r
 - **By beat**: *New playlist*, *By beat* makes one that fills itself with songs to stroll (90 to 110 beats a minute), walk (110 to 130) or run
   (150 to 180) to, or between two speeds of your own. It can count half and double speed too (a song at 60 fits a walk at 120), take only starred
   songs, and go from slow to fast, so each song is close to the one before.
+- **Remove from my music** in the right click of a song, an album, an artist or a genre, or with several songs picked, takes them off the list, here
+  and on the phone: old podcasts among the music, for one. The files stay, and looking through the folders again doesn't bring them back. The link
+  *Removed* above the tabs shows them and puts them back, with their stars, plays and places in playlists.
 - **Songs you have twice**: the same song from an album and a best-of, or as two files. The link above the tabs lists them, the best sounding
   copy first (lossless, then by bitrate). Hidden copies leave the lists here and on the phone; their plays, stars and places in playlists go to the one
   that stays. The files aren't touched, hidden copies can be shown again, and when the kept file goes, a hidden one takes its place. Live versions,
   remixes and songs of another length aren't taken for copies.
 - **Stars**, one to five: in front of a song and in the player bar. Click the one it has to take them off. *Starred* above the songs shows only those,
-  or only the ones with five, four and so on; the *Stars* column sorts by them. The first stars make a playlist *Starred* that fills itself.
+  and under *Filters* you tick five, four and so on; the *Stars* column sorts by them. The phone has the same under *Stars* above its songs, and
+  the starred episodes on the Search page have it too. The first stars make a playlist *Starred* that fills itself.
   Stars go to the phone and come from it. A song with one star from before there were five has five.
 - **Sound**, in the player bar, has the EQ for all music on this PC (60 Hz to 15 kHz, up to 12 dB each way; what gets louder is held
   under full scale), and what's between two songs: *No gap*, *Blend* (5 seconds, but not between two tracks of an album that follow
   each other) or *Short pause* (2 seconds).
 - **Parts of this song**, also under Sound, turns a song's vocals, drums, bass and the rest up (to 150 %), down or off. It's kept for each
-  song, here and on the phone. A song has to be split for that. The PC does so in the background, at low priority: the song that plays first, then ones
-  you ask for, starred ones and the newest. A song takes a minute or two, and about 3 MB a minute of music. Songs over
+  song, here and on the phone. A song has to be split for that. The PC does so in the background, in a copy of the program of its own that gives way to everything else on the PC: the song that plays first, then ones
+  you ask for, starred ones, and ones that you played or put in a playlist. A song takes two or three minutes, and about 3 MB a minute of music. Songs over
   12 minutes are only split when you ask, and it stops when the disk has less than 20 GB free. **Settings › Vocals and drums** has the
-  switch; once it's off, what was split can be deleted there. Until a part is moved, the song's own file plays, so nothing changes in how it sounds.
+  switch, and there you can choose all your music instead; once it's off, what was split can be deleted there. Until a part is moved, the song's own file plays, so nothing changes in how it sounds.
   The splitting is done here with HT-Demucs, a free model; the app fetches it once (165 MB, from
   [Hugging Face](https://huggingface.co/StemSplitio/htdemucs-onnx)) and checks it. Its code has an MIT licence, but its makers don't say
   clearly under which terms the model itself is, so it isn't part of this project's files.
+- **Volume** in the player bar and the mini player is that of this app alone, for podcasts, audiobooks and music. Click the speaker for silence; the
+  mouse wheel works on it too. Windows' own volume stays as it is.
+- When the sound card stands still, for one because a headset left for a moment, the app opens it again after a few seconds. If that doesn't
+  help it says so. Both are written in `helper.log`.
 - **Lyrics**, in the player bar, shows the words of the song. When their times are known, the line that's sung stands out and a click on
   a line goes there. They're looked for in the background, what's playing first: in the song's tags and an `.lrc` file of the same
   name beside it, then at [LRCLIB](https://lrclib.net), a free database that anyone can add to. It's sent the song's title, artist, album

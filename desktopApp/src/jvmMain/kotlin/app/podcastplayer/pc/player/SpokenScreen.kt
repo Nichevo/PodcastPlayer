@@ -51,6 +51,8 @@ enum class SpokenView { ALL, STARRED, CLIPS }
 class SpokenDesk {
     var query by mutableStateOf("")
     var view by mutableStateOf(SpokenView.ALL)
+    /** Under the starred ones: only those with 5 stars, or 4, and so on. Empty for all. */
+    var numbers by mutableStateOf(emptySet<Int>())
     var found by mutableStateOf<SpokenFound?>(null)
     var looking by mutableStateOf(false)
     /** Episodes of which every place is shown. */
@@ -74,9 +76,11 @@ internal fun SpokenPage(desk: SpokenDesk, clipper: Clipper, lib: Library, stats:
     val known = remember(data.episodes, stats.infos, marks.stars, data.podcasts) {
         Known(data.episodes, stats.infos.values, marks.starred.map { it.episode() }) { feed -> data.podcasts.firstOrNull { it.feedUrl == feed }?.artworkUrl }
     }
-    val stars = remember(marks.stars, data.episodes) {
+    val allStars = remember(marks.stars, data.episodes) {
         (marks.starred.map { data.episodes[it.key] ?: it.episode() } + data.episodes.values.filter { marks.of(it) > 0 && it.key !in marks.stars }).sortedByDescending { it.publishedAt }
     }
+    // Only the ones with one of the picked numbers of stars.
+    val stars = remember(allStars, marks.stars, desk.numbers) { if (desk.numbers.isEmpty()) allStars else allStars.filter { marks.of(it) in desk.numbers } }
     val words = remember(desk.query) { Spoken.words(desk.query) }
     val only = if (desk.view == SpokenView.STARRED) stars.map { it.key }.toSet() else null
     LaunchedEffect(desk.query, desk.view, only, changed) {
@@ -94,8 +98,12 @@ internal fun SpokenPage(desk: SpokenDesk, clipper: Clipper, lib: Library, stats:
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Toggle("All transcripts", desk.view == SpokenView.ALL) { desk.view = SpokenView.ALL }
-            Toggle("Starred" + stars.size.let { if (it > 0) " $it" else "" }, desk.view == SpokenView.STARRED) { desk.view = SpokenView.STARRED }
+            Toggle("Starred" + allStars.size.let { if (it > 0) " $it" else "" }, desk.view == SpokenView.STARRED) { desk.view = SpokenView.STARRED }
             Toggle("Clips" + marks.kept.size.let { if (it > 0) " $it" else "" }, desk.view == SpokenView.CLIPS) { desk.view = SpokenView.CLIPS }
+            if (desk.view == SpokenView.STARRED) (5 downTo 1).forEach { n ->
+                val count = allStars.count { marks.of(it) == n }
+                if (count > 0 || n in desk.numbers) Toggle("★".repeat(n) + " $count", n in desk.numbers) { desk.numbers = if (n in desk.numbers) desk.numbers - n else desk.numbers + n }
+            }
         }
         Spacer(Modifier.height(10.dp))
         val f = desk.found
@@ -106,7 +114,7 @@ internal fun SpokenPage(desk: SpokenDesk, clipper: Clipper, lib: Library, stats:
                     clips.isEmpty() -> "No clip has those words."
                     else -> "${clips.size} ${if (clips.size == 1) "clip" else "clips"}, the same here and on the phone."
                 }
-                words.isEmpty() -> if (desk.view == SpokenView.STARRED) (if (stars.isEmpty()) "No starred episodes yet. The stars are next to each episode." else "${stars.size} starred, the same here and on the phone.")
+                words.isEmpty() -> if (desk.view == SpokenView.STARRED) (if (allStars.isEmpty()) "No starred episodes yet. The stars are next to each episode." else "${stars.size} starred, the same here and on the phone.")
                     else "Looks through every transcript this PC and the phone made or fetched."
                 desk.looking || f == null -> "Looking…"
                 f.places == 0 -> "Not said in the ${f.looked} transcripts there are" + (if (only != null) " of starred episodes." else ".")
