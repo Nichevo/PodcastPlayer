@@ -14,6 +14,10 @@
     <!-- Lets Settings ask for unrestricted battery use, so transcription can run while the app is closed. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!-- The app updates itself from the project's releases on GitHub, when you say so. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+
     <application
         android:name=".PodcastApp"
         android:allowBackup="true"
@@ -138,6 +142,18 @@
             android:name=".export.BooksAppLink"
             android:authorities="${applicationId}.link"
             android:exported="true" />
+
+        <!-- Android's answer when the app updates itself, and the start of the new version. -->
+        <receiver
+            android:name="app.podcastplayer.update.InstallAnswer"
+            android:exported="false" />
+        <receiver
+            android:name="app.podcastplayer.update.Updated"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Android Auto -->
         <meta-data

@@ -197,7 +197,10 @@ object PhoneSync {
                         toPositionMs = ev.toPositionMs, speed = ev.speed, output = AudioOutput.UNKNOWN.name, device = DEVICE,
                     )
                 }
-                if (rows.isNotEmpty()) db.events().insertAll(rows)
+                // A restored backup can have them already.
+                val have = rows.minOfOrNull { it.atMillis }?.let { db.events().since(it) }.orEmpty().map { Triple(it.episodeId, it.type, it.atMillis) }.toSet()
+                val news = rows.filter { Triple(it.episodeId, it.type, it.atMillis) !in have }
+                if (news.isNotEmpty()) db.events().insertAll(news)
                 p.edit().putLong("events_taken_at", fresh.last().atMillis).apply()
             }
 

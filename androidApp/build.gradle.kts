@@ -82,6 +82,9 @@ android {
         buildConfig = true
     }
 
+    // Updating itself is the same in the books app.
+    sourceSets["main"].kotlin.srcDir("../phoneUpdate/src")
+
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }

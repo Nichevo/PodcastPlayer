@@ -23,10 +23,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import app.podcastplayer.books.BooksApp
 import app.podcastplayer.books.BuildConfig
 import app.podcastplayer.books.data.LibraryStore
 import app.podcastplayer.books.data.Logins
 import app.podcastplayer.core.books.PhoneShelf
+import app.podcastplayer.update.UpdateSection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -58,8 +60,8 @@ fun SettingsPage(store: LibraryStore, shelf: PhoneShelf?) {
         Heading("Dropbox")
         Connect(store)
         Heading("About")
-        Text("Books ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium, color = muted)
-        Text("Titles you look up are asked of Open Library, a free catalogue. Nothing else is sent there.", style = MaterialTheme.typography.bodySmall, color = muted)
+        UpdateSection((context.applicationContext as BooksApp).updates, "Books ${BuildConfig.VERSION_NAME}")
+        Text("Titles you look up are asked of Open Library, a free catalogue. Nothing else is sent there.", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodySmall, color = muted)
     }
 }
 

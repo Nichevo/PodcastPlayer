@@ -39,6 +39,11 @@ class MainActivity : ComponentActivity() {
         setContent { BooksTheme { BooksRoot(app.store, start.value, onStarted = { start.value = null }) } }
     }
 
+    override fun onResume() {
+        super.onResume()
+        (application as BooksApp).updates.resumed()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handle(intent)

@@ -20,6 +20,7 @@ import app.podcastplayer.widget.PlayerWidgets
 import app.podcastplayer.playback.PlayerConnection
 import app.podcastplayer.music.BetweenPodcasts
 import app.podcastplayer.music.MusicStore
+import app.podcastplayer.update.AppUpdates
 
 class PodcastApp : Application() {
     /** For short app-wide jobs that shouldn't be tied to a screen. */
@@ -36,6 +37,9 @@ class PodcastApp : Application() {
     lateinit var between: BetweenPodcasts
         private set
 
+    lateinit var updates: AppUpdates
+        private set
+
     override fun onCreate() {
         super.onCreate()
         CrashLog.install(this)
@@ -44,6 +48,7 @@ class PodcastApp : Application() {
         books = BookStore(this, appScope)
         music = MusicStore(this, appScope)
         between = BetweenPodcasts(music, repository, appScope).also { it.start() }
+        updates = AppUpdates(this, appScope, Regex("""podcastplayer-(\d+)\.apk"""), possible = !BuildConfig.DEBUG)
         Downloads.schedulePeriodicSync(this)
         appScope.launch { Exports.schedule(this@PodcastApp, repository.settings.current().export) }
         repairImportedPlayedOnce()

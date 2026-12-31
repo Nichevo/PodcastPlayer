@@ -13,6 +13,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.podcastplayer.BuildConfig
 import app.podcastplayer.PodcastApp
+import app.podcastplayer.core.export.Backups
 import app.podcastplayer.core.export.EpisodePage
 import app.podcastplayer.core.export.EpisodeStateRecord
 import app.podcastplayer.core.export.ExportBuilder
@@ -136,11 +137,17 @@ class Exporter(private val context: Context, private val repo: Repository) {
         val previous = ExportManifest.parse(mf.takeIf { it.exists() }?.readText())
         // Rewriting everything still remembers which transcripts were backed up before (an empty
         // hash forces a rewrite), so ones the phone no longer has stay listed in the index.
-        val manifest = if (everything) ExportManifest(previous.files.filterKeys { TranscriptFiles.isKept(it) }.mapValues { "" }) else previous
+        val manifest = if (everything) ExportManifest(previous.files.filterKeys { TranscriptFiles.isKept(it) || Backups.isBackup(it) }.mapValues { "" }) else previous
 
         val loaded = repo.stats.load(now)
         val transcripts = if (includeTranscripts) transcriptList(loaded) else emptyList()
         val files = files(loaded, includeTranscripts, transcripts.size, now).toMutableMap()
+        // Everything needed to go on with on another phone. Not of an app with nothing in it yet.
+        val backups = PhoneBackups(context, repo)
+        if (loaded.events.isNotEmpty() || repo.db.podcasts().subscribed().isNotEmpty()) {
+            val day = java.time.LocalDate.now().toString()
+            files[Backups.path(day, backups.phone)] = ExportFile { backups.make(now).toJson() }
+        }
         if (includeTranscripts) {
             files[TranscriptFiles.INDEX] = ExportFile { TranscriptFiles.index(transcripts.map { it.path } + manifest.files.keys) }
         }
@@ -171,7 +178,7 @@ class Exporter(private val context: Context, private val repo: Repository) {
                 // Save progress now and then, so an interrupted export resumes where it stopped.
                 if (sent.size % 50 == 0) save()
             }
-            for (path in manifest.gone(files.keys)) {
+            for (path in manifest.gone(files.keys) + Backups.old(manifest.files.keys + sent.keys, backups.phone)) {
                 target.delete(path)
                 deleted += path
             }

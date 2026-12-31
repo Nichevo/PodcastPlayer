@@ -69,6 +69,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import app.podcastplayer.export.PhoneSync
+import app.podcastplayer.update.UpdateCard
+import app.podcastplayer.update.UpdateSection
 import app.podcastplayer.ui.screens.BookPlayerScreen
 import app.podcastplayer.ui.screens.BookScreen
 import app.podcastplayer.ui.screens.BooksScreen
@@ -102,6 +104,7 @@ import app.podcastplayer.core.books.BookHistory
 import app.podcastplayer.ui.screens.StatsScreen
 import app.podcastplayer.ui.screens.HistoryScreen
 import app.podcastplayer.ui.screens.RecapScreen
+import app.podcastplayer.ui.screens.RestoreScreen
 import app.podcastplayer.ui.screens.UpNextScreen
 import app.podcastplayer.ui.screens.MusicPlaces
 import app.podcastplayer.ui.screens.MusicScreen
@@ -275,6 +278,7 @@ fun AppRoot(
                             pinnedId = player.episodeId,
                             topLabel = "Play next",
                             under = if (gaps.isEmpty()) null else { id -> gaps[id.toString()]?.let { GapLine(id.toString(), it, music, vm.music) { songPlaces.between() } } },
+                            above = { UpdateCard(vm.updates, playing = player.isPlaying, after = "Your episode goes on where it was.") },
                             actions = {
                                 IconButton(onClick = { nav.navigate("history") }) { Icon(Icons.Filled.History, "Listening history") }
                                 IconButton(onClick = openSettings) { Icon(Icons.Filled.Settings, "Settings") }
@@ -594,6 +598,7 @@ fun AppRoot(
                         onSubscribe = { url -> vm.subscribe(url) { id -> nav.navigate("podcast/$id") } },
                         onImportOpml = vm::importOpml,
                         onFindGuest = { nav.navigate("guest") },
+                        onRestore = { nav.navigate("restore") { launchSingleTop = true } }.takeIf { podcasts.isEmpty() },
                     )
                 }
                 composable("settings?storage={storage}", arguments = listOf(navArgument("storage") { type = NavType.BoolType; defaultValue = false })) { entry ->
@@ -629,13 +634,23 @@ fun AppRoot(
                         onConnectDropbox = vm::connectDropbox,
                         onFinishDropbox = vm::finishDropbox,
                         onExportNow = vm::exportNow,
+                        onRestore = { nav.navigate("restore") { launchSingleTop = true } },
                         onPauseAutoDownloads = { vm.setAutoDownloadsPaused(it) },
                         onEditSwipes = { editSwipes = true },
                         rememberedVolumes = deviceVolumes.entries,
                         onForgetVolume = { vm.repo.deviceVolumes.forget(it) },
                         onForgetAllVolumes = { vm.repo.deviceVolumes.forgetAll() },
                         onShowCrashReport = { crashReport = true },
+                        version = { UpdateSection(vm.updates, "PodcastPlayer ${app.podcastplayer.BuildConfig.VERSION_NAME}", playing = player.isPlaying) },
                         onBack = { nav.popBackStack() },
+                    )
+                }
+                composable("restore") {
+                    LaunchedEffect(Unit) { vm.restore.open() }
+                    val restore by vm.restore.state.collectAsStateWithLifecycle()
+                    RestoreScreen(
+                        restore, vm.restore.phone, vm.restore::parts, vm.restore::pick, vm.restore::pick, vm.restore::restore,
+                        onOpenBackupSettings = openSettings, onBack = { nav.popBackStack() },
                     )
                 }
                 composable("audiobooks") {

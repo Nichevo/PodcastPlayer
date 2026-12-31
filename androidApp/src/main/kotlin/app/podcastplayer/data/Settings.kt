@@ -169,6 +169,37 @@ class SettingsStore(private val context: Context) {
 
     suspend fun current(): AppSettings = flow.first()
 
+    /** Every setting by its stored name, with its type in front. Without keys, sign-ins and what's only true for this phone. */
+    suspend fun backup(): Map<String, String> = context.dataStore.data.first().asMap().entries.filter { it.key.name !in NOT_IN_BACKUP }.mapNotNull { (k, v) ->
+        when (v) { is Boolean -> "b"; is Int -> "i"; is Long -> "l"; is Float -> "f"; is String -> "s"; else -> null }?.let { k.name to "$it:$v" }
+    }.toMap()
+
+    /** Takes over the settings of a [backup]; one that can't be read is left as it is here. */
+    suspend fun restore(backup: Map<String, String>) {
+        context.dataStore.edit { p ->
+            for ((name, typed) in backup) {
+                if (name in NOT_IN_BACKUP) continue
+                val v = typed.substringAfter(':')
+                when (typed.substringBefore(':')) {
+                    "b" -> v.toBooleanStrictOrNull()?.let { p[booleanPreferencesKey(name)] = it }
+                    "i" -> v.toIntOrNull()?.let { p[intPreferencesKey(name)] = it }
+                    "l" -> v.toLongOrNull()?.let { p[longPreferencesKey(name)] = it }
+                    "f" -> v.toFloatOrNull()?.let { p[floatPreferencesKey(name)] = it }
+                    "s" -> p[stringPreferencesKey(name)] = v
+                }
+            }
+            // Fails here, and changes nothing, if one isn't of the kind this version expects.
+            p.toSettings()
+        }
+    }
+
+    private companion object {
+        val NOT_IN_BACKUP = setOf(
+            K.piKey, K.piSecret, K.dropboxAppKey, K.dropboxRefresh, K.dropboxVerifier, K.exportTarget, K.exportFolderUri, K.exportFolderName,
+            K.lastExportAt, K.lastExportMessage, K.lastAudioAt, K.lastAudioMessage, K.autoPausedUntil, K.swipePlaylist,
+        ).map { it.name }.toSet()
+    }
+
     private fun Preferences.toSettings(): AppSettings {
         val d = DownloadSettings()
         return AppSettings(

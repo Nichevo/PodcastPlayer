@@ -167,6 +167,7 @@ object ExportBuilder {
         appendLine("- `stats/*.csv`: sessions, episodes, days and podcasts, for spreadsheets")
         appendLine("- `data/events.csv`: every play, pause, skip and change, as recorded")
         appendLine("- `data/subscriptions.opml`: subscriptions, for any podcast app")
+        appendLine("- `backups/`: everything the app needs to go on with on another phone (Settings, Backup & export, Restore), one file a day for a week")
         appendLine("- `data/library.json`: played, position and favourite for each episode, by feed URL and guid")
     }
 }
@@ -179,9 +180,10 @@ data class ExportManifest(val files: Map<String, String> = emptyMap()) {
 
     /**
      * What was sent before and isn't one of the export's [paths] any more, to delete. The transcript
-     * backup is never pruned: a transcript stays after its episode is gone.
+     * backup is never pruned: a transcript stays after its episode is gone. Nor are the backups of
+     * other days, see [Backups.old].
      */
-    fun gone(paths: Set<String>): List<String> = (files.keys - paths).filterNot { TranscriptFiles.isKept(it) }.sorted()
+    fun gone(paths: Set<String>): List<String> = (files.keys - paths).filterNot { TranscriptFiles.isKept(it) || Backups.isBackup(it) }.sorted()
 
     /** The manifest after sending the files in [written] (hash by path) and deleting [deleted]. */
     fun after(written: Map<String, String>, deleted: Collection<String> = emptyList()): ExportManifest =

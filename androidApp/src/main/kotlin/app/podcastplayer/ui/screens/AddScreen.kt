@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -57,6 +58,8 @@ fun AddScreen(
     onSubscribe: (String) -> Unit,
     onImportOpml: (Uri) -> Unit,
     onFindGuest: () -> Unit = {},
+    /** Only on a phone without podcasts yet. */
+    onRestore: (() -> Unit)? = null,
     onOpenPodcast: (Long) -> Unit = {},
 ) {
     var text by rememberSaveable(initialText) { mutableStateOf(initialText) }
@@ -96,6 +99,7 @@ fun AddScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp),
         )
+        if (onRestore != null) TextButton(onRestore, Modifier.padding(horizontal = 8.dp)) { Text("Coming from another phone? Restore a backup") }
         LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
             items(results, key = { it.feedUrl }) { r ->
                 val existingId = subscribed[r.feedUrl]

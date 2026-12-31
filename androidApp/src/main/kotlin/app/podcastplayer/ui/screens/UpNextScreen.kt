@@ -84,6 +84,8 @@ fun UpNextScreen(
     emptyBody: String = "Add episodes from a podcast page, or long-press several to queue them at once. Auto-add rules can fill it for you.",
     /** Goes under an episode's row: the music after it. */
     under: (@Composable (Long) -> Unit)? = null,
+    /** Goes above the list: news about the app. */
+    above: (@Composable () -> Unit)? = null,
     navigationIcon: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
 ) {
@@ -143,6 +145,7 @@ fun UpNextScreen(
                 }
             },
         )
+        above?.invoke()
         if (items.isEmpty()) {
             if (queue != null) EmptyState(emptyTitle, emptyBody)
             return
