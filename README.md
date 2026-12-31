@@ -54,9 +54,10 @@ One tab with **New**, **Shows** and **Playlists**, picked at the top. Discover, 
 ## Music
 
 - **A page of its own in the PC app, and a tab on the phone**: your music from any folders on the PC or a network drive, as playlists,
-  songs, albums, artists and genres. The table sorts by any column; genre, years, how often and when a song
-  was played, and when it was added are filters.
-- **Playlists** you make yourself, ones that fill themselves by filters, and ones from `.m3u` files.
+  songs, albums, artists and genres, the small genres inside big ones. The table sorts by any column; genre, speed (BPM),
+  years, how often and when a song was played, and when it was added are filters.
+- **Playlists** you make yourself, ones that fill themselves by filters, and ones from `.m3u` files or a Spotify list (`.csv`), which
+  also shows the songs you don't have.
 - **Music between podcasts**: when an episode ends, a few songs play and then the next episode starts. A random
   mix of what you choose or a playlist in its order, one to five songs or some minutes, after every episode or now and then.
   Up Next shows what comes, and it can be changed for one episode. Off until you switch it on.

@@ -26,12 +26,16 @@ data class Song(
     val albumId: String = id,
     /** How much louder or softer to play it, as its file says (ReplayGain), in dB. */
     val gainDb: Double? = null,
+    /** Beats a minute. */
+    val bpm: Double? = null,
 ) {
     /** What a search looks through. */
     val find: String by lazy { BookText.plain(listOf(title, artist, album, albumArtist, genres.joinToString(" "), year?.toString().orEmpty()).joinToString(" ")) }
     internal val byTitle: String by lazy { MusicText.order(title) }
     internal val byArtist: String by lazy { MusicText.order(artist) }
     internal val byAlbum: String by lazy { MusicText.order(album) }
+    /** Its genres and the big groups they're in, as the filters know them. */
+    internal val genreKeys: Set<String> by lazy { if (genres.isEmpty()) setOf(SongRule.NONE) else genres.flatMapTo(HashSet()) { listOf(Genres.plain(it), Genres.family(it).key) } }
     /** The artist it's listed under: a guest on someone's album is under the album's artist. */
     val under: String get() = albumArtist.takeIf { it.isNotBlank() && !MusicText.various(it) } ?: artist
 }
@@ -61,7 +65,7 @@ object SongBuilder {
     /** Bought with copy protection: can't be played here. */
     val LOCKED = setOf("m4p")
     /** The tags that are used, so the rest needn't be kept. */
-    val TAGS = setOf("title", "artist", "album", "album_artist", "albumartist", "album artist", "genre", "date", "year", "tyer", "originaldate", "originalyear", "track", "tracknumber", "disc", "discnumber", "compilation", "replaygain_track_gain", "r128_track_gain")
+    val TAGS = setOf("title", "artist", "album", "album_artist", "albumartist", "album artist", "genre", "date", "year", "tyer", "originaldate", "originalyear", "track", "tracknumber", "disc", "discnumber", "compilation", "replaygain_track_gain", "r128_track_gain", "bpm", "tbpm", "tbp", "tmpo")
 
     /** "03 - ", "2-03. ", "03 ". A bare number is a track only with a zero in front, or a low one: "99 Lamps" is a title. */
     private val LEAD = Regex("""^(?:(\d{1,2})[-.])?(?:(\d{1,3})\s*[-.)_]\s*|(0\d|1\d|2\d)\s+)(?=\S)""")
@@ -92,9 +96,10 @@ object SongBuilder {
         val albumId = if (album.isBlank()) id else ExportManifest.hash("album\n" + album.lowercase() + "\n" + albumArtist.lowercase().ifBlank { home.joinToString("/").ifBlank { artist }.lowercase() })
         return Song(
             id = id, title = title, artist = artist, album = album, albumArtist = albumArtist,
-            genres = tag("genre")?.split(';', '\u0000')?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinctBy { it.lowercase() }.orEmpty(),
+            genres = tag("genre")?.let(Genres::split).orEmpty(),
             year = tag("originalyear", "originaldate", "date", "year", "tyer")?.let { Regex("""\b(1[89]\d\d|20\d\d)""").find(it) }?.value?.toIntOrNull(),
             disc = disc, track = track, durationMs = durationMs, bytes = bytes, addedAt = addedAt, albumId = albumId, gainDb = gain(tags),
+            bpm = tag("bpm", "tbpm", "tbp", "tmpo")?.replace(',', '.')?.toDoubleOrNull()?.takeIf { it in Tempo.RANGE },
         )
     }
 
@@ -135,8 +140,10 @@ object Songs {
     /** "Pop-Rock" and "Pop Rock" are one genre. */
     fun genres(songs: List<Song>): List<SongGroup> =
         songs.flatMap { s -> s.genres.ifEmpty { listOf("") }.map { it to s } }.groupBy({ BookText.plain(it.first) }, { it }).values
-            .map { list -> SongGroup(list.first().first, list.map { it.second }.distinct().sortedWith(compareBy({ it.byArtist }, { it.byAlbum }, { it.disc }, { it.track }, { it.byTitle }))) }
+            .map { list -> SongGroup(list.first().first, byArtist(list.map { it.second }.distinct())) }
             .sortedWith(compareBy({ it.name.isBlank() }, { it.name.lowercase() }))
+
+    internal fun byArtist(songs: List<Song>): List<Song> = songs.sortedWith(compareBy({ it.byArtist }, { it.byAlbum }, { it.disc }, { it.track }, { it.byTitle }))
 
     private fun byAlbum(songs: List<Song>): List<Song> = songs.groupBy { it.albumId }.values.map { it.sortedWith(ALBUM_ORDER) }
         .sortedWith(compareBy({ it.first().album.isBlank() }, { -(it.first().year ?: 0) }, { it.first().byAlbum })).flatten()

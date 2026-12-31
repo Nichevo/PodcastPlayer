@@ -332,6 +332,16 @@ MP3, M4A, FLAC, OGG, Opus, WAV, WMA, AIFF, APE and WavPack. The files are only r
 - **Songs**: a click picks a song (Ctrl and Shift for more), two clicks play it and what's under it. A right click has the rest.
 - **Playlists**: made by hand, loaded from an `.m3u`, or filling themselves: tick filters on the Songs page, then *Save as a
   playlist*. Two of those are there to begin with: not heard lately, and added in the last year.
+- **A Spotify list**: save it as a `.csv` with [Exportify](https://exportify.net), then *New playlist > Import a Spotify list*. Songs are
+  matched by title and artist, however the two are written ("- 2011 Remaster", "feat."); a live version, a remix or a cover isn't
+  taken for the song. **Don't have** lists the rest: open one in Spotify, copy it or the whole list, say which of your songs it is, or
+  leave it out. Songs you add later go to their place in the playlist by themselves. A file of the same name imported again
+  updates the playlist. Nothing is asked of Spotify, and the list itself stays on this PC.
+- **Genres** come in big groups, such as Rock or Country & folk, with the genres of your files inside. "Pop, Rock" counts as both. The
+  filters have the same two layers. The files' own tags aren't changed.
+- **BPM** (beats a minute) comes from the file's tag, or from a Spotify list, or is measured in the background from the middle minute of
+  the song, about a second for each. It's a column to sort by, and *Speed* is a filter. A measured song can be counted
+  at half or twice its speed, and one without a clear beat stays empty.
 - **Between podcasts** sets the music that plays when an episode ends: a random mix from all music or some playlists (no song
   comes again until the others had a turn), or one playlist in its order, going on where it stopped; how much; and how often.
   Up Next has the songs under each episode, for the next dozen: *Others* draws again, *Choose* picks them, *None* leaves them out.
@@ -343,7 +353,7 @@ MP3, M4A, FLAC, OGG, Opus, WAV, WMA, AIFF, APE and WavPack. The files are only r
   artists, albums and genres heard most. A play counts after half a song or four minutes.
 - Space plays and pauses, the arrows jump, and Shift with an arrow is the song before or the next one.
 - Playlists and settings are in `music.json`, what was read from the files in `music-files.json`, listening by
-  day in `music-days.json`, in the app's own folder.
+  day in `music-days.json`, measured speeds in `music-bpm.json`, in the app's own folder.
 
 ### Auto-pause
 
@@ -365,7 +375,7 @@ it again after a minute without any sound. It's off until you switch it on.
 - The files go straight from the PC to the phone over the home network, as audiobooks do, while the app runs here. Lossless files,
   and kinds the phone can't play (WMA, ALAC, APE), go as AAC copies of 256 kbit/s; the copies are removed once the phone has them.
 - Playlists, songs that stay out of random mixes, plays and listening time go both ways. Music between podcasts is set on each device.
-- Through Dropbox go the list of songs (`sync/music.json.gz`: titles, artists, albums, lengths, no file names or folders),
+- Through Dropbox go the list of songs (`sync/music.json.gz`: titles, artists, albums, genres, BPM, lengths, no file names or folders),
   `sync/music-pc.json` and `sync/music-phone.json`.
 
 ### Space on the phone
