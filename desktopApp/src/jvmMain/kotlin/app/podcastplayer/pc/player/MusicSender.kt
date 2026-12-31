@@ -6,6 +6,7 @@ import app.podcastplayer.core.music.MusicFiles
 import app.podcastplayer.core.music.MusicPc
 import app.podcastplayer.core.music.MusicPhone
 import app.podcastplayer.core.music.MusicSync
+import app.podcastplayer.core.music.SentParts
 import app.podcastplayer.core.music.SentSong
 import app.podcastplayer.core.books.BookServerInfo
 import app.podcastplayer.pc.AppFiles
@@ -22,7 +23,7 @@ import kotlin.concurrent.thread
  * one (measured, and copied if they're large or of a kind the phone can't play); the phone then
  * fetches them from [BookServer] over the home network.
  */
-class MusicSender(private val music: Music, private val words: SongWords, private val server: () -> BookServerInfo?, private val soon: () -> Unit) {
+class MusicSender(private val music: Music, private val words: SongWords, private val parts: SongParts, private val server: () -> BookServerInfo?, private val soon: () -> Unit) {
     private fun copy(id: String) = File(AppFiles.musicPhone, "$id.m4a")
 
     /** What the phone gets for a song that was sent, if it's ready. */
@@ -37,8 +38,13 @@ class MusicSender(private val music: Music, private val words: SongWords, privat
     /** The words of a song that's on the phone or on its way. */
     fun lyrics(id: String): File? = words.file(id).takeIf { id in music.data.value.wanted && it.exists() }
 
+    private fun partsCopy(id: String) = File(AppFiles.musicPartsPhone, "$id.flac")
+
+    /** The parts of a song, as the phone gets them. */
+    fun parts(id: String): File? = music.data.value.sentParts[id]?.let { s -> partsCopy(id).takeIf { it.length() == s.bytes } }
+
     /** Songs are waiting to be fetched, or can have words the phone hasn't got yet. */
-    val wanted: Boolean get() = music.data.value.let { d -> d.wanted.any { it !in d.onPhone || words.state.value.known[it]?.from != null } }
+    val wanted: Boolean get() = music.data.value.let { d -> d.wanted.any { it !in d.onPhone || words.state.value.known[it]?.from != null } || d.partsWanted.any { it !in d.partsOnPhone } }
 
     // ---------- Making them ready ----------
 
@@ -51,7 +57,8 @@ class MusicSender(private val music: Music, private val words: SongWords, privat
     fun prepare() {
         if (busy) return
         val d = music.data.value
-        if (AppFiles.musicPhone.list().isNullOrEmpty() && d.wanted.all { it in d.sent || it in d.away || it in bad }) return
+        if (AppFiles.musicPhone.list().isNullOrEmpty() && d.wanted.all { it in d.sent || it in d.away || it in bad } &&
+            AppFiles.musicPartsPhone.list().isNullOrEmpty() && d.partsWanted.all { it in d.partsOnPhone || parts.file(it) == null || it in badParts }) return
         busy = true
         thread(isDaemon = true, name = "music-for-phone") {
             try { work() } catch (_: Exception) { /* Tried again with the next exchange. */ } finally { busy = false }
@@ -62,6 +69,7 @@ class MusicSender(private val music: Music, private val words: SongWords, privat
         val start = music.data.value
         // Copies that did their job.
         AppFiles.musicPhone.listFiles().orEmpty().forEach { f -> f.nameWithoutExtension.let { if (it in start.onPhone || it !in start.wanted) f.delete() } }
+        AppFiles.musicPartsPhone.listFiles().orEmpty().forEach { f -> f.name.substringBefore('.').let { if (it in start.partsOnPhone || it !in start.partsWanted) f.delete() } }
         var fresh = 0
         for (id in start.wanted) {
             val d = music.data.value
@@ -75,7 +83,35 @@ class MusicSender(private val music: Music, private val words: SongWords, privat
             music.sent(id, made)
             if (++fresh % 10 == 1) soon()
         }
+        for (id in start.partsWanted) {
+            val d = music.data.value
+            if (id !in d.partsWanted || id in d.partsOnPhone || id in badParts || parts(id) != null) continue
+            if (AppFiles.musicPartsPhone.list().orEmpty().size >= MOST_PARTS) break
+            val made = readyParts(id, parts.file(id) ?: continue)
+            if (made == null) { badParts += id; continue }
+            music.sentParts(id, made)
+            if (++fresh % 10 == 1) soon()
+        }
         if (fresh > 0) soon()
+    }
+
+    private val badParts = HashSet<String>()
+
+    /** One sound of 8 channels, which the phone's player can read, with nothing left out: kinds that leave something out spoil the parts. */
+    private fun readyParts(id: String, from: File): SentParts? {
+        val to = partsCopy(id)
+        if (!convert(File(to.path + ".part"), to, "-i", from.absolutePath, "-filter_complex", SongSplitter.JOIN, "-ar", "${SongSplitter.RATE}", "-sample_fmt", "s16", "-c:a", "flac", "-compression_level", "8", "-f", "flac")) return null
+        return SentParts(to.length())
+    }
+
+    private fun convert(part: File, to: File, vararg how: String): Boolean {
+        val p = ProcessBuilder(listOf(Ffmpeg.tool("ffmpeg"), "-nostdin", "-v", "error", "-y") + how + part.absolutePath)
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        val done = p.waitFor(5, TimeUnit.MINUTES)
+        if (!done) p.destroyForcibly()
+        if (!done || p.exitValue() != 0 || part.length() == 0L) { part.delete(); return false }
+        to.delete()
+        return part.renameTo(to)
     }
 
     private fun ready(id: String): SentSong? {
@@ -85,16 +121,11 @@ class MusicSender(private val music: Music, private val words: SongWords, privat
         val ext = from.extension.lowercase()
         if (MusicSync.asIs(ext, if (ext == "m4a" || ext == "ogg" || ext == "oga") codec(from) else null, from.length(), song.durationMs)) return SentSong(from.length(), ext, gain)
         val to = copy(id)
-        val part = File(to.path + ".part")
-        val p = ProcessBuilder(
-            Ffmpeg.tool("ffmpeg"), "-nostdin", "-v", "error", "-y", "-i", from.absolutePath, "-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1",
-            "-ac", "2", "-af", "aformat=sample_rates=44100|48000", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", "-f", "mp4", part.absolutePath,
-        ).redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
-        val done = p.waitFor(5, TimeUnit.MINUTES)
-        if (!done) p.destroyForcibly()
-        if (!done || p.exitValue() != 0 || part.length() == 0L) { part.delete(); return null }
-        to.delete()
-        if (!part.renameTo(to)) return null
+        val made = convert(
+            File(to.path + ".part"), to, "-i", from.absolutePath, "-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1",
+            "-ac", "2", "-af", "aformat=sample_rates=44100|48000", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", "-f", "mp4",
+        )
+        if (!made) return null
         return SentSong(to.length(), "m4a", gain)
     }
 
@@ -128,11 +159,12 @@ class MusicSender(private val music: Music, private val words: SongWords, privat
         }
         prepare()
         val ready = d.sent.filterKeys { it in d.wanted && (it in d.onPhone || file(it) != null) }
-        val out = MusicPc(catalogue = music.catalogue, shared = d.shared, ready = ready, server = server(), plays = d.mine, days = d.days, moved = music.moved, lyrics = words.ready(d.wanted))
+        val out = MusicPc(catalogue = music.catalogue, shared = d.shared, ready = ready, server = server(), plays = d.mine, days = d.days, moved = music.moved, lyrics = words.ready(d.wanted),
+            parts = d.sentParts.filterKeys { it in d.partsWanted && (it in d.partsOnPhone || parts(it) != null) }, split = parts.state.value.known.keys.filterTo(HashSet()) { it in d.wanted })
         if (out == lastSent) return
         dropbox.write(MusicFiles.PC, out.copy(writtenAt = System.currentTimeMillis()).toJson())
         lastSent = out
     }
 
-    private companion object { const val MOST = 100 }
+    private companion object { const val MOST = 100; /** They're large: some 14 MB a minute. */ const val MOST_PARTS = 20 }
 }

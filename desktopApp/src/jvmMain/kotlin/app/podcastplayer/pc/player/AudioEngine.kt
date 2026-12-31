@@ -2,10 +2,13 @@ package app.podcastplayer.pc.player
 
 import app.podcastplayer.core.music.EqDsp
 import app.podcastplayer.core.music.MusicEq
+import app.podcastplayer.core.music.PartsDsp
+import app.podcastplayer.core.music.PartsMix
 import app.podcastplayer.pc.Ffmpeg
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
@@ -42,6 +45,8 @@ class Follow(
     val blendMs: Int = 0,
     /** Silence in between. */
     val pauseMs: Int = 0,
+    /** Set when [source] is a file of parts: how loud each is, now. */
+    val mix: (() -> PartsMix)? = null,
 )
 
 /**
@@ -81,12 +86,15 @@ class AudioEngine(
     @Volatile private var startMs = 0L
     @Volatile private var generation = 0
     /** What else is done to the sound, given where it starts: ffmpeg filters (loudness, fades). */
+    /** Set when it's a file of parts that plays: see [Follow.mix]. */
+    @Volatile private var mix: (() -> PartsMix)? = null
     @Volatile private var filters: (Long) -> List<String> = { emptyList() }
 
     /** Loads [source] at [positionMs]; starts playing if [play]. */
     @Synchronized
-    fun load(source: String, positionMs: Long, speed: Float, play: Boolean, filters: (Long) -> List<String> = { emptyList() }) {
+    fun load(source: String, positionMs: Long, speed: Float, play: Boolean, mix: (() -> PartsMix)? = null, filters: (Long) -> List<String> = { emptyList() }) {
         stopOutput()
+        this.mix = mix
         this.filters = filters
         _state.value = AudioState(source = source, positionMs = positionMs, speed = speed, joined = _state.value.joined)
         if (play) start(positionMs)
@@ -149,7 +157,7 @@ class AudioEngine(
         if (ahead?.taken == true) start(position())
         dropAhead()
         if (next == null) return
-        val cmd = command(next.source, next.filters(0))
+        val cmd = command(next.source, next.filters(0), next.mix != null)
         val p = runCatching { ProcessBuilder(cmd).redirectError(ProcessBuilder.Redirect.DISCARD).start() }.getOrNull() ?: return
         ahead = Ahead(next, p)
     }
@@ -169,6 +177,7 @@ class AudioEngine(
         crossing = null
         ahead = null
         filters = a.follow.filters
+        mix = a.follow.mix
         startMs = 0
         baseFrame = c.startFrame
         _state.update { it.copy(source = a.follow.source, positionMs = 0, joined = it.joined + 1) }
@@ -181,10 +190,11 @@ class AudioEngine(
         startMs = fromMs
         val gen = ++generation
         _state.update { it.copy(playing = true, positionMs = fromMs, ended = false, error = null) }
-        thread = Thread({ run(src, fromMs, speed, gen) }, "audio").apply { isDaemon = true; start() }
+        val mix = mix
+        thread = Thread({ run(src, fromMs, speed, gen, mix) }, "audio").apply { isDaemon = true; start() }
     }
 
-    private fun run(src: String, fromMs: Long, speed: Float, gen: Int) {
+    private fun run(src: String, fromMs: Long, speed: Float, gen: Int, mix: (() -> PartsMix)?) {
         val stream = src.startsWith("http", ignoreCase = true)
         val web = if (stream && fromMs > NEAR_START_MS) webAudio(src) else null
         val rest = web?.from(fromMs) { gen == generation }
@@ -199,7 +209,7 @@ class AudioEngine(
                 add("-ss"); add(String.format(Locale.ROOT, "%.3f", fromMs / 1000.0))
                 add("-i"); add(web?.address ?: src)
             }
-            addAll(output(filters(fromMs) + if (speed != 1f) listOf(tempo(speed)) else emptyList()))
+            addAll(output(filters(fromMs) + if (speed != 1f) listOf(tempo(speed)) else emptyList(), mix != null))
         }
         val p = try {
             launch(cmd, rest, gen)
@@ -211,17 +221,23 @@ class AudioEngine(
         }
         if (p == null) { rest?.close(); return }
         if (rest != null) feed(rest, p)
-        pump(p, rest, gen)
+        pump(p, rest, gen, mix)
     }
 
-    private fun command(src: String, change: List<String>) = buildList {
+    private fun command(src: String, change: List<String>, parts: Boolean) = buildList {
         add(Ffmpeg.tool("ffmpeg")); add("-nostdin"); add("-hide_banner"); add("-loglevel"); add("error")
         add("-i"); add(src)
-        addAll(output(change))
+        addAll(output(change, parts))
     }
 
-    private fun output(change: List<String>) = buildList {
+    private fun output(change: List<String>, parts: Boolean) = buildList {
         add("-vn")
+        if (parts) {
+            // Not rounded yet: it's put together here, see [Together].
+            add("-filter_complex"); add((listOf(SongSplitter.JOIN) + change).joinToString(","))
+            add("-f"); add("f32le"); add("-ar"); add(RATE.toString()); add("-")
+            return@buildList
+        }
         if (change.isNotEmpty()) { add("-af"); add(change.joinToString(",")) }
         add("-f"); add("s16le"); add("-ac"); add("2"); add("-ar"); add(RATE.toString()); add("-")
     }
@@ -258,7 +274,7 @@ class AudioEngine(
         return if (speed > 2f) sqrt(speed.toDouble()).let { step(it) + "," + step(it) } else step(speed.toDouble())
     }
 
-    private fun pump(first: Process, rest: WebAudio.Rest?, gen: Int) {
+    private fun pump(first: Process, rest: WebAudio.Rest?, gen: Int, mix: (() -> PartsMix)?) {
         val format = AudioFormat(RATE.toFloat(), 16, 2, true, false)
         val l = try {
             AudioSystem.getSourceDataLine(format).apply { open(format, RATE * bufferMs / 1000 * 4); start() }
@@ -274,11 +290,12 @@ class AudioEngine(
             line = l
         }
         var p = first
+        var sound = sound(first, mix)
         var wrote = 0L
         val out = Out(l)
         try {
             while (true) {
-                val next = p.inputStream.use { input ->
+                val next = sound.use { input ->
                     var buf = ByteArray(CHUNK)
                     // A read can end part-way through a 4-byte frame: the rest is carried into the next
                     // write, since dropping it would shift every later sample (loud noise).
@@ -301,8 +318,9 @@ class AudioEngine(
                     if (gen != generation) return@use null
                     join(out, buf, have - have % 4, p, gen).also { wrote += have }
                 } ?: break
-                p = next.first
-                wrote = next.second
+                p = next.process
+                sound = next.sound
+                wrote = next.wrote
             }
             if (gen == generation) l.drain()
         } catch (_: Exception) {
@@ -338,18 +356,24 @@ class AudioEngine(
         }
     }
 
+    /** The next song: its ffmpeg, the sound that comes from it, and how much of that was written. */
+    private class Joined(val process: Process, val sound: InputStream, val wrote: Long)
+
+    private fun sound(p: Process, mix: (() -> PartsMix)?): InputStream = if (mix == null) p.inputStream else Together(p.inputStream, mix)
+
     /**
      * [p] has given all its sound; the last [size] bytes of it are in [tail]. Writes them, and what comes next behind it.
-     * Gives the ffmpeg to go on with and how much of it was written, or null when this was the end.
+     * Gives what to go on with, or null when this was the end.
      */
-    private fun join(out: Out, tail: ByteArray, size: Int, p: Process, gen: Int): Pair<Process, Long>? {
+    private fun join(out: Out, tail: ByteArray, size: Int, p: Process, gen: Int): Joined? {
         val a = synchronized(this) { ahead?.takeIf { gen == generation && crossing == null }?.also { it.taken = true } }
         // A sound that broke off isn't at its end.
         if (a == null || runCatching { !p.waitFor(5, TimeUnit.SECONDS) || p.exitValue() != 0 }.getOrDefault(true)) { out.write(tail, size); return null }
         val blend = minOf(bytes(a.follow.blendMs), size)
         out.write(tail, size - blend)
         val head = ByteArray(maxOf(blend, CHUNK))
-        val got = a.process.inputStream.readNBytes(head, 0, head.size).let { it - it % 4 }
+        val sound = sound(a.process, a.follow.mix)
+        val got = sound.readNBytes(head, 0, head.size).let { it - it % 4 }
         val both = minOf(blend, got)
         if (blend > both) out.write(tail, blend - both, size - blend)
         // It can't be played: this one ends the usual way, and then that's found out.
@@ -362,7 +386,7 @@ class AudioEngine(
         }
         if (both > 0) mix(tail, size - both, head, both)
         out.write(head, got)
-        return a.process to got.toLong()
+        return Joined(a.process, sound, got.toLong())
     }
 
     /** Fades the end of one song, from [at] in [tail], into the start of the next, in [head]. Together they stay about as loud. */
@@ -380,6 +404,31 @@ class AudioEngine(
 
     /** Whole frames for this long. */
     private fun bytes(ms: Int): Int = (ms.toLong() * RATE / 1000).toInt() * 4
+
+    /** Puts the parts of a song together as they're read: 8 channels go in, the usual 2 come out. */
+    private class Together(private val from: InputStream, private val mix: () -> PartsMix) : InputStream() {
+        private val dsp = PartsDsp(RATE)
+        private val raw = ByteArray(FRAMES * 32)
+        private val parts = FloatArray(FRAMES * 8)
+        private val both = FloatArray(FRAMES * 2)
+
+        override fun read(): Int = throw UnsupportedOperationException()
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val got = from.readNBytes(raw, 0, minOf(len / 4, FRAMES) * 32) / 32
+            if (got == 0) return if (len < 4) 0 else -1
+            ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(parts, 0, got * 8)
+            dsp.mix = mix()
+            dsp.process(parts, both, got)
+            val out = ByteBuffer.wrap(b, off, got * 4).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until got * 2) out.putShort((both[i] * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
+            return got * 4
+        }
+
+        override fun close() = from.close()
+
+        private companion object { const val FRAMES = 1024 }
+    }
 
     /** To the sound card, through the EQ. Without one the sound isn't touched. */
     private inner class Out(private val line: SourceDataLine) {

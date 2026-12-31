@@ -46,6 +46,8 @@ class MusicPlayer(
     private val scope: CoroutineScope,
     private val turn: Turn = Turn(),
     private val random: Random = Random.Default,
+    /** The file with a song's parts, if it's split. */
+    private val parts: (String) -> java.io.File? = { null },
 ) {
     private val audio = AudioEngine("song", bufferMs = 500)
     private val _now = MutableStateFlow(MusicNow())
@@ -71,7 +73,12 @@ class MusicPlayer(
     private class Pause(val before: MusicNow, val counted: Boolean, val plain: List<String>, val onSong: (String) -> Unit, val done: () -> Unit)
     private var pause: Pause? = null
 
-    private data class Behind(val id: String, val join: Join, val fadeOut: Boolean)
+    private data class Behind(val id: String, val join: Join, val fadeOut: Boolean, val parts: Boolean)
+
+    /** The song that plays comes from its parts. */
+    private var fromParts = false
+    /** How loud and how it fades, for going over to the parts halfway. */
+    private var shaped: (Long) -> List<String> = { emptyList() }
 
     init {
         scope.launch { Prefs.flow.collect { audio.eq = it.musicEq } }
@@ -176,13 +183,34 @@ class MusicPlayer(
                 starting = false
                 if (file == null || song == null) broken("Its file isn't there. Is the drive it's on connected?")
                 else {
-                    audio.load(file.path, _now.value.positionMs, 1f, go) { from -> filters(song.durationMs, from, gain, fadeIn, fadeOut) }
+                    shaped = { from -> filters(song.durationMs, from, gain, fadeIn, fadeOut) }
+                    val split = split(id)
+                    fromParts = split != null
+                    audio.load((split ?: file).path, _now.value.positionMs, 1f, go, if (split != null) mixed(id) else null, shaped)
                     wasPlaying = go
                 }
             }
             // The next one starts at once when it has been measured before.
             if (coming != null && Prefs.value.musicLevel) runCatching { music.gain(coming) }
         }
+    }
+
+    /** A song's parts, if they're there and it isn't played as it was made: then its own file sounds best. */
+    private fun split(id: String): java.io.File? = if (music.data.value.shared.mix(id).asMade) null else parts(id)
+
+    private fun mixed(id: String) = { music.data.value.shared.mix(id) }
+
+    /** A part of a song was made louder or softer, or its parts are there now. What plays from its parts hears it by itself. */
+    @Synchronized
+    fun mixChanged(id: String) {
+        catchUp()
+        val n = _now.value
+        if (n.song?.id != id || fromParts || starting || audio.state.value.source == null) return
+        val split = split(id) ?: return
+        behind = null
+        fromParts = true
+        audio.load(split.path, current(), 1f, n.playing, mixed(id), shaped)
+        wasPlaying = n.playing
     }
 
     private fun current(): Long = if (audio.state.value.source == null) _now.value.positionMs else audio.position()
@@ -333,7 +361,7 @@ class MusicPlayer(
         val next = coming(n)
         val id = next?.let(n.queue::get)
         val other = id?.let { music.data.value.byId[it] }
-        val want = other?.let { Behind(id, how(song, it, Prefs.value.musicJoin), fadeOut = pause != null && next == n.queue.lastIndex) }
+        val want = other?.let { Behind(id, how(song, it, Prefs.value.musicJoin), fadeOut = pause != null && next == n.queue.lastIndex, parts = split(id) != null) }
         if (want == audio.following) return
         if (want == null) { behind = null; audio.follow(null); return }
         if (want == behind) return
@@ -347,10 +375,12 @@ class MusicPlayer(
                 // One that isn't there is found out about when its turn comes.
                 audio.follow(
                     file?.let {
+                        val split = if (want.parts) split(id) else null
                         Follow(
-                            want, it.path, { from -> filters(other.durationMs, from, gain, fadeIn = false, want.fadeOut) },
+                            want, (split ?: it).path, { from -> filters(other.durationMs, from, gain, fadeIn = false, want.fadeOut) },
                             blendMs = if (want.join == Join.BLEND) minOf(BLEND_MS.toLong(), song.durationMs / 3, other.durationMs / 3).toInt() else 0,
                             pauseMs = if (want.join == Join.PAUSE) PAUSE_MS else 0,
+                            mix = if (split != null) mixed(id) else null,
                         )
                     },
                 )
@@ -366,6 +396,7 @@ class MusicPlayer(
         joined = s.joined
         val now = behind
         behind = null
+        fromParts = now?.parts == true
         writeDown(play = !counted)
         leaveSong()
         counted = false

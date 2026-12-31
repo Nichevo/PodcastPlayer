@@ -64,6 +64,8 @@ One tab with **New**, **Shows** and **Playlists**, picked at the top. Discover, 
 - **Playlists by beat** for a stroll, a walk or a run, and **songs you have twice**: keep the best copy and hide the others, in the PC app.
 - **Stars**, one to five, for the songs you like, on the PC and the phone. Those given on one show on the other, and the starred songs are a playlist by themselves.
 - **An EQ for music**, on each device: ready-made sounds or your own with seven sliders. Podcasts keep their own sound settings.
+- **Vocals, drums, bass and the rest** of a song, each up, down or off. The PC app splits songs in the background; on the phone it works for
+  the songs you choose.
 - **Lyrics** that move along with the song, on the PC and the phone; a line takes you to its place. They come from your files, or from
   [LRCLIB](https://lrclib.net), a free database. That can be switched off.
 - **No gaps between songs**. On the PC they can also blend into each other, or have a short pause.

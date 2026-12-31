@@ -56,6 +56,7 @@ class MusicReceiver(context: Context, params: WorkerParameters) : CoroutineWorke
                     sync()
                 }
                 lyrics(pc)
+                parts(pc, spare)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: PcLink.Stuck) {
@@ -97,6 +98,26 @@ class MusicReceiver(context: Context, params: WorkerParameters) : CoroutineWorke
                 music.part(id).delete()
             } catch (e: PcLink.Away) {
                 // Only this one isn't there yet, or not any more.
+                skip += id
+            }
+        }
+    }
+
+    /** The parts of songs, once the songs themselves are here: they're large. */
+    private suspend fun parts(pc: PcLink, spare: Long) {
+        val skip = HashSet<String>()
+        while (true) {
+            val d = music.data.value
+            val id = d.partsMissing.firstOrNull { it !in skip } ?: return
+            val s = d.partsReady.getValue(id)
+            if (StatFs(music.folder.path).availableBytes - s.bytes < spare) throw PcLink.Stuck("Not enough free space on the phone")
+            runCatching { setForeground(notice(d.byId[id]?.title ?: "Music", "Its vocals and drums, coming from the PC")) }
+            try {
+                pc.fetch(MusicFiles.parts(id), music.partsPart(id), s.bytes, wanted = { id in music.data.value.partsWanted })
+                music.partsArrived(id)
+            } catch (_: PcLink.Unwanted) {
+                music.partsPart(id).delete()
+            } catch (_: PcLink.Away) {
                 skip += id
             }
         }

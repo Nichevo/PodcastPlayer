@@ -20,6 +20,8 @@ object SongMoves {
     fun shared(s: SharedMusic, to: Map<String, String>): SharedMusic = SharedMusic(
         s.playlists.map { p -> if (p.songs.none { it in to }) p else p.copy(songs = list(p.songs, to)) }, s.gone,
         newest(s.wishes) { k -> to[k.removePrefix(SONG)]?.takeIf { k.startsWith(SONG) }?.let(MusicFiles::songKey) ?: k }, newest(s.never) { to[it] ?: it }, newest(s.stars) { to[it] ?: it },
+        if (s.mixes.keys.none { it in to }) s.mixes else s.mixes.entries.groupBy({ to[it.key] ?: it.key }, { it.value }).mapValues { (_, l) -> l.maxBy { it.at } },
+        newest(s.parts) { k -> to[k.removePrefix(SONG)]?.takeIf { k.startsWith(SONG) }?.let(MusicFiles::songKey) ?: k },
     )
 
     private fun newest(all: Map<String, app.podcastplayer.core.books.BookWish>, name: (String) -> String) =

@@ -107,6 +107,7 @@ import app.podcastplayer.core.music.ImportedList
 import app.podcastplayer.core.music.ListedSong
 import app.podcastplayer.core.music.EqPreset
 import app.podcastplayer.core.music.MusicEq
+import app.podcastplayer.core.music.MusicFiles
 import app.podcastplayer.core.music.MusicText
 import app.podcastplayer.core.music.Playlist
 import app.podcastplayer.core.music.Song
@@ -131,7 +132,7 @@ enum class MusicTab(val label: String) { PLAYLISTS("Playlists"), SONGS("Songs"),
 internal fun songs(n: Int) = "%,d %s".format(n, if (n == 1) "song" else "songs")
 
 /** What the music screens work with, and the page as it was left. */
-class MusicDesk(val music: Music, val words: SongWords, val player: MusicPlayer, val between: BetweenPodcasts, private val turn: Turn, val sender: MusicSender, val syncSoon: () -> Unit) {
+class MusicDesk(val music: Music, val words: SongWords, val parts: SongParts, val player: MusicPlayer, val between: BetweenPodcasts, private val turn: Turn, val sender: MusicSender, val syncSoon: () -> Unit) {
     /** The keys, the tray and the player bar belong to the music until something else is started. */
     val inFront: Boolean get() = player.now.value.song != null && turn.sound == Turn.Who.MUSIC
 
@@ -220,6 +221,16 @@ class MusicDesk(val music: Music, val words: SongWords, val player: MusicPlayer,
         else -> ids.filter { it !in d.wanted }.let { rest -> (if (rest.size < ids.size) "Send the other ${rest.size} to the phone" else "Send to the phone") to { send(rest, true) } }
     }
 
+    /** Sends the parts of these songs to the phone as well, or takes them off it. [keys]: the songs or the playlist it's asked for. */
+    fun partsItem(ids: List<String>, d: MusicData, keys: List<String>): Pair<String, () -> Unit>? = when {
+        !linked || ids.isEmpty() -> null
+        ids.all { it in d.partsWanted } -> "Take the parts off the phone" to { music.sendParts(keys, false); syncSoon() }
+        else -> "Vocals and drums apart on the phone" to {
+            music.sendParts(keys, true); parts.wake(); syncSoon()
+            say("The parts of ${songs(ids.size)} go to the phone, about ${ids.sumOf { d.byId[it]?.durationMs ?: 0 } / 60_000 * MB_A_MINUTE} MB") { music.sendParts(keys, false); syncSoon() }
+        }
+    }
+
     fun addTo(p: Playlist, ids: List<String>) {
         val new = ids.filter { it !in p.songs }
         music.changePlaylist(p.id) { it.with(new) }
@@ -251,6 +262,7 @@ class MusicDesk(val music: Music, val words: SongWords, val player: MusicPlayer,
             add(ContextMenuItem("Add to a playlist") { adding = ids })
             add(ContextMenuItem("Play after the current podcast") { afterPodcast(ids) })
             sendItem(ids, d)?.let { (label, act) -> add(ContextMenuItem(label, act)) }
+            partsItem(ids, d, ids.map(MusicFiles::songKey))?.let { (label, act) -> add(ContextMenuItem(label, act)) }
             addAll(starItems(ids.map { d.given[it] ?: 0 }.distinct().singleOrNull()) { star(ids, it) })
             val never = ids.all { it in d.never }
             add(ContextMenuItem(if (never) "Allow in random mixes" else "Never in random mixes") { music.setNever(ids, !never) })
@@ -808,7 +820,7 @@ private fun PickOne(d: MusicData, title: String, start: String, onClose: () -> U
 @Composable
 private fun PlaylistTile(desk: MusicDesk, d: MusicData, p: Playlist, picked: Boolean, modifier: Modifier) {
     val list = remember(p, d.byId, d.plays) { d.songs(p) }
-    Box(modifier) { ContextMenuArea(items = { playlistMenu(desk, p, list).map { (label, act) -> ContextMenuItem(label, act) } }) {
+    Box(modifier) { ContextMenuArea(items = { playlistMenu(desk, d, p, list).map { (label, act) -> ContextMenuItem(label, act) } }) {
         Column(Modifier.clip(RoundedCornerShape(12.dp)).background(if (picked) Soft else Color.Transparent).clickable { desk.playlist = p.id; desk.listOrder = null; desk.missingShown = false; desk.chosen = emptySet(); desk.queueShown = false; desk.soundShown = false; desk.lyricsShown = false }.padding(8.dp)) {
             Box {
                 Mosaic(desk.music, list, p.name, d.coversMade, Modifier.fillMaxWidth().aspectRatio(1f))
@@ -822,11 +834,12 @@ private fun PlaylistTile(desk: MusicDesk, d: MusicData, p: Playlist, picked: Boo
     } }
 }
 
-private fun playlistMenu(desk: MusicDesk, p: Playlist, list: List<Song>): List<Pair<String, () -> Unit>> = buildList {
+private fun playlistMenu(desk: MusicDesk, d: MusicData, p: Playlist, list: List<Song>): List<Pair<String, () -> Unit>> = buildList {
     val ids = list.map { it.id }
     if (ids.isNotEmpty()) {
         add("Play next" to { desk.player.playNext(ids) })
         add("Add its songs to another playlist" to { desk.adding = ids })
+        desk.partsItem(ids, d, listOf(MusicFiles.listKey(p.id)))?.let(::add)
     }
     add("Rename" to { desk.naming = Triple("Rename the playlist", p.name) { name -> desk.music.changePlaylist(p.id) { it.copy(name = name) } } })
     p.rule?.let { r ->
@@ -858,7 +871,7 @@ private fun PlaylistPane(desk: MusicDesk, d: MusicData, p: Playlist) = Pane {
     PlayRow(desk, list.map { it.id }) {
         Box {
             TextButton(onClick = { more = true }) { Text("⋯") }
-            DropdownMenu(more, onDismissRequest = { more = false }) { playlistMenu(desk, p, list).forEach { (label, act) -> DropdownMenuItem(text = { Text(label) }, onClick = { more = false; act() }) } }
+            DropdownMenu(more, onDismissRequest = { more = false }) { playlistMenu(desk, d, p, list).forEach { (label, act) -> DropdownMenuItem(text = { Text(label) }, onClick = { more = false; act() }) } }
         }
     }
     if (desk.linked) {
@@ -1028,6 +1041,8 @@ private fun SoundPane(desk: MusicDesk, prefs: PlayerPrefs) = Pane(width = 300) {
         Text("Sound", fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
         TextButton(onClick = { desk.soundShown = false }) { Text("Close") }
     }
+    val playing by desk.player.now.collectAsState()
+    playing.song?.let { PartsPanel(desk, it) }
     Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("EQ", fontWeight = FontWeight.SemiBold)
