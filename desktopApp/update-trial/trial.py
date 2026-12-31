@@ -187,15 +187,27 @@ def other_sounds():
     check("Windows tells which programs make a sound", "deaf=false" in said and "deaf=true" not in said)
 
 
-# Presses pause, next, previous and play the way the controls next to the volume do.
+# Presses pause, next, previous and play the way the controls next to the volume do. A player of Windows' own is put next
+# to the app: if Windows doesn't list that one either, this machine has no media controls to try.
 CONTROLS = r"""
+$ProgressPreference = 'SilentlyContinue'
+Get-Service NPSM* | % { "service $($_.Name) $($_.Status)" }
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $as = ([System.WindowsRuntimeSystemExtensions].GetMethods() | ? { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
 function Wait-For($op, $type) { $t = $as.MakeGenericMethod($type).Invoke($null, @($op)); [void]$t.Wait(10000); $t.Result }
 $kind = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
+$player = [Windows.Media.Playback.MediaPlayer, Windows.Media.Playback, ContentType = WindowsRuntime]::new()
+$player.CommandManager.IsEnabled = $false
+$own = $player.SystemMediaTransportControls
+$own.IsPlayEnabled = $true; $own.IsPauseEnabled = $true; $own.IsEnabled = $true
+$own.DisplayUpdater.Type = 'Music'; $own.DisplayUpdater.MusicProperties.Title = 'Windows own'; $own.DisplayUpdater.Update()
+$own.PlaybackStatus = 'Playing'
+Start-Sleep 3
 $m = Wait-For ($kind::RequestAsync()) $kind
+"manager $($m -ne $null)"
 foreach ($s in $m.GetSessions()) {
   "session $($s.SourceAppUserModelId) $($s.GetPlaybackInfo().PlaybackStatus)"
+  if ($s.SourceAppUserModelId -notmatch 'PodcastPlayer') { continue }
   foreach ($do in 'TryPauseAsync', 'TrySkipNextAsync', 'TrySkipPreviousAsync', 'TryPlayAsync') { "$do $(Wait-For ($s.$do()) ([bool]))"; Start-Sleep -Milliseconds 1500 }
 }
 """
@@ -218,7 +230,9 @@ def media_keys():
     print("The keyboard's keys " + ("arrive" if keyboard == all_four else f"don't all arrive on this machine: {keyboard}"), flush=True)
     r = subprocess.run(["powershell", "-NoProfile", "-EncodedCommand", base64.b64encode(CONTROLS.encode("utf-16-le")).decode()], capture_output=True, text=True, timeout=60)
     print(r.stdout, r.stderr[-1500:], flush=True); time.sleep(1)
-    check("the presses arrive", came()[len(keyboard):] == all_four)
+    if "manager True" in r.stdout and "session " not in r.stdout:
+        print("This machine lists no media at all, not Windows' own player either: the presses can't be tried here", flush=True)
+    else: check("the presses arrive", came()[len(keyboard):] == all_four)
     trial.kill()
 
 
