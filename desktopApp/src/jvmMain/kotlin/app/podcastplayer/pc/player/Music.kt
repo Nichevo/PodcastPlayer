@@ -99,6 +99,8 @@ data class MusicData(
     val hidden: Map<String, String> = emptyMap(),
     /** Songs that look like copies and were said not to be. */
     val apart: List<Set<String>> = emptyList(),
+    /** Songs that were taken off the list. Their files stay, and looking through the folders again doesn't bring them back. */
+    val removed: Set<String> = emptySet(),
     /** How many songs each folder gave. */
     val folders: Map<String, Int> = emptyMap(),
     /** Songs in the folders that aren't there now. */
@@ -180,6 +182,7 @@ class Music {
         val partWishes: Map<String, BookWish> = emptyMap(),
         val partsOnPhone: Set<String> = emptySet(),
         val sentParts: Map<String, SentParts> = emptyMap(),
+        val removed: Set<String> = emptySet(),
     )
 
     private val cacheFile get() = File(AppFiles.dir, "music-files.json")
@@ -223,7 +226,7 @@ class Music {
             marks = saved.marks.ifEmpty { saved.never.associateWith { BookWish(true, 1) } }, gone = saved.gone, wishes = saved.wishes, stars = saved.stars,
             onPhone = saved.onPhone, phoneBytes = saved.phoneBytes, phoneAt = saved.phoneAt, sent = saved.sent,
             between = saved.between, gap = saved.gap, hidden = saved.hidden, apart = saved.apart,
-            mixes = saved.mixes, partWishes = saved.partWishes, partsOnPhone = saved.partsOnPhone, sentParts = saved.sentParts,
+            mixes = saved.mixes, partWishes = saved.partWishes, partsOnPhone = saved.partsOnPhone, sentParts = saved.sentParts, removed = saved.removed,
             // A list whose playlist was removed was only kept for taking that back.
             imports = saved.imports.filterKeys { id -> saved.playlists.orEmpty().any { it.id == id } },
         )
@@ -353,6 +356,7 @@ class Music {
         }
         for ((was, id) in to) { speeds.remove(was)?.let { speeds[id] = it }; gains.remove(was)?.let { gains[id] = it } }
         val s = SongCopies.settle(_data.value.hidden, to, ids)
+        change { d -> if (d.removed.none { it in s.moves }) d else d.copy(removed = d.removed.mapTo(LinkedHashSet()) { s.moves[it] ?: it }) }
         // An id that's in use again is that song's own.
         move(s.moves, SongMoves.add(moved, s.moves).filterKeys { it !in ids || it in s.hidden }, s.hidden, to)
     }
@@ -407,6 +411,13 @@ class Music {
 
     fun setApart(ids: Set<String>, on: Boolean) = change { d -> d.copy(apart = if (on) d.apart + listOf(ids) else d.apart - listOf(ids).toSet()) }
 
+    /** Takes songs off the list, or puts them back. Playlists, plays and stars remember them. */
+    @Synchronized
+    fun remove(ids: Collection<String>, on: Boolean = true) {
+        change { it.copy(removed = if (on) it.removed + ids else it.removed - ids.toSet()) }
+        showAgain()
+    }
+
     private fun showAgain() = show(cache.values.filter { it.folder in folders() }, _data.value.missing)
 
     private fun show(list: Collection<Cached>, missing: List<String>) {
@@ -417,6 +428,7 @@ class Music {
         val listed = listedSpeeds(_data.value.imports)
         val all = ArrayList<SongCopy>()
         val hidden = _data.value.hidden
+        val removed = _data.value.removed
         val ids = list.mapTo(HashSet()) { it.song().id }
         // Of two copies of a song, the one that's there now.
         for (c in list.sortedBy { it.folder in missing }) {
@@ -425,6 +437,7 @@ class Music {
             if (s.id in where) continue
             where[s.id] = c.file
             all += SongCopy(s, c.file.extension.lowercase())
+            if (s.id in removed) continue
             // A hidden one comes back when the one that was kept is gone.
             if (hidden[s.id].let { it != null && it in ids }) continue
             songs[s.id] = if (s.bpm != null) s else s.copy(bpm = listed[s.id] ?: speeds[s.id]?.takeIf { it > 0 })
@@ -554,7 +567,7 @@ class Music {
             was.playlists != now.playlists || was.mine != now.mine || was.marks != now.marks || was.stars != now.stars || was.between != now.between || was.gap != now.gap ||
             was.gone != now.gone || was.wishes != now.wishes || was.onPhone != now.onPhone || was.phonePlays != now.phonePlays || was.sent != now.sent || was.phoneAt != now.phoneAt ||
             was.imports != now.imports || was.hidden != now.hidden || was.apart != now.apart ||
-            was.mixes != now.mixes || was.partWishes != now.partWishes || was.partsOnPhone != now.partsOnPhone || was.sentParts != now.sentParts
+            was.mixes != now.mixes || was.partWishes != now.partWishes || was.partsOnPhone != now.partsOnPhone || was.sentParts != now.sentParts || was.removed != now.removed
         ) save()
         fun write(f: File, days: List<MusicDay>) = runCatching { AppFiles.writeAtomic(f, SyncFiles.json.encodeToString(ListSerializer(MusicDay.serializer()), days)) }
         if (was.days != now.days) write(daysFile, now.days)
@@ -565,7 +578,7 @@ class Music {
     private fun save() {
         val d = _data.value
         val s = Saved(d.playlists.takeIf { made || it.isNotEmpty() }, d.mine, emptySet(), d.between, d.gap, HashMap(gains),
-            d.marks, d.gone, d.wishes, d.onPhone, d.phoneBytes, d.phoneAt, d.phonePlays, d.sent, catalogueSent, d.imports, moved, d.stars, d.hidden, d.apart, d.mixes, d.partWishes, d.partsOnPhone, d.sentParts)
+            d.marks, d.gone, d.wishes, d.onPhone, d.phoneBytes, d.phoneAt, d.phonePlays, d.sent, catalogueSent, d.imports, moved, d.stars, d.hidden, d.apart, d.mixes, d.partWishes, d.partsOnPhone, d.sentParts, d.removed)
         runCatching { AppFiles.writeAtomic(savedFile, SyncFiles.json.encodeToString(Saved.serializer(), s)) }
     }
 

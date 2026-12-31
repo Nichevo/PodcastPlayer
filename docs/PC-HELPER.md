@@ -359,6 +359,9 @@ MP3, M4A, FLAC, OGG, Opus, WAV, WMA, AIFF, APE and WavPack. The files are only r
 - **By beat**: *New playlist*, *By beat* makes one that fills itself with songs to stroll (90 to 110 beats a minute), walk (110 to 130) or run
   (150 to 180) to, or between two speeds of your own. It can count half and double speed too (a song at 60 fits a walk at 120), take only starred
   songs, and go from slow to fast, so each song is close to the one before.
+- **Remove from my music** in the right click of a song, an album, an artist or a genre, or with several songs picked, takes them off the list, here
+  and on the phone: old podcasts among the music, for one. The files stay, and looking through the folders again doesn't bring them back. The link
+  *Removed* above the tabs shows them and puts them back, with their stars, plays and places in playlists.
 - **Songs you have twice**: the same song from an album and a best-of, or as two files. The link above the tabs lists them, the best sounding
   copy first (lossless, then by bitrate). Hidden copies leave the lists here and on the phone; their plays, stars and places in playlists go to the one
   that stays. The files aren't touched, hidden copies can be shown again, and when the kept file goes, a hidden one takes its place. Live versions,

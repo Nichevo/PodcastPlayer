@@ -55,6 +55,27 @@ class MusicKeptTest {
     }
 
     @Test
+    fun removedSongsStayAwayUntilTheyArePutBack() {
+        known("One", "Two", "Three")
+        val m = Music()
+        val two = m.data.value.songs.first { it.title == "Two" }.id
+        val list = m.newPlaylist("Mine", listOf(two))
+        m.star(mapOf(two to 4))
+        m.remove(listOf(two))
+        fun check(d: MusicData) { assertEquals(setOf("One", "Three"), d.songs.map { it.title }.toSet()); assertEquals(emptyList(), d.songs(d.playlist(list)!!)); assertEquals(setOf(two), d.removed) }
+        check(m.data.value)
+        // Not after a new start, nor after another look through the folders, nor when the drive was off.
+        val again = Music()
+        check(again.data.value)
+        again.scan(); check(again.data.value)
+        again.remove(listOf(two), on = false)
+        assertEquals(setOf("One", "Two", "Three"), again.titles())
+        assertEquals(listOf("Two"), again.data.value.let { d -> d.songs(d.playlist(list)!!) }.map { it.title })
+        assertEquals(mapOf(two to 4), again.data.value.given)
+        assertEquals(emptySet(), Music().data.value.removed)
+    }
+
+    @Test
     fun hiddenCopiesGoToTheOneThatIsKept() {
         fun f(name: String, album: String, bytes: Int) = """{"folder":"${folder.path.replace("\\", "\\\\")}","path":"$name.mp3","bytes":$bytes,"modifiedAt":1,"durationMs":200000,"tags":{"title":"One","artist":"Orla Finch","album":"$album"},"addedAt":1}"""
         File(AppFiles.dir, "music-files.json").writeText("""{"files":[${f("a", "Second Post", 8_000_000)},${f("b", "Best of", 3_200_000)}]}""")

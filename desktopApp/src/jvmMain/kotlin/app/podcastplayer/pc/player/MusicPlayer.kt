@@ -159,6 +159,16 @@ class MusicPlayer(
         _now.value = n.copy(queue = n.queue.filterIndexed { i, _ -> i != index }, index = if (index < n.index) n.index - 1 else n.index)
     }
 
+    /** Takes songs that are still to come out of the queue. The one that's playing goes on to its end. */
+    @Synchronized
+    fun drop(ids: Set<String>) {
+        catchUp()
+        val n = _now.value
+        if (n.queue.filterIndexed { i, id -> i != n.index && id in ids }.isEmpty()) return
+        plain = plain.filter { it !in ids || it == n.queue.getOrNull(n.index) }
+        _now.value = n.copy(queue = n.queue.filterIndexed { i, id -> i == n.index || id !in ids }, index = n.index - n.queue.take(n.index).count { it in ids })
+    }
+
     /** Opens the song at [index]. What takes time (the drive, the measuring) happens beside the window. */
     private fun open(index: Int, at: Long = 0, play: Boolean = true) {
         val n = _now.value
