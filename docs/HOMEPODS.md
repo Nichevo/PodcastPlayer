@@ -8,6 +8,8 @@ What this branch adds, and what is left to do.
   `AudioEngine.kt` writes to a `SoundOut` in place of the sound card's line.
 - The app's volume (`PcVolume`) is applied in `PcOut`, and the check for a sound card that stands still (`AudioEngine.watch`) is only for
   outputs with `canStick`. HomePods have their own volume and their own errors.
+- `BothOut.kt` plays on this PC as well: the HomePods lead, and the PC follows what the sender says was heard, by playing up to 0.3 %
+  faster or slower. `pcLaterMs` in the settings is set by ear. `BothOutTest.kt` checks it with clocks that run apart.
 - `PlayOnTest.kt` runs against a pretend sender. The app itself has **not** played to a real HomePod yet.
 - The sender on its own has: a 10-second tone on one HomePod mini, and one on three together that sounded in time.
 - Untested on real HomePods: pause, jumps, speed, volume, keeping the connection between those, and long playback.

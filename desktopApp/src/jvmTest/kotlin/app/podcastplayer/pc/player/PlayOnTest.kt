@@ -160,15 +160,29 @@ class PlayOnTest {
         on.volume(0.6f)
         assertEquals(mapOf("A" to 60, "B" to 30), on.state.value.volumes)
         on.mute()
-        assertEquals(0f, on.state.value.loudest)
+        assertEquals(0f, on.state.value.loudest(1f))
         on.mute()
         assertEquals(mapOf("A" to 60, "B" to 30), on.state.value.volumes)
         until("they're told") { pretend.calls.filter { it.startsWith("volume") }.takeLast(2).toSet() == setOf("""volume {"device":"A","volume":60}""", """volume {"device":"B","volume":30}""") }
     }
 
+    @Test fun thePcsLoudnessGoesAlongWhenItPlaysToo() {
+        try {
+            PcVolume.set(0.8f)
+            on.choose(listOf("A"), withPc = true)
+            on.volume("A", 40)
+            on.volume(0.4f)
+            assertEquals(mapOf("A" to 20), on.state.value.volumes)
+            assertEquals(0.4f, PcVolume.level.value.at, 0.01f)
+            // Only this PC again: it can be picked, and is then as loud as it was made.
+            on.choose(emptyList())
+            assertFalse(on.state.value.withPc)
+        } finally { PcVolume.set(1f) }
+    }
+
     @Test fun onlyHomePodsAreFoundAndTheyAreRemembered() {
         var kept = emptyList<String>()
-        val fresh = PlayOn(homePods) { kept = it }
+        val fresh = PlayOn(homePods, remember = { kept = it })
         fresh.look()
         until("found") { kept.isNotEmpty() }
         assertEquals(listOf("A", "B"), kept)

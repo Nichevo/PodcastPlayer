@@ -15,6 +15,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,11 +44,12 @@ fun PlayOnButton(/** Only a speaker, where there's no room for its name. */ smal
     if (!on.available) return
     val s by on.state.collectAsState()
     var open by remember { mutableStateOf(false) }
-    fun pick(names: List<String>) { open = false; on.choose(names) }
+    fun pick(names: List<String>, withPc: Boolean = false) { open = false; on.choose(names, withPc) }
     Box {
         val name = when {
             s.chosen.isEmpty() -> "Play on"
             s.connecting -> "Connecting…"
+            s.withPc -> "PC + HomePods"
             s.chosen.size == 1 -> s.chosen.single()
             s.chosen.size == s.homePods.size -> "All HomePods"
             else -> "${s.chosen.size} HomePods"
@@ -58,11 +61,26 @@ fun PlayOnButton(/** Only a speaker, where there's no room for its name. */ smal
                 text = { Text((if (picked) "✓  " else "     ") + label, fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal) }, onClick = act,
             )
             item("This PC", s.chosen.isEmpty()) { pick(emptyList()) }
-            if (s.homePods.size > 1) item("All HomePods", s.chosen.size == s.homePods.size) { pick(s.homePods) }
-            s.homePods.forEach { name -> item(name, s.chosen == listOf(name)) { pick(listOf(name)) } }
+            if (s.homePods.size > 1) item("All HomePods", s.chosen.size == s.homePods.size && !s.withPc) { pick(s.homePods) }
+            if (s.homePods.isNotEmpty()) item(if (s.homePods.size > 1) "This PC and all HomePods" else "This PC and ${s.homePods.single()}", s.withPc) { pick(s.homePods, withPc = true) }
+            s.homePods.forEach { name -> item(name, s.chosen == listOf(name) && !s.withPc) { pick(listOf(name)) } }
             if (s.volumes.isNotEmpty()) Column(Modifier.width(300.dp).padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Volume, until you go back to this PC", color = Quiet, fontSize = 12.sp)
+                Text(if (s.withPc) "Volume. HomePods get their own back later." else "Volume, until you go back to this PC", color = Quiet, fontSize = 12.sp)
+                if (s.withPc) {
+                    val pc by PcVolume.level.collectAsState()
+                    Loudness("This PC", (pc.heard * 100).roundToInt()) { on.pcVolume(it / 100f) }
+                }
                 s.chosen.forEach { name -> s.volumes[name]?.let { v -> Loudness(name, v) { on.volume(name, it) } } }
+            }
+            if (s.withPc) Column(Modifier.width(300.dp).padding(horizontal = 16.dp, vertical = 6.dp)) {
+                val prefs by Prefs.flow.collectAsState()
+                Text("If you hear an echo, move this PC's sound", color = Quiet, fontSize = 12.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    fun move(by: Int) = Prefs.change { it.copy(pcLaterMs = (it.pcLaterMs + by).coerceIn(-500, 500)) }
+                    TextButton(onClick = { move(-20) }) { Text("Earlier") }
+                    Text(prefs.pcLaterMs.let { if (it == 0) "0 ms" else "${kotlin.math.abs(it)} ms ${if (it > 0) "later" else "earlier"}" }, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { move(20) }) { Text("Later") }
+                }
             }
             s.problem?.let { Text(it, color = Color(0xFFB3261E), fontSize = 12.sp, modifier = Modifier.width(300.dp).padding(horizontal = 16.dp, vertical = 4.dp)) }
             DropdownMenuItem(enabled = !s.looking, text = { Text(if (s.looking) "Looking for HomePods…" else "Look for HomePods again", color = Quiet, fontSize = 13.sp) }, onClick = { on.look() })

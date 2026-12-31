@@ -53,6 +53,8 @@ data class PlayOnState(
     val homePods: List<String> = emptyList(),
     /** What plays now; none of them is this PC. */
     val chosen: List<String> = emptyList(),
+    /** This PC plays along with them. */
+    val withPc: Boolean = false,
     val looking: Boolean = false,
     val problem: String? = null,
     /** How loud each one is, 0 to 100, as far as it's known: only while they're connected. */
@@ -60,15 +62,15 @@ data class PlayOnState(
     /** They've been picked and are being connected, which can take a while. */
     val connecting: Boolean = false,
 ) {
-    /** The loudest of them, 0 to 1: where one slider for all of them stands. Null while it isn't known. */
-    val loudest: Float? get() = volumes.filterKeys { it in chosen }.values.maxOrNull()?.let { it / 100f }
+    /** The loudest of all that play, 0 to 1: where one slider for them stands. [pc] is this PC's. Null while it isn't known. */
+    fun loudest(pc: Float): Float? = volumes.filterKeys { it in chosen }.values.maxOrNull()?.let { maxOf(it / 100f, if (withPc) pc else 0f) }
 }
 
 /**
  * What podcasts, audiobooks and music play on: this PC, or one or more HomePods. HomePods are only used once they've
  * been picked, and every start of the app begins with this PC, so nobody's music there is interrupted by surprise.
  */
-class PlayOn(private val homePods: HomePods, known: List<String> = emptyList(), private val remember: (List<String>) -> Unit = {}) {
+class PlayOn(private val homePods: HomePods, known: List<String> = emptyList(), private val remember: (List<String>) -> Unit = {}, private val laterMs: () -> Int = { 0 }, private val card: () -> SoundOut = { PcOut(500) }) {
     private val _state = MutableStateFlow(PlayOnState(homePods = known))
     val state: StateFlow<PlayOnState> = _state
     private val movers = CopyOnWriteArrayList<() -> Unit>()
@@ -96,16 +98,21 @@ class PlayOn(private val homePods: HomePods, known: List<String> = emptyList(), 
     fun open(bufferMs: Int): SoundOut {
         val on = _state.value.chosen
         if (on.isEmpty()) return PcOut(bufferMs)
-        _state.update { it.copy(connecting = it.volumes.isEmpty()) }
-        try { return homePods.open(on, _state.value.homePods) } finally { _state.update { it.copy(connecting = false) } }
+        _state.update { it.copy(connecting = it.volumes.isEmpty(), problem = null) }
+        try {
+            val pods = homePods.open(on, _state.value.homePods)
+            return if (_state.value.withPc) BothOut(pods, laterMs, { why -> _state.update { it.copy(problem = why) } }, card) else pods
+        } finally { _state.update { it.copy(connecting = false) } }
     }
 
-    /** Picks these HomePods, or this PC when there are none. */
-    fun choose(names: List<String>) {
-        if (names == _state.value.chosen) return
-        changed.clear()
+    /** Picks these HomePods, [withPc] or without it, or only this PC when there are none. */
+    fun choose(names: List<String>, withPc: Boolean = false) {
+        if (names == _state.value.chosen && withPc == _state.value.withPc) return
+        // Those that play on stay as loud as they are.
+        val same = names == _state.value.chosen
+        if (!same) changed.clear()
         balance = null
-        _state.update { it.copy(chosen = names, volumes = emptyMap(), problem = null) }
+        _state.update { it.copy(chosen = names, withPc = withPc && names.isNotEmpty(), volumes = if (same) it.volumes else emptyMap(), problem = null) }
         movers.forEach { it() }
         // After the players: they have let go of the HomePods by now.
         if (names.isEmpty()) homePods.release()
@@ -116,17 +123,22 @@ class PlayOn(private val homePods: HomePods, known: List<String> = emptyList(), 
         set(name, to)
     }
 
+    /** This PC's own, while it plays along. */
+    fun pcVolume(to: Float) { balance = null; PcVolume.set(to) }
+
     /** All that play, 0 to 1: the loudest one gets there, and the others keep their share of it. */
     fun volume(to: Float) {
         val s = _state.value
-        val top = s.loudest ?: return
-        val share = balance ?: s.chosen.associateWith { n -> if (top == 0f) 1f else s.volumes[n]?.let { it / 100f / top } ?: 1f }.also { balance = it }
-        share.forEach { (n, part) -> set(n, (to.coerceIn(0f, 1f) * part * 100).roundToInt()) }
+        val pc = PcVolume.level.value.heard
+        val top = s.loudest(pc) ?: return
+        val now = s.chosen.associateWith { s.volumes[it]?.let { v -> v / 100f } ?: top } + if (s.withPc) mapOf(PC to pc) else emptyMap()
+        val share = balance ?: now.mapValues { (_, v) -> if (top == 0f) 1f else v / top }.also { balance = it }
+        share.forEach { (n, part) -> (to.coerceIn(0f, 1f) * part).let { if (n == PC) PcVolume.set(it) else set(n, (it * 100).roundToInt()) } }
     }
 
     /** Silence, or as loud as before it. */
     fun mute() {
-        val now = _state.value.loudest ?: return
+        val now = _state.value.loudest(PcVolume.level.value.heard) ?: return
         if (now > 0f) { beforeMute = now; volume(0f) } else volume(if (beforeMute > 0f) beforeMute else 0.2f)
     }
 
@@ -161,8 +173,9 @@ class PlayOn(private val homePods: HomePods, known: List<String> = emptyList(), 
 
     companion object {
         private const val SETTLE_NS = 1_500_000_000L
+        private const val PC = ""
 
         /** The app's own. */
-        val app: PlayOn by lazy { PlayOn(HomePods(), Prefs.value.homePods) { found -> Prefs.change { it.copy(homePods = found) } } }
+        val app: PlayOn by lazy { PlayOn(HomePods(), Prefs.value.homePods, { found -> Prefs.change { it.copy(homePods = found) } }, { Prefs.value.pcLaterMs }) }
     }
 }

@@ -276,7 +276,8 @@ seconds after a pause or an Up Next change. Either works alone when the other is
 
 ### On HomePods
 
-**Play on** in the player bar moves podcasts, audiobooks and music to all your HomePods together, or to one of them, and back to this PC.
+**Play on** in the player bar moves podcasts, audiobooks and music to all your HomePods together, to one of them, or to all of them and this PC,
+and back to this PC. When the PC plays along it keeps itself in time with them; if you still hear an echo, the menu moves its sound earlier or later.
 Speed, ad skipping and the EQ work as usual. Starting, jumping and changing speed take about two seconds, which is how long AirPlay waits.
 Each one's volume can be changed there; they get their own back afterwards. The volume slider in the player bar and the
 mini player moves all that play together, once they're connected; this PC's own volume stays as it was. HomePods are only used once you pick them, and the app always

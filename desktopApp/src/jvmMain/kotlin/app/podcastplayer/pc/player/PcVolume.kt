@@ -84,8 +84,8 @@ fun VolumeControl(modifier: Modifier = Modifier, on: PlayOn = PlayOn.app) {
     val away by on.state.collectAsState()
     // While HomePods play it's their own loudness, once that's known; the PC's stays as it is.
     val pods = away.chosen.isNotEmpty()
-    val now = if (pods) PcVolume.Level(away.loudest ?: 0f) else pc
-    val ready = !pods || away.loudest != null
+    val now = if (pods) PcVolume.Level(away.loudest(pc.heard) ?: 0f) else pc
+    val ready = !pods || away.loudest(pc.heard) != null
     val color = if (ready) Accent else Rail
     fun set(to: Float) = if (pods) on.volume(to) else PcVolume.set(to)
     fun mute() = if (pods) on.mute() else PcVolume.mute()
