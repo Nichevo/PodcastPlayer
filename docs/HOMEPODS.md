@@ -21,8 +21,8 @@ What this branch adds, and what is left to do.
 
 ## The sender
 
-A separate Rust program, version 0.1.0, built on MIT-licensed code. Its source is a local git repository on the PC,
-`D:\HomeSensors\homepod-sender`, not on GitHub. The program is `target\release\homepod-sender.exe` there (SHA-256
+A separate Rust program, version 0.1.0, built on MIT-licensed code. Its source is in a git repository of its own that isn't
+on GitHub yet. The program is `target\release\homepod-sender.exe` there (SHA-256
 `21042220e199a29927f386b140f0feccfcd054c60d16b98a91443dab7209dd1d`). Ship the files in its `licenses` folder with it.
 It isn't in the app's download yet. The app looks in its `tools` folder, then in `homepod-sender` next to the app.
 From a new place, Windows Firewall will probably ask again; private networks are enough.
