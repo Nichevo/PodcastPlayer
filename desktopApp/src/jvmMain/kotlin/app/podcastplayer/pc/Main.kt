@@ -97,7 +97,10 @@ import app.podcastplayer.pc.player.LyricsSettings
 import app.podcastplayer.pc.player.PartsSettings
 import app.podcastplayer.pc.player.SongParts
 import app.podcastplayer.pc.player.SplitApart
+import app.podcastplayer.pc.player.SongFame
+import app.podcastplayer.pc.player.SongSample
 import app.podcastplayer.pc.player.SongWords
+import app.podcastplayer.pc.player.FameSettings
 import app.podcastplayer.pc.player.BetweenPodcasts
 import app.podcastplayer.pc.player.Music
 import app.podcastplayer.pc.player.MusicDesk
@@ -190,22 +193,24 @@ private fun runApp() = application {
         val parts = SongParts(music)
         val musicPlayer = MusicPlayer(music, scope, turn, parts = parts::file)
         val words = SongWords(music)
-        music.scanned = { words.looked(); parts.looked() }
+        val fame = SongFame(music) { syncRef[0]?.soon() }
+        music.scanned = { words.looked(); parts.looked(); fame.wake() }
         music.renamed = { words.moved(it); parts.moved(it) }
         parts.playing = { musicPlayer.now.value.song?.id }
         parts.ready = { musicPlayer.mixChanged(it); syncRef[0]?.soon() }
         parts.start()
+        fame.start()
         words.playing = { musicPlayer.now.value.song?.id }
         words.start()
         music.rescan { syncRef[0]?.soon() }
         music.watchFolders()
-        val sender = MusicSender(music, words, parts, desk.server::info) { syncRef[0]?.soon() }
+        val sender = MusicSender(music, words, parts, fame, desk.server::info) { syncRef[0]?.soon() }
         desk.server.songs = sender::file
         desk.server.pictures = sender::picture
         desk.server.lyrics = sender::lyrics
         desk.server.parts = sender::parts
         desk.server.songsWanted = { sender.wanted }
-        MusicDesk(music, words, parts, musicPlayer, BetweenPodcasts(music, musicPlayer, library, player, scope).also { it.start() }, turn, sender) { syncRef[0]?.soon() }
+        MusicDesk(music, words, parts, fame, musicPlayer, BetweenPodcasts(music, musicPlayer, library, player, scope).also { it.start() }, turn, sender, SongSample(turn, scope)) { syncRef[0]?.soon() }
     }
     val auto = remember {
         AutoPause(
@@ -469,6 +474,7 @@ private fun SettingsScreen(engine: Engine, ui: HelperUi, youtube: YouTube, updat
         }
         Section("Auto-pause") { AutoPauseSettings(auto) }
         Section("Vocals and drums") { PartsSettings(songs) }
+        Section("Popularity and suggestions") { FameSettings(songs) }
         Section("Lyrics") { LyricsSettings(songs) }
         Section("Lists") {
             Row(verticalAlignment = Alignment.CenterVertically) {

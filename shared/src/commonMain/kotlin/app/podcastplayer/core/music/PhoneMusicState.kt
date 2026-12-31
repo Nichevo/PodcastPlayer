@@ -69,6 +69,8 @@ data class PhoneMusicState(
     /** The parts the PC has for the songs here (see [MusicPc.parts] and [MusicPc.split]). */
     val parts: Map<String, SentParts> = emptyMap(),
     val split: Set<String> = emptySet(),
+    /** Songs that aren't in the music, as the PC suggests them. */
+    val news: List<NewSong> = emptyList(),
 ) {
     fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)
 

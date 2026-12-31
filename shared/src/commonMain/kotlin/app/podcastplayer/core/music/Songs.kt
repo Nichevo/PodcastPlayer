@@ -29,7 +29,12 @@ data class Song(
     val gainDb: Double? = null,
     /** Beats a minute. */
     val bpm: Double? = null,
+    /** How many people on ListenBrainz played it, and its place among its artist's songs there: 1 is the most played. Null when that isn't known. */
+    val listeners: Int? = null,
+    val rank: Int? = null,
 ) {
+    /** 1 to 100; null for a song nobody there has played. */
+    val popularity: Int? get() = Popularity.of(listeners)
     /** What a search looks through. */
     val find: String by lazy { BookText.plain(listOf(title, artist, album, albumArtist, genres.joinToString(" "), year?.toString().orEmpty()).joinToString(" ")) }
     internal val byTitle: String by lazy { MusicText.order(title) }

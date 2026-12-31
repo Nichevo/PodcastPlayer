@@ -10,11 +10,11 @@ import java.util.concurrent.CopyOnWriteArrayList
  * The others are told from another thread, so two players never wait for each other.
  */
 class Turn(private val scope: CoroutineScope? = null) {
-    enum class Who { PODCAST, BOOK, MUSIC, VIDEO }
+    enum class Who { PODCAST, BOOK, MUSIC, VIDEO, /** Half a minute of a song you don't have. */ SAMPLE }
 
     @Volatile var holder: Who? = null
         private set
-    /** Who played last, apart from videos: the player bar, the keys and the tray belong to it. */
+    /** Who played last, apart from videos and samples: the player bar, the keys and the tray belong to it. */
     @Volatile var sound: Who? = null
         private set
     private val others = CopyOnWriteArrayList<() -> Unit>()
@@ -23,7 +23,7 @@ class Turn(private val scope: CoroutineScope? = null) {
     fun onChange(pause: () -> Unit) { others += pause }
 
     fun take(who: Who) {
-        if (who != Who.VIDEO) sound = who
+        if (who != Who.VIDEO && who != Who.SAMPLE) sound = who
         if (holder == who) return
         holder = who
         for (o in others) scope?.launch(Dispatchers.IO) { o() } ?: o()

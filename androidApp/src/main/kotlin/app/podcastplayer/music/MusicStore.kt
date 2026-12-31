@@ -7,9 +7,11 @@ import androidx.media3.common.MediaMetadata
 import app.podcastplayer.core.books.BookServerInfo
 import app.podcastplayer.core.books.BookWish
 import app.podcastplayer.core.music.Between
+import app.podcastplayer.core.music.ForYou
 import app.podcastplayer.core.music.GapState
 import app.podcastplayer.core.music.Lyrics
 import app.podcastplayer.core.music.MusicCatalogue
+import app.podcastplayer.core.music.NewSong
 import app.podcastplayer.core.music.MusicDay
 import app.podcastplayer.core.music.MusicDays
 import app.podcastplayer.core.music.MusicEq
@@ -79,6 +81,8 @@ data class PhoneMusic(
     val parts: Map<String, File> = emptyMap(),
     val partsReady: Map<String, SentParts> = emptyMap(),
     val split: Set<String> = emptySet(),
+    /** Songs that aren't in the music, as the PC suggests them. */
+    val news: List<NewSong> = emptyList(),
 ) {
     val byId: Map<String, Song> by lazy { songs.associateBy { it.id } }
     val have: Set<String> get() = files.keys
@@ -86,6 +90,10 @@ data class PhoneMusic(
     val here: List<Song> by lazy { songs.filter { it.id in files } }
     val plays: Map<String, SongPlays> by lazy { shared.withStars(MusicSync.plays(mine, pcPlays)) }
     val never: Set<String> by lazy { shared.never.filterValues { it.onPhone }.keys }
+    /** The songs to suggest now: nothing was said of them yet. */
+    val suggested: List<NewSong> by lazy { news.filter { shared.wants[it.key]?.want == null } }
+    /** Picks mixes from the songs that are here, by all that's known of your music. */
+    fun forYou(now: Long, day: Long) = ForYou(songs, plays, never, now, day)
     /** The songs with stars: how many each has. */
     val given: Map<String, Int> get() = shared.given
     val playlists: List<Playlist> get() = shared.playlists
@@ -137,7 +145,7 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
                 val parts = partsDir.listFiles().orEmpty().filter { !it.name.endsWith(PART) }.associateBy { it.nameWithoutExtension }
                 _data.value = PhoneMusic(
                     loaded = true, songs = list.songs, covers = list.covers, shared = s.shared, files = files, usedBytes = (files.values + parts.values).sumOf { it.length() }, ready = s.ready,
-                    parts = parts, partsReady = s.parts, split = s.split,
+                    parts = parts, partsReady = s.parts, split = s.split, news = s.news,
                     mine = s.mine, pcPlays = s.pcPlays, days = s.days, pcDays = s.pcDays, between = s.between, gap = s.gap, queue = s.queue, pcAt = s.pcAt, eq = s.eq,
                     lyrics = lyricsDir.list().orEmpty().filter { it.endsWith(LYRICS) }.associate { it.substringBefore('-') to it.substringAfter('-').removeSuffix(LYRICS) }, lyricsReady = s.lyrics,
                 )
@@ -243,7 +251,7 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
             synchronized(saveTurn) {
                 val d = _data.value
                 if (!d.loaded) return@launch
-                write(savedFile, PhoneMusicState(d.shared, d.ready, d.mine, d.pcPlays, d.days, d.pcDays, d.between, d.gap, d.queue, d.pcAt, catalogue, server, d.eq, d.lyricsReady, d.partsReady, d.split).toJson())
+                write(savedFile, PhoneMusicState(d.shared, d.ready, d.mine, d.pcPlays, d.days, d.pcDays, d.between, d.gap, d.queue, d.pcAt, catalogue, server, d.eq, d.lyricsReady, d.partsReady, d.split, d.news).toJson())
             }
         }
     }
@@ -288,6 +296,9 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
     fun setNever(ids: Collection<String>, never: Boolean) = change { d -> d.copy(shared = d.shared.copy(never = d.shared.never + ids.associateWith { BookWish(never, System.currentTimeMillis()) })) }
 
     fun star(ids: Collection<String>, stars: Int) = change { d -> d.copy(shared = d.shared.star(ids.associateWith { stars }, System.currentTimeMillis())) }
+
+    /** A song that isn't in the music: it's wanted, or it needn't be suggested again. Null takes that back. */
+    fun want(s: NewSong, want: Boolean?) = change { d -> d.copy(shared = d.shared.want(s, want, System.currentTimeMillis())) }
 
     fun setEq(block: (MusicEq) -> MusicEq) = change { it.copy(eq = block(it.eq)) }
 
@@ -406,7 +417,7 @@ class MusicStore(private val context: Context, private val scope: CoroutineScope
                 server = pc.server
                 change {
                     it.copy(
-                        shared = it.shared.with(pc.shared), ready = pc.ready, lyricsReady = pc.lyrics, partsReady = pc.parts, split = pc.split, pcAt = pc.writtenAt,
+                        shared = it.shared.with(pc.shared), ready = pc.ready, lyricsReady = pc.lyrics, partsReady = pc.parts, split = pc.split, news = pc.news, pcAt = pc.writtenAt,
                         pcPlays = MusicSync.keepPlays(it.pcPlays, pc.plays), pcDays = MusicSync.keepDays(it.pcDays, pc.days),
                     )
                 }
