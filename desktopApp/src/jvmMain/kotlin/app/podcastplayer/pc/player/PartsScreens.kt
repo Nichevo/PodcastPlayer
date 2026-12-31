@@ -118,7 +118,7 @@ private fun NotSplit(desk: MusicDesk, song: Song, state: PartsState) = Column(Mo
             state.now == song.id -> state.step ?: "Splitting this song, ${(state.far * 100).toInt()}%"
             song.id in state.failed -> "This song couldn't be split."
             state.problem != null && coming -> state.problem
-            coming -> "This song is split next. It takes a minute or two."
+            coming -> "This song is split next. It takes two or three minutes."
             else -> "This song isn't split yet."
         },
         fontSize = 13.sp,
@@ -138,19 +138,25 @@ internal fun PartsSettings(desk: MusicDesk) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("Split my music into parts", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            Text(if (prefs.songParts) "All songs up to 12 minutes, one by one in the background" else "Off: only songs you ask for", color = Quiet, fontSize = 13.sp)
+            Text(if (prefs.songParts) "One by one in the background, songs up to 12 minutes" else "Off: only songs you ask for", color = Quiet, fontSize = 13.sp)
         }
         Switch(prefs.songParts, onCheckedChange = { on -> Prefs.change { it.copy(songParts = on) }; desk.parts.wake() })
+    }
+    if (prefs.songParts) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Pill("Songs I play, star or put in a playlist", !prefs.songPartsAll) { Prefs.change { it.copy(songPartsAll = false) }; desk.parts.wake() }
+        Pill("All my music", prefs.songPartsAll) { Prefs.change { it.copy(songPartsAll = true) }; desk.parts.wake() }
     }
     if (d.songs.isNotEmpty()) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Soft).padding(14.dp)) {
         val have = remember(state.known, d.byId) { state.known.filterKeys { it in d.byId } }
         val gb = have.values.sumOf { it.bytes } / 1e9
-        val minutes = remember(d.songs) { d.songs.filter(desk.parts::usual).sumOf { it.durationMs } / 60_000.0 }
-        Text("%,d of %,d songs are split".format(have.size, d.songs.size), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-        LinearProgressIndicator(progress = { have.size.toFloat() / d.songs.size }, color = Accent, trackColor = Color(0xFFDAD6F0), gapSize = 0.dp, drawStopIndicator = {}, modifier = Modifier.padding(vertical = 8.dp).fillMaxWidth())
+        val target = remember(d.songs, d.favourites, prefs.songPartsAll) { desk.parts.target(d) }
+        val done = target.count { it.id in have }
+        val minutes = target.sumOf { it.durationMs } / 60_000.0
+        Text(if (target.isEmpty()) "%,d songs are split".format(have.size) else "%,d of %,d songs are split".format(done, target.size), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+        LinearProgressIndicator(progress = { if (target.isEmpty()) 0f else done.toFloat() / target.size }, color = Accent, trackColor = Color(0xFFDAD6F0), gapSize = 0.dp, drawStopIndicator = {}, modifier = Modifier.padding(vertical = 8.dp).fillMaxWidth())
         Text(state.problem ?: state.step ?: state.now?.let { id -> "Splitting \"${d.byId[id]?.title.orEmpty()}\", ${(state.far * 100).toInt()}%" } ?: "Nothing to split now", color = Quiet, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         // 3 MB a minute, at 384 kbit a second.
-        Text("The parts take %.1f GB. All your music would take about %.0f GB.".format(gb, (minutes * 2.9 / 1000).coerceAtLeast(1.0)), color = Quiet, fontSize = 13.sp)
+        Text("The parts take %.1f GB, and about %.0f GB when it's done. A song takes two or three minutes.".format(gb, (minutes * 2.9 / 1000).coerceAtLeast(1.0)), color = Quiet, fontSize = 13.sp)
         if (have.isNotEmpty() && !prefs.songParts) TextButton(onClick = { if (sure) desk.parts.removeAll(); sure = !sure }) { Text(if (sure) "Really delete the parts? Your songs stay" else "Delete the parts") }
     }
     Text("Then you can turn vocals or drums up, down or off, under Sound in the player bar. The first time, it fetches a free model of 165 MB. Your music stays on the PC.", color = Quiet, fontSize = 13.sp)

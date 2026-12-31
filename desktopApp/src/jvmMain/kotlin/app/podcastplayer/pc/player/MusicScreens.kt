@@ -405,15 +405,6 @@ fun MusicPage(desk: MusicDesk) {
                 fun show(starred: Boolean) = Prefs.change { p -> p.copy(musicView = p.musicView.let { it.copy(picked = if (starred) it.picked + (SongFacet.STARRED to setOf(SongRule.STARRED)) else it.picked - SongFacet.STARRED) }) }
                 Pill("All", !only) { show(false) }
                 Pill("★ Starred ${"%,d".format(d.starred.count { it in d.byId })}", only) { show(true) }
-                // With how many: any of the ones that are on.
-                if (only) (5 downTo 1).forEach { n ->
-                    val on = rule.picked[SongFacet.STARRED].orEmpty()
-                    val count = remember(d.given, d.byId) { d.given.count { it.value == n && it.key in d.byId } }
-                    if (count > 0 || "$n" in on) Pill("★".repeat(n) + " ${"%,d".format(count)}", "$n" in on) {
-                        val now = (if ("$n" in on) on - "$n" else on + "$n") - SongRule.STARRED
-                        Prefs.change { p -> p.copy(musicView = p.musicView.copy(picked = p.musicView.picked + (SongFacet.STARRED to now.ifEmpty { setOf(SongRule.STARRED) }))) }
-                    }
-                }
             }
             // A search on the playlists looks through all the music: a playlist is found by its songs, not kept from them.
             val found = desk.query.isNotBlank()
@@ -1129,9 +1120,9 @@ private fun SongFilters(desk: MusicDesk, d: MusicData, rule: SongRule, nowMs: Lo
         Text("Filters", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         if (rule.filtering || rule.limit != null) Text("Clear all", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.clickable { change(rule.copy(picked = emptyMap(), limit = null)); desk.query = "" })
     }
-    options.forEach { (f, list) ->
-        // The stars have their own place above the songs.
-        if (list.isEmpty() || f == SongFacet.STARRED) return@forEach
+    // The stars first: they're what one looks for most.
+    options.entries.sortedBy { it.key != SongFacet.STARRED }.forEach { (f, list) ->
+        if (list.isEmpty()) return@forEach
         Text(f.label, color = Indigo, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
         val inside = list.filter { it.under != null }.groupBy { it.under }
         val tops = list.filter { it.under == null }
@@ -1362,6 +1353,7 @@ fun MusicBar(desk: MusicDesk, now: MusicNow, auto: AutoPause, onSound: () -> Uni
         BarChoice("Sound", desk.soundShown, onSound)
         BarChoice("Lyrics", desk.lyricsShown, onLyrics)
         BarChoice("Queue", desk.queueShown, onQueue)
+        VolumeControl()
         MiniButton()
         if (!between) TextButton(onClick = { player.close() }) { Text("✕") }
     }

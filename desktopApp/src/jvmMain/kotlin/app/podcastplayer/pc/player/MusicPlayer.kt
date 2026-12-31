@@ -8,6 +8,7 @@ import app.podcastplayer.core.music.Gaps
 import app.podcastplayer.core.music.Playlist
 import app.podcastplayer.core.music.Song
 import app.podcastplayer.core.sync.SyncEpisode
+import app.podcastplayer.pc.AppFiles
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -49,7 +50,7 @@ class MusicPlayer(
     /** The file with a song's parts, if it's split. */
     private val parts: (String) -> java.io.File? = { null },
 ) {
-    private val audio = AudioEngine("song", bufferMs = 500)
+    private val audio = AudioEngine("song")
     private val _now = MutableStateFlow(MusicNow())
     val now: StateFlow<MusicNow> = _now
     /** The queue as it was before shuffling. */
@@ -75,6 +76,9 @@ class MusicPlayer(
 
     private data class Behind(val id: String, val join: Join, val fadeOut: Boolean, val parts: Boolean)
 
+    /** When play was pressed, until it's heard; and when the file and its loudness were there. */
+    private var pressedAt = 0L
+    private var readyAt = 0L
     /** The song that plays comes from its parts. */
     private var fromParts = false
     /** How loud and how it fades, for going over to the parts halfway. */
@@ -163,6 +167,7 @@ class MusicPlayer(
         writeDown()
         audio.close()
         val mine = ++opening
+        pressedAt = if (play) System.nanoTime() else 0
         behind = null
         starting = play
         // Going on halfway: it counts as played once, whether that was before or is still to come.
@@ -181,6 +186,7 @@ class MusicPlayer(
                 if (mine != opening) return@launch
                 val go = starting
                 starting = false
+                readyAt = System.nanoTime()
                 if (file == null || song == null) broken("Its file isn't there. Is the drive it's on connected?")
                 else {
                     shaped = { from -> filters(song.durationMs, from, gain, fadeIn, fadeOut) }
@@ -443,6 +449,15 @@ class MusicPlayer(
         else { audio.close(); _now.value = n.copy(playing = false, error = why) }
     }
 
+    /** A slow start is written down, with what took the time. */
+    private fun heard() {
+        if (pressedAt == 0L) return
+        val all = (System.nanoTime() - pressedAt) / 1_000_000
+        val before = (readyAt - pressedAt) / 1_000_000
+        pressedAt = 0
+        if (all > 1_500) scope.launch(Dispatchers.IO) { runCatching { AppFiles.logFile.appendText("${java.time.Instant.now()} A song took $all ms to start, $before ms of it to find and measure it\n") } }
+    }
+
     private fun publish() {
         val s = audio.state.value
         _now.value = _now.value.copy(playing = s.playing || starting, positionMs = current())
@@ -455,7 +470,7 @@ class MusicPlayer(
         if (n.song == null || starting) return
         val s = audio.state.value
         if (s.source == null) return
-        if (s.playing) { if (current() > n.positionMs) failed = 0; count(); publish(); lineUp(); return }
+        if (s.playing) { if (current() > n.positionMs) { failed = 0; heard() }; count(); publish(); lineUp(); return }
         if (!wasPlaying) return
         wasPlaying = false
         when {
@@ -464,6 +479,7 @@ class MusicPlayer(
                 leaveSong()
                 if (n.repeat == Repeat.ONE && pause == null) open(n.index) else forward(byHand = false)
             }
+            s.noSound -> { writeDown(); _now.value = n.copy(playing = false, positionMs = s.positionMs, error = s.error) }
             s.error != null -> broken(s.error)
             else -> publish()
         }

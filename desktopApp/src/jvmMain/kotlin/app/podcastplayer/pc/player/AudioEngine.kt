@@ -4,6 +4,7 @@ import app.podcastplayer.core.music.EqDsp
 import app.podcastplayer.core.music.MusicEq
 import app.podcastplayer.core.music.PartsDsp
 import app.podcastplayer.core.music.PartsMix
+import app.podcastplayer.pc.AppFiles
 import app.podcastplayer.pc.Ffmpeg
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,6 +17,7 @@ import java.util.concurrent.TimeUnit
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.SourceDataLine
+import kotlin.concurrent.thread
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -31,6 +33,8 @@ data class AudioState(
     /** True once the end was reached. */
     val ended: Boolean = false,
     val error: String? = null,
+    /** The sound card is the trouble, not what is played: another song would do no better. */
+    val noSound: Boolean = false,
     /** Goes up each time what was put behind it with [AudioEngine.follow] took over. */
     val joined: Int = 0,
 )
@@ -59,8 +63,8 @@ class Follow(
 class AudioEngine(
     /** What is played, in what it says when that fails. */
     private val what: String = "episode",
-    /** How much sound waits at the sound card. Less makes the EQ quicker to hear. */
-    private val bufferMs: Int = 1_000,
+    /** How much sound waits at the sound card. Less makes the volume and the EQ quicker to hear. */
+    private val bufferMs: Int = 500,
 ) {
     private val _state = MutableStateFlow(AudioState())
     val state: StateFlow<AudioState> = _state
@@ -85,6 +89,8 @@ class AudioEngine(
     @Volatile private var line: SourceDataLine? = null
     @Volatile private var startMs = 0L
     @Volatile private var generation = 0
+    /** How often in a row the sound card was opened again because it stood still. */
+    private var reopened = 0
     /** What else is done to the sound, given where it starts: ffmpeg filters (loudness, fades). */
     /** Set when it's a file of parts that plays: see [Follow.mix]. */
     @Volatile private var mix: (() -> PartsMix)? = null
@@ -189,7 +195,7 @@ class AudioEngine(
         val speed = _state.value.speed
         startMs = fromMs
         val gen = ++generation
-        _state.update { it.copy(playing = true, positionMs = fromMs, ended = false, error = null) }
+        _state.update { it.copy(playing = true, positionMs = fromMs, ended = false, error = null, noSound = false) }
         val mix = mix
         thread = Thread({ run(src, fromMs, speed, gen, mix) }, "audio").apply { isDaemon = true; start() }
     }
@@ -279,7 +285,7 @@ class AudioEngine(
         val l = try {
             AudioSystem.getSourceDataLine(format).apply { open(format, RATE * bufferMs / 1000 * 4); start() }
         } catch (e: Exception) {
-            if (gen == generation) _state.update { it.copy(playing = false, error = "No sound output: ${e.message}") }
+            if (gen == generation) _state.update { it.copy(playing = false, error = "No sound output: ${e.message}", noSound = true) }
             first.destroy()
             return
         }
@@ -293,6 +299,7 @@ class AudioEngine(
         var sound = sound(first, mix)
         var wrote = 0L
         val out = Out(l)
+        thread(isDaemon = true, name = "audio watch") { watch(l, out, gen) }
         try {
             while (true) {
                 val next = sound.use { input ->
@@ -355,6 +362,44 @@ class AudioEngine(
             }
         }
     }
+
+    /**
+     * A sound card can stop taking sound without saying so, for one when a headset leaves for a moment: then it stays
+     * at the same place for good. It's opened again, which also finds the one that Windows uses now.
+     */
+    private fun watch(l: SourceDataLine, out: Out, gen: Int) {
+        var at = -1L
+        var since = System.nanoTime()
+        while (gen == generation) {
+            Thread.sleep(250)
+            val now = runCatching { l.longFramePosition }.getOrDefault(at)
+            val waiting = out.given - now > RATE / 10
+            if (now != at || !waiting) {
+                if (at >= 0 && now > at) reopened = 0
+                at = now
+                since = System.nanoTime()
+                continue
+            }
+            if (System.nanoTime() - since < STUCK_MS * 1_000_000L) continue
+            synchronized(this) {
+                if (gen != generation) return
+                val from = position()
+                // Closing it can hang as well.
+                line = null
+                thread(isDaemon = true, name = "audio close") { runCatching { l.stop(); l.flush(); l.close() } }
+                val again = ++reopened <= 3
+                note("The sound stood still at ${from / 1000} s of a $what" + if (again) ", opening it again" else ", gave up")
+                if (again) start(from) else {
+                    stopOutput()
+                    reopened = 0
+                    _state.update { it.copy(playing = false, positionMs = from, noSound = true, error = "Windows doesn't play the sound. Check which headset or speakers are chosen in Windows' sound settings, then press play.") }
+                }
+            }
+            return
+        }
+    }
+
+    private fun note(line: String) { runCatching { AppFiles.logFile.appendText("${java.time.Instant.now()} $line\n") } }
 
     /** The next song: its ffmpeg, the sound that comes from it, and how much of that was written. */
     private class Joined(val process: Process, val sound: InputStream, val wrote: Long)
@@ -434,8 +479,12 @@ class AudioEngine(
     private inner class Out(private val line: SourceDataLine) {
         var frames = 0L
             private set
+        /** With what is being handed over right now. */
+        @Volatile var given = 0L
+            private set
         private val dsp = EqDsp(RATE, 2)
         private var floats = FloatArray(0)
+        private var gain = PcVolume.level.value.gain
 
         fun write(buf: ByteArray, size: Int, from: Int = 0) {
             // In small parts, so a slider is heard soon.
@@ -450,6 +499,10 @@ class AudioEngine(
                     dsp.process(floats, n / 2)
                     for (i in 0 until n / 2) b.put(i, (floats[i] * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
                 }
+                val to = PcVolume.level.value.gain
+                PcVolume.apply(buf, at, n, gain, to)
+                gain = to
+                given = frames + n / 4
                 line.write(buf, at, n)
                 frames += n / 4
                 at += n
@@ -472,6 +525,7 @@ class AudioEngine(
 
     companion object {
         const val RATE = 44_100
+        private const val STUCK_MS = 2_500
         private const val CHUNK = 16 * 1024
         /** Up to here, ffmpeg gets there quickly enough by reading a stream from its start. */
         private const val NEAR_START_MS = 60_000L

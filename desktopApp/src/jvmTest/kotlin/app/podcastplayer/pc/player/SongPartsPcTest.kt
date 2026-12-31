@@ -29,13 +29,13 @@ class SongPartsPcTest {
         assertTrue("build" in AppFiles.dir.path, "not in the real folder: ${AppFiles.dir}")
         clean()
         folder.mkdirs()
-        Prefs.change { it.copy(musicFolders = listOf(folder.path), songParts = true) }
+        Prefs.change { it.copy(musicFolders = listOf(folder.path), songParts = true, songPartsAll = false) }
     }
 
     @AfterTest
     fun after() {
         clean()
-        Prefs.change { it.copy(musicFolders = emptyList(), songParts = true) }
+        Prefs.change { it.copy(musicFolders = emptyList(), songParts = true, songPartsAll = false) }
     }
 
     /** Songs by title and minutes; the first is the oldest. */
@@ -67,8 +67,13 @@ class SongPartsPcTest {
         val m = music("Old" to 3, "Starred" to 3, "Playing" to 3, "New" to 3, "Concert" to 90, "Broken" to 3)
         m.star(mapOf(m.id("Starred") to 5))
         val p = parts(m); p.playing = { m.id("Playing") }
+        m.newPlaylist("Mine", listOf(m.id("Old")))
         p.all()
-        assertEquals(listOf("Playing", "Starred", "New", "Old"), done)
+        // The rest only when all music was chosen.
+        assertEquals(listOf("Playing", "Starred", "Old"), done)
+        Prefs.change { it.copy(songPartsAll = true) }
+        p.all()
+        assertEquals(listOf("Playing", "Starred", "Old", "New"), done)
         assertEquals(setOf(m.id("Broken")), p.state.value.failed)
         assertNull(p.file(m.id("Concert"))); assertNotNull(p.file(m.id("Old")))
         p.ask(listOf(m.id("Concert"))); p.all()
@@ -90,6 +95,7 @@ class SongPartsPcTest {
     @Test
     fun aFullDriveOrNoModelIsSaidAndNothingIsLost() {
         val m = music("One" to 3)
+        Prefs.change { it.copy(songPartsAll = true) }
         val full = parts(m, free = 1_000); full.all()
         assertTrue("free" in full.state.value.problem.orEmpty())
         val off = parts(m, open = { throw IOException("No internet") }); off.all()
@@ -100,6 +106,7 @@ class SongPartsPcTest {
     @Test
     fun aSongWithNewTagsKeepsItsPartsAndItsMix() {
         val m = music("One" to 3)
+        Prefs.change { it.copy(songPartsAll = true) }
         val p = parts(m); p.all()
         val id = m.id("One")
         m.mix(id, PartsMix(vocals = 0f))

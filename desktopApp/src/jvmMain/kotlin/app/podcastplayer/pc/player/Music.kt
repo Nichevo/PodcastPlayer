@@ -119,6 +119,9 @@ data class MusicData(
     /** The songs that should be on the phone, whether they're there yet or not. */
     val wanted: Set<String> by lazy { if (wishes.isEmpty()) emptySet() else shared.onPhone(byId, plays, System.currentTimeMillis()) }
 
+    /** Songs that matter more than the rest: played, with stars, or in a playlist that was made by hand. */
+    val favourites: Set<String> by lazy { (starred + playlists.filter { it.rule == null }.flatMap { it.songs } + plays.filterValues { it.count > 0 }.keys).filterTo(HashSet()) { it in byId } }
+
     /** Those of them whose parts should be there as well. */
     val partsWanted: Set<String> by lazy { if (partWishes.isEmpty()) emptySet() else shared.partsOnPhone(byId, plays, System.currentTimeMillis()) }
 
@@ -504,6 +507,7 @@ class Music {
                     if (System.currentTimeMillis() - shownAt > 30_000) keep()
                 }
                 if (done > 0) keep()
+                measureLoudness()
             } finally {
                 counting.set(false)
                 _data.update { it.copy(counting = null) }
@@ -520,6 +524,23 @@ class Music {
         gains[id]?.let { return it }
         val lufs = file(id)?.let { runCatching { MusicLevel.measure(it, song.durationMs) }.getOrNull() } ?: return 0.0
         return Loudness.gain(lufs).also { gains[id] = it; save() }
+    }
+
+    /** Beforehand for the songs that are likely to be played, so they start at once. */
+    private fun measureLoudness() {
+        if (!Prefs.value.musicLevel) return
+        val d = _data.value
+        var savedAt = System.currentTimeMillis()
+        var new = false
+        for (id in d.favourites) {
+            val s = d.byId[id] ?: continue
+            if (s.gainDb != null || gains.containsKey(id) || id in d.away) continue
+            val f = file(id)?.takeIf { it.exists() } ?: continue
+            gains[id] = Loudness.gain(runCatching { MusicLevel.measure(f, s.durationMs) }.getOrNull() ?: continue)
+            new = true
+            if (System.currentTimeMillis() - savedAt > 30_000) { save(); savedAt = System.currentTimeMillis(); new = false }
+        }
+        if (new) save()
     }
 
     // ---------- Playlists, plays, between podcasts ----------

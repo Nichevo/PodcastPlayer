@@ -66,7 +66,7 @@ fun pressed(key: MediaKeys.Press, player: Player, desk: BookDesk, songs: MusicDe
     }
 }
 
-private val Size = DpSize(590.dp, 84.dp)
+private val Size = DpSize(700.dp, 84.dp)
 
 /** A small player that stays in front of other programs. It's dragged by any part without a button. */
 @OptIn(kotlinx.coroutines.FlowPreview::class)
@@ -135,6 +135,7 @@ private fun MiniContent(player: Player, desk: BookDesk, songs: MusicDesk, clippe
                 }
                 else -> Titles("Nothing is playing", "Start something in the big window", Modifier.weight(1f))
             }
+            VolumeControl()
             Key("⤢", 18, onOpen)
         }
         val part = when {

@@ -41,7 +41,8 @@ interface Splits : AutoCloseable {
 
 /**
  * Splits the songs into vocals, drums, bass and the rest, one after another in the background. What's playing goes
- * first, then songs that were asked for, that go to the phone or have stars, and then the newest.
+ * first, then songs that were asked for, that go to the phone, have stars, are in a playlist or were played, and then,
+ * if that was chosen, all others.
  */
 class SongParts(
     private val music: Music,
@@ -49,7 +50,7 @@ class SongParts(
     private val open: (go: () -> Boolean, step: (String) -> Unit) -> Splits = { go, step ->
         val cores = Runtime.getRuntime().availableProcessors()
         // Half of the processor at most: this can run for days.
-        SongSplitter(SplitModel.get(go, step), (cores / 2).coerceIn(1, 8))
+        SplitApart(SplitModel.get(go, step), (cores / 2).coerceIn(1, 8))
     },
 ) {
     private val index get() = File(AppFiles.dir, "music-parts.json")
@@ -96,6 +97,9 @@ class SongParts(
     /** Not too short to matter, and not a whole concert or mix. */
     fun usual(s: Song) = s.durationMs in 20_000..12 * 60_000
 
+    /** The songs that are split without being asked for. */
+    fun target(d: MusicData): List<Song> = d.songs.filter { usual(it) && (Prefs.value.songPartsAll || it.id in d.favourites) }
+
     private fun due(d: MusicData, st: PartsState): List<Song> {
         val on = Prefs.value.songParts
         val first = playing()
@@ -106,7 +110,9 @@ class SongParts(
             !on || !usual(s) -> null
             s.id == first -> 0
             s.id in d.starred -> 3
-            else -> 4
+            s.id in d.favourites -> 4
+            Prefs.value.songPartsAll -> 5
+            else -> null
         }
         return d.songs.filter { s -> s.id !in d.away && s.id !in st.failed && st.known[s.id].let { it == null || abs(it.ms - s.durationMs) > 3_000 } }
             .mapNotNull { s -> rank(s)?.let { s to it } }.sortedWith(compareBy({ it.second }, { -it.first.addedAt })).map { it.first }
