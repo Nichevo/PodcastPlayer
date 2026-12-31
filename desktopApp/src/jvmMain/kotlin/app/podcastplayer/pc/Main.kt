@@ -105,6 +105,7 @@ import app.podcastplayer.pc.player.MusicPlayer
 import app.podcastplayer.pc.player.MusicSender
 import app.podcastplayer.pc.player.NewEpisodes
 import app.podcastplayer.pc.player.Offline
+import app.podcastplayer.pc.player.PlayOn
 import app.podcastplayer.pc.player.Player
 import app.podcastplayer.pc.player.PlayerApp
 import app.podcastplayer.pc.player.PlayerPrefs
@@ -311,6 +312,8 @@ private fun runApp() = application {
             player.close()
             desk.player.close()
             songs.player.close()
+            // HomePods get their own loudness back.
+            PlayOn.app.close()
             desk.server.stop()
             desk.room.close()
             desk.maker.close()

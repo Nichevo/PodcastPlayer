@@ -14,9 +14,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import javax.sound.sampled.AudioFormat
-import javax.sound.sampled.AudioSystem
-import javax.sound.sampled.SourceDataLine
 import kotlin.concurrent.thread
 import kotlin.math.PI
 import kotlin.math.cos
@@ -56,7 +53,7 @@ class Follow(
 /**
  * Plays podcast audio on the PC: ffmpeg (shipped with the helper) reads the file or URL from the
  * wanted point and changes speed without changing pitch (atempo), and Java Sound plays the
- * result. Pausing, seeking and changing speed restart ffmpeg at the current position.
+ * result (or HomePods do, see [PlayOn]). Pausing, seeking and changing speed restart ffmpeg at the current position.
  *
  * [follow] puts the next song behind the one that's playing: both go to the sound card as one stream.
  */
@@ -65,7 +62,11 @@ class AudioEngine(
     private val what: String = "episode",
     /** How much sound waits at the sound card. Less makes the volume and the EQ quicker to hear. */
     private val bufferMs: Int = 500,
+    /** This PC or HomePods. */
+    private val on: PlayOn = PlayOn.app,
 ) {
+    init { on.onChange(::moved) }
+
     private val _state = MutableStateFlow(AudioState())
     val state: StateFlow<AudioState> = _state
 
@@ -86,7 +87,7 @@ class AudioEngine(
     /** The last stream that was started in its middle, with what is known about its file. */
     private var web: WebAudio? = null
     private var thread: Thread? = null
-    @Volatile private var line: SourceDataLine? = null
+    @Volatile private var line: SoundOut? = null
     @Volatile private var startMs = 0L
     @Volatile private var generation = 0
     /** How often in a row the sound card was opened again because it stood still. */
@@ -134,6 +135,10 @@ class AudioEngine(
         if (_state.value.playing) start(pos) else _state.update { it.copy(positionMs = pos) }
     }
 
+    /** Something else was picked to play on: what's playing goes on there. */
+    @Synchronized
+    private fun moved() { if (_state.value.playing) start(position()) }
+
     @Synchronized
     fun close() {
         stopOutput()
@@ -147,7 +152,7 @@ class AudioEngine(
         val s = _state.value
         val l = line ?: return s.positionMs
         if (!s.playing) return s.positionMs
-        val played = (l.longFramePosition - baseFrame) * 1000.0 / RATE * s.speed
+        val played = (l.frames - baseFrame) * 1000.0 / RATE * s.speed
         return startMs + played.toLong()
     }
 
@@ -179,7 +184,7 @@ class AudioEngine(
         val c = crossing ?: return
         val a = ahead ?: return
         val l = line ?: return
-        if (!now && l.longFramePosition < c.switchFrame) return
+        if (!now && l.frames < c.switchFrame) return
         crossing = null
         ahead = null
         filters = a.follow.filters
@@ -281,25 +286,28 @@ class AudioEngine(
     }
 
     private fun pump(first: Process, rest: WebAudio.Rest?, gen: Int, mix: (() -> PartsMix)?) {
-        val format = AudioFormat(RATE.toFloat(), 16, 2, true, false)
         val l = try {
-            AudioSystem.getSourceDataLine(format).apply { open(format, RATE * bufferMs / 1000 * 4); start() }
+            on.open(bufferMs)
         } catch (e: Exception) {
-            if (gen == generation) _state.update { it.copy(playing = false, error = "No sound output: ${e.message}", noSound = true) }
+            synchronized(this) {
+                if (gen == generation) _state.update { it.copy(playing = false, error = if (e is NoSpeaker) e.message else "No sound output: ${e.message}", noSound = true) }
+            }
             first.destroy()
             return
         }
         // A pause or seek can land while the line opens: then this run is already over, and its
         // line mustn't become the current one (the position would be read from it).
         synchronized(this) {
-            if (gen != generation) { runCatching { l.stop(); l.close() }; first.destroy(); return }
+            if (gen != generation) { l.close(); first.destroy(); return }
             line = l
         }
         var p = first
         var sound = sound(first, mix)
         var wrote = 0L
+        var cut = false
         val out = Out(l)
-        thread(isDaemon = true, name = "audio watch") { watch(l, out, gen) }
+        // HomePods answer for themselves, and stand still for seconds while they start.
+        if (l.canStick) thread(isDaemon = true, name = "audio watch") { watch(l, out, gen) }
         try {
             while (true) {
                 val next = sound.use { input ->
@@ -332,6 +340,7 @@ class AudioEngine(
             if (gen == generation) l.drain()
         } catch (_: Exception) {
             // Stopped on purpose (pause, seek) or the stream broke; handled below.
+            cut = true
         }
         // ffmpeg ends with an error when the stream broke off (connection lost) rather than reaching the end.
         val exit = runCatching { if (p.waitFor(5, TimeUnit.SECONDS)) p.exitValue() else -1 }.getOrDefault(-1)
@@ -341,19 +350,21 @@ class AudioEngine(
             dropAhead()
             val end = position()
             line = null
-            runCatching { l.stop(); l.close() }
+            l.close()
             val lost = rest?.lost == true
             // Nothing to play from here, but no error either: the place is past the end of this copy
             // (it can be shorter than the one it was left in, with fewer ads).
             val pastEnd = wrote == 0L && exit == 0 && startMs > 0 && !lost
             val failed = wrote == 0L && !pastEnd
-            val broke = !failed && (exit != 0 || lost)
+            val broke = !failed && (exit != 0 || lost || cut || l.problem != null)
             _state.update {
                 it.copy(
                     playing = false,
                     positionMs = end,
                     ended = !failed && !broke,
+                    noSound = l.problem != null,
                     error = when {
+                        l.problem != null -> l.problem
                         failed -> "Couldn't play this $what's audio"
                         broke -> "The audio stopped early (connection lost?). Press play to carry on."
                         else -> null
@@ -367,12 +378,12 @@ class AudioEngine(
      * A sound card can stop taking sound without saying so, for one when a headset leaves for a moment: then it stays
      * at the same place for good. It's opened again, which also finds the one that Windows uses now.
      */
-    private fun watch(l: SourceDataLine, out: Out, gen: Int) {
+    private fun watch(l: SoundOut, out: Out, gen: Int) {
         var at = -1L
         var since = System.nanoTime()
         while (gen == generation) {
             Thread.sleep(250)
-            val now = runCatching { l.longFramePosition }.getOrDefault(at)
+            val now = runCatching { l.frames }.getOrDefault(at)
             val waiting = out.given - now > RATE / 10
             if (now != at || !waiting) {
                 if (at >= 0 && now > at) reopened = 0
@@ -386,7 +397,7 @@ class AudioEngine(
                 val from = position()
                 // Closing it can hang as well.
                 line = null
-                thread(isDaemon = true, name = "audio close") { runCatching { l.stop(); l.flush(); l.close() } }
+                thread(isDaemon = true, name = "audio close") { l.close() }
                 val again = ++reopened <= 3
                 note("The sound stood still at ${from / 1000} s of a $what" + if (again) ", opening it again" else ", gave up")
                 if (again) start(from) else {
@@ -476,7 +487,7 @@ class AudioEngine(
     }
 
     /** To the sound card, through the EQ. Without one the sound isn't touched. */
-    private inner class Out(private val line: SourceDataLine) {
+    private inner class Out(private val line: SoundOut) {
         var frames = 0L
             private set
         /** With what is being handed over right now. */
@@ -484,7 +495,6 @@ class AudioEngine(
             private set
         private val dsp = EqDsp(RATE, 2)
         private var floats = FloatArray(0)
-        private var gain = PcVolume.level.value.gain
 
         fun write(buf: ByteArray, size: Int, from: Int = 0) {
             // In small parts, so a slider is heard soon.
@@ -499,9 +509,6 @@ class AudioEngine(
                     dsp.process(floats, n / 2)
                     for (i in 0 until n / 2) b.put(i, (floats[i] * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
                 }
-                val to = PcVolume.level.value.gain
-                PcVolume.apply(buf, at, n, gain, to)
-                gain = to
                 given = frames + n / 4
                 line.write(buf, at, n)
                 frames += n / 4
@@ -518,7 +525,7 @@ class AudioEngine(
         process = null
         feeding?.stop()
         feeding = null
-        line?.let { l -> runCatching { l.stop(); l.flush(); l.close() } }
+        line?.close()
         line = null
         thread = null
     }

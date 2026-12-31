@@ -186,7 +186,7 @@ object EbookScan {
     /** What else can tell which book a file is: the numbers printed in it, and names in its folders and pages. */
     class Hints(val isbns: List<String>, val words: String)
 
-    private val ISBN = Regex("""97[89][-\s]?(?:\d[-\s]?){9}\d""")
+    private val ISBN = Regex("""(?<!\d)97[89][-\s]?(?:\d[-\s]?){9}\d(?!\d)""")
 
     fun hints(f: File): Hints {
         val folders = generateSequence(f.parentFile) { it.parentFile }.take(3).joinToString(" / ") { it.name } + " / " + f.nameWithoutExtension

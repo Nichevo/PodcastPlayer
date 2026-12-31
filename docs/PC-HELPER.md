@@ -274,6 +274,18 @@ one wins. Listening on the PC is copied into the phone's history, so stats inclu
 syncs when playback pauses, when the app opens and every half hour; the PC every minute and a few
 seconds after a pause or an Up Next change. Either works alone when the other is off.
 
+### On HomePods
+
+**Play on** in the player bar moves podcasts, audiobooks and music to all your HomePods together, to one of them, or to all of them and this PC,
+and back to this PC. When the PC plays along it keeps itself in time with them; if you still hear an echo, the menu moves its sound earlier or later.
+Speed, ad skipping and the EQ work as usual. Starting, jumping and changing speed take about two seconds, which is how long AirPlay waits.
+Each one's volume can be changed there; they get their own back afterwards. The volume slider in the player bar and the
+mini player moves all that play together, once they're connected; this PC's own volume stays as it was. HomePods are only used once you pick them, and the app always
+starts with this PC. Whatever was playing on them stops, and HomePods that were grouped may need to be grouped again. Videos stay on this PC.
+
+It needs `homepod-sender.exe`, a separate program, in the app's `tools` folder or in a folder `homepod-sender` next to the app
+(or wherever `PODCASTPLAYER_HOMEPOD_SENDER` points). Without it the button isn't there. What it says goes to `homepod-sender.log`.
+
 ## Audiobooks
 
 The Audiobooks page finds books in any number of folders (**Book folders**), the same ones as the

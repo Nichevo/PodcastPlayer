@@ -1376,6 +1376,7 @@ fun MusicBar(desk: MusicDesk, now: MusicNow, auto: AutoPause, onSound: () -> Uni
         BarChoice("Sound", desk.soundShown, onSound)
         BarChoice("Lyrics", desk.lyricsShown, onLyrics)
         BarChoice("Queue", desk.queueShown, onQueue)
+        PlayOnButton(small = true)
         VolumeControl()
         MiniButton()
         if (!between) TextButton(onClick = { player.close() }) { Text("✕") }

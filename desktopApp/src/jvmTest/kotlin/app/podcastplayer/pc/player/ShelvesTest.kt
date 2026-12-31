@@ -202,6 +202,8 @@ class ShelvesTest {
         val h = EbookScan.hints(f)
         assertEquals(listOf("9780441172719"), h.isbns)
         assertTrue("Ann Lee" in h.words)
+        // Nor is it one inside a longer number, such as this test's own folder can have.
+        assertEquals(emptyList(), EbookScan.hints(epub("ebooks5597804411727193/y.epub", "<dc:title>Y</dc:title>")).isbns.filter { it == "9780441172719" })
         val pdf = File(dir, "final2.pdf").also { it.writeText("%PDF-1.4\n1 0 obj <</Author (Bo \\(B.\\) Ray) /Title (Harbour)>>\n<dc:creator><rdf:Seq><rdf:li>Bo Ray</rdf:li></rdf:Seq></dc:creator>") }
         assertTrue("Bo Ray" in EbookScan.hints(pdf).words && "Harbour" in EbookScan.hints(pdf).words)
     }
