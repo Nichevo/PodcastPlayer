@@ -187,14 +187,39 @@ def other_sounds():
     check("Windows tells which programs make a sound", "deaf=false" in said and "deaf=true" not in said)
 
 
+# Presses pause, next, previous and play the way the controls next to the volume do.
+CONTROLS = r"""
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$as = ([System.WindowsRuntimeSystemExtensions].GetMethods() | ? { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Wait-For($op, $type) { $t = $as.MakeGenericMethod($type).Invoke($null, @($op)); [void]$t.Wait(10000); $t.Result }
+$kind = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
+$m = Wait-For ($kind::RequestAsync()) $kind
+foreach ($s in $m.GetSessions()) {
+  "session $($s.SourceAppUserModelId) $($s.GetPlaybackInfo().PlaybackStatus)"
+  foreach ($do in 'TryPauseAsync', 'TrySkipNextAsync', 'TrySkipPreviousAsync', 'TryPlayAsync') { "$do $(Wait-For ($s.$do()) ([bool]))"; Start-Sleep -Milliseconds 1500 }
+}
+"""
+
+
 def media_keys():
-    """Presses the keyboard's play, next and previous keys while another window is in front."""
+    """Presses play, next and previous: on the keyboard, and through Windows' own media controls."""
     out = os.path.join(WORK, "keys.txt")
-    subprocess.Popen([os.path.join(APP, "PodcastPlayer.exe"), "--media-keys-trial", out])
-    wait("the media keys", lambda: os.path.exists(out) and "problem" in open(out, encoding="utf-8").read(), 60)
-    said = open(out, encoding="utf-8").read(); print(said)
-    check("Windows takes what's playing", "ready true" in said and "no problem" in said)
-    check("the keys arrive", "PAUSE NEXT PREVIOUS PLAY" in said)
+    said = lambda: open(out, encoding="utf-8").read() if os.path.exists(out) else ""
+    came = lambda: (said().split("\n") + ["", ""])[1].split()
+    trial = subprocess.Popen([os.path.join(APP, "PodcastPlayer.exe"), "--media-keys-trial", out])
+    wait("the media keys", lambda: "problem" in said(), 60)
+    time.sleep(3); print(said())
+    check("Windows takes what's playing", "ready true" in said() and "no problem" in said())
+    all_four = ["PAUSE", "NEXT", "PREVIOUS", "PLAY"]
+    for k in (0xB3, 0xB0, 0xB1, 0xB3):
+        user32.keybd_event(k, 0, 1, 0); user32.keybd_event(k, 0, 3, 0); time.sleep(1.5)
+    keyboard = came()
+    # Which program gets a key is up to Windows' desktop, and a server's may not hand them out at all. So this is said, not demanded.
+    print("The keyboard's keys " + ("arrive" if keyboard == all_four else f"don't all arrive on this machine: {keyboard}"), flush=True)
+    r = subprocess.run(["powershell", "-NoProfile", "-EncodedCommand", base64.b64encode(CONTROLS.encode("utf-16-le")).decode()], capture_output=True, text=True, timeout=60)
+    print(r.stdout, r.stderr[-1500:], flush=True); time.sleep(1)
+    check("the presses arrive", came()[len(keyboard):] == all_four)
+    trial.kill()
 
 
 def has(name): return os.path.exists(os.path.join(APP, name))

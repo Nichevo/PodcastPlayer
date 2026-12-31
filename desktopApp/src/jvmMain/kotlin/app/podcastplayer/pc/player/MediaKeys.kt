@@ -138,7 +138,7 @@ class MediaKeys(private val now: () -> OnNow?, private val wanted: () -> Boolean
             return try { use(made.value) } finally { base("WindowsDeleteString").invokeInt(arrayOf(made.value)) }
         }
 
-        /** For the trial on Windows: something seems to play, the keys are pressed, and what arrived is written to [to]. */
+        /** For the trial on Windows: something seems to play, and every press that arrives in 90 seconds is written to [to]. */
         fun trial(to: File) {
             val came = CopyOnWriteArrayList<String>()
             var playing = true
@@ -148,14 +148,10 @@ class MediaKeys(private val now: () -> OnNow?, private val wanted: () -> Boolean
             val keys = MediaKeys({ OnNow(Turn.Who.PODCAST, "A trial", "The keys", playing) }) { came += it.name; if (it == Press.PAUSE) playing = false; if (it == Press.PLAY) playing = true }
             keys.start(window)
             for (i in 0 until 50) { if (keys.ready || keys.problem != null) break; Thread.sleep(200) }
-            Thread.sleep(3_000)
-            val key = Function.getFunction("user32", "keybd_event")
-            for (code in listOf(0xB3, 0xB0, 0xB1, 0xB3)) {
-                key.invokeVoid(arrayOf(code.toByte(), 0.toByte(), 1, Pointer.NULL))
-                key.invokeVoid(arrayOf(code.toByte(), 0.toByte(), 1 or 2, Pointer.NULL))
-                Thread.sleep(1_500)
+            for (i in 0 until 450) {
+                to.writeText("ready ${keys.ready}\n${came.joinToString(" ")}\n${keys.problem ?: "no problem"}\n")
+                Thread.sleep(200)
             }
-            to.writeText("ready ${keys.ready}\n${came.joinToString(" ")}\n${keys.problem ?: "no problem"}\n")
             Runtime.getRuntime().halt(0)
         }
     }
