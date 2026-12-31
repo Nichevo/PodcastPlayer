@@ -46,7 +46,9 @@ class PlayOnTest {
             if (path == "/v1/pcm") {
                 val mine = x.requestURI.query.substringAfter("stream=").toLong()
                 val buf = ByteArray(8192)
-                while (mine == stream) { val n = x.requestBody.read(buf); if (n < 0) break; got += n / 4 }
+                // A read can end part-way through a frame.
+                var bytes = 0L
+                while (mine == stream) { val n = x.requestBody.read(buf); if (n < 0) break; bytes += n; if (mine == stream) got = bytes / 4 }
                 return x.say(200, status())
             }
             val body = x.requestBody.readBytes().decodeToString()
