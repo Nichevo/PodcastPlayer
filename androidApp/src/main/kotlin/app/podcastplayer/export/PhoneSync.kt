@@ -7,12 +7,15 @@ import app.podcastplayer.core.audio.VoiceBook
 import app.podcastplayer.core.insights.AutoChapters
 import app.podcastplayer.core.pc.LlmPass
 import app.podcastplayer.core.pc.PcAd
+import app.podcastplayer.core.pc.PcFiles
+import app.podcastplayer.core.pc.PcStatus
 import app.podcastplayer.core.pc.PcResult
 import app.podcastplayer.core.pc.PcSegment
 import app.podcastplayer.core.playback.AudioOutput
 import app.podcastplayer.core.sync.ListeningLog
 import app.podcastplayer.core.sync.LogEpisode
 import app.podcastplayer.core.sync.Marks
+import app.podcastplayer.core.sync.PhoneSyncState
 import app.podcastplayer.core.sync.PlayerSync
 import app.podcastplayer.core.sync.SharedClip
 import app.podcastplayer.core.sync.Star
@@ -20,6 +23,8 @@ import app.podcastplayer.core.sync.SyncEpisode
 import app.podcastplayer.core.sync.SyncFiles
 import app.podcastplayer.core.sync.SyncPodcast
 import app.podcastplayer.core.sync.SyncSnapshot
+import app.podcastplayer.core.sync.SyncWords
+import app.podcastplayer.core.sync.UpNextNews
 import app.podcastplayer.core.transcript.TranscriptSource
 import app.podcastplayer.data.AppDatabase
 import app.podcastplayer.data.DownloadState
@@ -34,11 +39,13 @@ import app.podcastplayer.data.isSubscribed
 import app.podcastplayer.data.toModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -70,6 +77,14 @@ object PhoneSync {
     /** How often the phone asks whether the PC has news while the app is on screen. */
     private const val LOOK_MS = 10_000L
 
+    /** How often it asks whether the PC is running. */
+    private const val HEARD_MS = 2 * 60_000L
+
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+
+    /** How the sync is doing, for the line above Up Next. */
+    val state = MutableStateFlow(PhoneSyncState())
+
     /** The order last taken from the PC: not a change made here. */
     @Volatile private var fromPc: List<Long>? = null
 
@@ -89,6 +104,11 @@ object PhoneSync {
     suspend fun whileOpen(context: Context) {
         val settings = (context.applicationContext as PodcastApp).repository.settings
         var target: Pair<String, DropboxTarget>? = null
+        var failures = 0
+        var heardCheckedAt = 0L
+        // A line from before the app went away says nothing about now.
+        state.update { it.copy(lookedAt = 0, problem = null, busy = false) }
+        var asked = false
         while (true) {
             val s = settings.current().export
             if (enabled(s)) {
@@ -96,20 +116,42 @@ object PhoneSync {
                     val account = s.dropboxAppKey + " " + s.dropboxRefreshToken
                     // Kept, so it doesn't sign in again every time.
                     val dropbox = target?.takeIf { it.first == account }?.second ?: DropboxTarget(s.dropboxAppKey, s.dropboxRefreshToken).also { target = account to it }
+                    if (asked) state.update { it.copy(busy = true) }
                     val version = dropbox.version(SyncFiles.PC)
-                    if (version != seenVersion || prefs(context).getLong(UP_NEXT_CHANGED, 0) > lastSyncAt(context)) {
+                    if (asked || version != seenVersion || prefs(context).getLong(UP_NEXT_CHANGED, 0) > lastSyncAt(context)) {
                         sync(context, dropbox)
                         seenVersion = version
                     }
+                    // Whether the PC is running: it says so every few minutes.
+                    val now = System.currentTimeMillis()
+                    if (asked || now - heardCheckedAt > HEARD_MS) {
+                        val ts = PcStatus.parse(dropbox.readText(PcFiles.STATUS))?.ts ?: 0
+                        state.update { it.copy(pcHeardAt = maxOf(it.pcHeardAt, ts)) }
+                        heardCheckedAt = now
+                    }
+                    failures = 0
+                    state.update { it.copy(lookedAt = System.currentTimeMillis(), problem = null, busy = false) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     Log.w("PhoneSync", "Couldn't look for the PC's news", e)
+                    // One missed look, as the phone wakes up or changes networks, is no trouble yet.
+                    failures++
+                    state.update { it.copy(busy = false, problem = if (asked || failures > 1) problem(e) else it.problem) }
                 }
             }
-            delay(LOOK_MS)
+            asked = withTimeoutOrNull(LOOK_MS) { wake.receive() } != null
         }
     }
+
+    private fun problem(e: Exception): String =
+        if (e.message.orEmpty().startsWith("Dropbox sign-in failed (HTTP 4")) SyncWords.SIGN_IN else SyncWords.NO_DROPBOX
+
+    /** You tapped the line above Up Next. */
+    fun syncNow() { wake.trySend(Unit) }
+
+    /** What the PC changed has been on screen long enough. */
+    fun newsSeen(news: UpNextNews) = state.update { if (it.news == news) it.copy(news = null) else it }
 
     data class Outcome(val applied: Int, val events: Int, val upNextTaken: Boolean)
 
@@ -123,6 +165,7 @@ object PhoneSync {
             val published = SyncSnapshot.parse(p.getString("published", null))
             val publishedEpisodes = published?.episodes.orEmpty().associateBy { it.key }.toMutableMap()
             val pc = SyncSnapshot.parse(target.readText(SyncFiles.PC))
+            if (pc != null) state.update { it.copy(pcHeardAt = maxOf(it.pcHeardAt, pc.writtenAt)) }
 
             // 0. Show settings changed on the PC ("always add new episodes to Up Next") and shows
             // subscribed to there. First, so the rest already knows those shows.
@@ -233,6 +276,7 @@ object PhoneSync {
                     val ids = order.map { it.second } + added
                     fromPc = ids
                     repo.setUpNextOrder(ids)
+                    UpNextNews.between(upKeys, order.map { it.first })?.let { n -> state.update { it.copy(news = it.news?.plus(n) ?: n) } }
                     upKeys = order.map { it.first }
                     upStamp = if (merged == pc.upNext && order.size == resolved.size) pc.upNextUpdatedAt else now
                     upNextTaken = true
@@ -290,6 +334,7 @@ object PhoneSync {
                 episodes = PlayerSync.pickEpisodes(all, upNow),
                 defaultSpeed = settings.defaultSpeed,
                 nowPlaying = repo.nowPlayingId?.let { id -> keyById[id] },
+                seenUpNextAt = pc?.upNextUpdatedAt ?: published?.seenUpNextAt ?: 0,
             )
             val same = published != null && published.copy(writtenAt = 0, nowPlaying = null) == snapshot.copy(writtenAt = 0, nowPlaying = null)
             if (!same) target.write(SyncFiles.PHONE, snapshot.toJson().toByteArray())
