@@ -53,6 +53,7 @@ import app.podcastplayer.ui.components.CrashReportDialog
 import app.podcastplayer.ui.components.LocalEpisodeAbout
 import app.podcastplayer.ui.components.LocalTranscriptStatus
 import app.podcastplayer.ui.components.MiniPlayer
+import app.podcastplayer.ui.components.PcSyncLine
 import app.podcastplayer.core.library.RecentWindow
 import app.podcastplayer.core.playback.PlaybackEventType
 import app.podcastplayer.core.transcript.Transcripts
@@ -281,7 +282,10 @@ fun AppRoot(
                             pinnedId = player.episodeId,
                             topLabel = "Play next",
                             under = if (gaps.isEmpty()) null else { id -> gaps[id.toString()]?.let { GapLine(id.toString(), it, music, vm.music) { songPlaces.between() } } },
-                            above = { UpdateCard(vm.updates, playing = player.isPlaying, after = "Your episode goes on where it was.") },
+                            above = {
+                                if (PhoneSync.enabled(settings.export)) PcSyncLine()
+                                UpdateCard(vm.updates, playing = player.isPlaying, after = "Your episode goes on where it was.")
+                            },
                             actions = {
                                 IconButton(onClick = { nav.navigate("history") }) { Icon(Icons.Filled.History, "Listening history") }
                                 IconButton(onClick = openSettings) { Icon(Icons.Filled.Settings, "Settings") }

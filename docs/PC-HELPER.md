@@ -253,8 +253,9 @@ which keeps voices natural at any speed.
   Settings), Shift+← / Shift+→ change speed.
 - Closing the window minimises it (or hides it to the tray, if chosen in Settings);
   *Quit* in the tray menu ends the app.
-- The foot of the side menu says when the PC last synced, and when the phone last shared something.
-  A click on it syncs now.
+- The foot of the side menu says whether the phone is in step, or how many Up Next changes it doesn't have yet
+  (the phone tells which of the PC's lists it has seen: `seenUpNextAt` in `sync/phone.json`). A click on it syncs now.
+- The phone says the same at the top of Up Next, with what the PC just changed and when it last heard from the PC. A tap syncs now.
 
 To share one listening life with the phone, turn on **Sync with the PC player** on the phone
 (Settings › Export, needs the Dropbox export). Then:

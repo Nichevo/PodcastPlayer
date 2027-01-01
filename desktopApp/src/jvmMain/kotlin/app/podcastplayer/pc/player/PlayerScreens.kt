@@ -82,6 +82,7 @@ import app.podcastplayer.core.pc.PcAd
 import app.podcastplayer.core.pc.PcFiles
 import app.podcastplayer.core.pc.PcResult
 import app.podcastplayer.core.sync.SyncEpisode
+import app.podcastplayer.core.sync.SyncWords
 import app.podcastplayer.core.insights.EpisodeAbout
 import app.podcastplayer.core.sync.SyncPodcast
 import app.podcastplayer.core.transcript.CopyLine
@@ -320,7 +321,7 @@ fun PlayerApp(
     CompositionLocalProvider(LocalEpisodeActions provides actions) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(Modifier.weight(1f).fillMaxWidth()) {
-            Nav(tab, data, bookData.books.size, musicData.songs.size, shelfData, newState, processingLabel, syncStatus, dropboxConnected, updateUi, onSync = { sync.soon() }) {
+            Nav(tab, data, bookData.books.size, musicData.songs.size, shelfData, newState, processingLabel, syncStatus, dropboxConnected, updateUi, onSync = { sync.now() }) {
                 tab = it
                 if (it == Tab.PODCASTS || it == Tab.DISCOVER) podcast = null
                 if (it == Tab.STATS) { recapYear = null; selected = null }
@@ -471,21 +472,26 @@ private fun Nav(tab: Tab, data: LibraryData, books: Int, songs: Int, shelf: Shel
         }
         // How the sync with the phone is doing. A click syncs now, or opens the place to set it up.
         val bad = sync.error != null
+        val waiting = SyncWords.waiting(data.upNext, data.upNextUpdatedAt, data.phone)
         NavFoot(
             when {
                 !connected -> "Not synced"
-                sync.busy -> "Syncing"
+                // The sync of every minute goes by unseen.
+                sync.asked || (sync.busy && sync.lastAt == 0L) -> "Syncing"
                 bad -> "Sync problem"
-                sync.lastAt > 0 -> "Synced ${clockTime(sync.lastAt)}"
-                else -> "Not synced yet"
+                data.phone == null || sync.lastAt == 0L -> "Not synced yet"
+                waiting != null -> "Not on phone"
+                else -> "Phone in step"
             },
             when {
                 !connected -> "Connect Dropbox in Settings"
                 bad -> sync.error
                 data.phone == null -> "Waiting for the phone. Turn on Settings › Export › Sync with the PC player."
-                else -> "Phone: ${ago(data.phone.writtenAt)}"
+                waiting != null -> SyncWords.waitingWords(waiting)
+                System.currentTimeMillis() - data.phone.writtenAt > SyncWords.PHONE_QUIET_MS -> "Last news from it ${ago(data.phone.writtenAt)}"
+                else -> "It has your latest changes"
             },
-            false, if (bad && connected) Color(0xFFB3261E) else NavText, { SyncIcon(it) },
+            false, if (bad && connected) Color(0xFFB3261E) else if (waiting != null && connected) Color(0xFF8A5A00) else NavText, { SyncIcon(it) },
         ) { if (connected) onSync() else onTab(Tab.SETTINGS) }
     }
 }

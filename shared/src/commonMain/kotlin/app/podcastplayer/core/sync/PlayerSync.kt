@@ -138,6 +138,8 @@ data class SyncSnapshot(
     val nowPlaying: String? = null,
     /** Show settings changed on the PC (the phone leaves this empty). */
     val podcastChanges: List<PodcastChange> = emptyList(),
+    /** The phone's: the [upNextUpdatedAt] of the PC's list it has taken in, so the PC can say what's still on its way. */
+    val seenUpNextAt: Long = 0,
 ) {
     fun toJson(): String = SyncFiles.json.encodeToString(serializer(), this)
 

@@ -70,6 +70,10 @@ class Dropbox(private val appKey: String, private val refreshToken: String) {
         }
     }
 
+    /** Names the file's current version, without fetching it; null when it isn't there. */
+    fun version(path: String): String? =
+        (rpc(METADATA, """{"path":${DropboxAuth.jsonString("/$path")}}""", okCodes = setOf(409))?.get("rev") as? JsonPrimitive)?.content
+
     fun write(path: String, text: String) = write(path, text.toByteArray())
 
     fun write(path: String, bytes: ByteArray) {
@@ -146,6 +150,7 @@ class Dropbox(private val appKey: String, private val refreshToken: String) {
 
     companion object {
         private const val DOWNLOAD = "https://content.dropboxapi.com/2/files/download"
+        private const val METADATA = "https://api.dropboxapi.com/2/files/get_metadata"
         private const val LIST = "https://api.dropboxapi.com/2/files/list_folder"
         private const val LIST_CONTINUE = "https://api.dropboxapi.com/2/files/list_folder/continue"
 
