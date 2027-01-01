@@ -1,6 +1,7 @@
 package app.podcastplayer.export
 
 import android.content.Context
+import android.util.Log
 import app.podcastplayer.PodcastApp
 import app.podcastplayer.core.audio.VoiceBook
 import app.podcastplayer.core.insights.AutoChapters
@@ -31,7 +32,9 @@ import app.podcastplayer.data.Repository
 import app.podcastplayer.data.TranscriptStatus
 import app.podcastplayer.data.isSubscribed
 import app.podcastplayer.data.toModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,7 +50,7 @@ import java.util.zip.GZIPOutputStream
  * The phone's side of sharing one listening life with the PC player (see core/sync/PlayerSync):
  * takes the PC's newer positions, played marks and Up Next, copies its listening into the
  * history, then publishes the phone's own state. Runs with the PC helper's half-hourly check,
- * when the app opens and when playback pauses.
+ * when playback pauses, and within seconds of a change on either side while the app is on screen ([whileOpen]).
  */
 object PhoneSync {
     private const val PREFS = "player_sync"
@@ -61,6 +64,52 @@ object PhoneSync {
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     private val lock = Mutex()
+
+    private const val UP_NEXT_CHANGED = "up_next_changed_at"
+
+    /** How often the phone asks whether the PC has news while the app is on screen. */
+    private const val LOOK_MS = 10_000L
+
+    /** The order last taken from the PC: not a change made here. */
+    @Volatile private var fromPc: List<Long>? = null
+
+    /** The version of the PC's file that was read last by [whileOpen]. */
+    @Volatile private var seenVersion: String? = null
+
+    /** Up Next is now [ids]: notes when, unless it was the PC's doing. */
+    fun upNextChanged(context: Context, ids: List<Long>) {
+        if (ids == fromPc) return
+        prefs(context).edit().putLong(UP_NEXT_CHANGED, System.currentTimeMillis()).apply()
+    }
+
+    /**
+     * Keeps up with the PC for as long as the app is on screen. Only the file's version is asked for,
+     * a few hundred bytes; the sync itself runs when that changed, or Up Next did here.
+     */
+    suspend fun whileOpen(context: Context) {
+        val settings = (context.applicationContext as PodcastApp).repository.settings
+        var target: Pair<String, DropboxTarget>? = null
+        while (true) {
+            val s = settings.current().export
+            if (enabled(s)) {
+                try {
+                    val account = s.dropboxAppKey + " " + s.dropboxRefreshToken
+                    // Kept, so it doesn't sign in again every time.
+                    val dropbox = target?.takeIf { it.first == account }?.second ?: DropboxTarget(s.dropboxAppKey, s.dropboxRefreshToken).also { target = account to it }
+                    val version = dropbox.version(SyncFiles.PC)
+                    if (version != seenVersion || prefs(context).getLong(UP_NEXT_CHANGED, 0) > lastSyncAt(context)) {
+                        sync(context, dropbox)
+                        seenVersion = version
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("PhoneSync", "Couldn't look for the PC's news", e)
+                }
+            }
+            delay(LOOK_MS)
+        }
+    }
 
     data class Outcome(val applied: Int, val events: Int, val upNextTaken: Boolean)
 
@@ -156,15 +205,18 @@ object PhoneSync {
             val keyOf = HashMap<Long, String>()
             queued.forEach { q -> byFeed.values.firstOrNull { it.id == q.episode.podcastId }?.let { keyOf[q.episode.id] = PlayerSync.key(it.feedUrl, q.episode.guid) } }
             var upKeys = queued.mapNotNull { keyOf[it.episode.id] }
-            var upStamp = PlayerSync.upNextStamp(upKeys, published?.upNext, published?.upNextUpdatedAt ?: 0, now)
+            var upStamp = PlayerSync.upNextStamp(
+                upKeys, published?.upNext, published?.upNextUpdatedAt ?: 0,
+                PlayerSync.changeTime(p.getLong(UP_NEXT_CHANGED, 0), published?.writtenAt ?: 0, now),
+            )
             var upNextTaken = false
-            // The newer list wins, but keeps what the other side added or removed since it was
+            // The newer list wins, but keeps what the other side added, moved or removed since it was
             // last seen (PlayerSync.mergeUpNext), so an add on one device isn't lost to a reorder on the other.
             val pcSeen = p.getString("pc_up_next_seen", null)?.let { t -> runCatching { SyncFiles.json.decodeFromString(ListSerializer(String.serializer()), t) }.getOrNull() }
             if (pc != null) {
                 val pcNewer = PlayerSync.takeUpNext(pc, upStamp)
-                val merged = if (pcNewer) PlayerSync.mergeUpNext(pc.upNext, upKeys, published?.upNext)
-                else PlayerSync.mergeUpNext(upKeys, pc.upNext, pcSeen)
+                val merged = if (pcNewer) PlayerSync.mergeUpNext(pc.upNext, upKeys, published?.upNext, pcSeen)
+                else PlayerSync.mergeUpNext(upKeys, pc.upNext, pcSeen, published?.upNext)
                 if (merged != upKeys) {
                     val idOfKey = keyOf.entries.associate { (id, k) -> k to id }
                     val resolved = merged.mapNotNull { k ->
@@ -178,7 +230,9 @@ object PhoneSync {
                     val left = queued.map { it.episode.id }.toSet() - idsNow.toSet()
                     val order = resolved.filter { it.second !in left }
                     val added = idsNow.filter { id -> id !in idOfKey.values && order.none { it.second == id } }
-                    repo.setUpNextOrder(order.map { it.second } + added)
+                    val ids = order.map { it.second } + added
+                    fromPc = ids
+                    repo.setUpNextOrder(ids)
                     upKeys = order.map { it.first }
                     upStamp = if (merged == pc.upNext && order.size == resolved.size) pc.upNextUpdatedAt else now
                     upNextTaken = true

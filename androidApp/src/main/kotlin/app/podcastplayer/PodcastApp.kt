@@ -9,6 +9,7 @@ import app.podcastplayer.data.SettingsStore
 import app.podcastplayer.download.Downloads
 import app.podcastplayer.download.SoundWorker
 import app.podcastplayer.export.Exports
+import app.podcastplayer.export.PhoneSync
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -55,6 +56,10 @@ class PodcastApp : Application() {
         // Keep the widgets' Up Next list current while the app is open.
         appScope.launch {
             repository.db.queue().observeIds().distinctUntilChanged().drop(1).collect { PlayerWidgets.requestUpdate(this@PodcastApp) }
+        }
+        // When Up Next changed here, for the sync with the PC: the newer change wins.
+        appScope.launch {
+            repository.db.queue().observeIds().distinctUntilChanged().drop(1).collect { PhoneSync.upNextChanged(this@PodcastApp, it) }
         }
         // Sound and voices for the top of Up Next, at the start and whenever its first episodes change.
         appScope.launch {

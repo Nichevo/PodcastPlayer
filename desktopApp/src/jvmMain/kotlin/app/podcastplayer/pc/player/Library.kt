@@ -115,15 +115,21 @@ class Library(private val file: File = File(AppFiles.dir, "library.json")) {
 
     fun setNowPlaying(key: String?) = change { it.copy(nowPlaying = key) }
 
-    /** Adds to Up Next: at the top (after the playing one) or the end. */
+    /**
+     * Adds to Up Next: at the top (after the playing one, here or on the phone) or the end. A played
+     * episode is there to hear again, so it's unplayed from here on; the phone leaves played ones out.
+     */
     fun addToUpNext(e: SyncEpisode, next: Boolean) = change { d ->
-        val eps = if (d.episodes.containsKey(e.key)) d.episodes else d.episodes + (e.key to e)
+        val now = System.currentTimeMillis()
+        val known = d.episodes[e.key] ?: e
+        val eps = d.episodes + (e.key to if (known.played) known.copy(played = false, positionMs = 0, updatedAt = now) else known)
         val rest = d.upNext - e.key
         val list = if (next) {
-            val at = d.nowPlaying?.let { rest.indexOf(it) + 1 } ?: 0
+            val playing = d.nowPlaying?.takeIf { it in rest } ?: d.phone?.nowPlaying?.takeIf { it == rest.firstOrNull() }
+            val at = playing?.let { rest.indexOf(it) + 1 } ?: 0
             rest.toMutableList().apply { add(at.coerceIn(0, size), e.key) }
         } else rest + e.key
-        d.copy(episodes = eps, upNext = list, upNextUpdatedAt = System.currentTimeMillis())
+        d.copy(episodes = eps, upNext = list, upNextUpdatedAt = now)
     }
 
     fun removeFromUpNext(key: String) = change { d ->
@@ -177,11 +183,12 @@ class Library(private val file: File = File(AppFiles.dir, "library.json")) {
                 eps[r.key] = if (r.key != playing && PlayerSync.toApply(listOf(r)) { mine }.isNotEmpty())
                     meta.copy(positionMs = r.positionMs, played = r.played, updatedAt = r.updatedAt) else meta
             }
-            // The newer list wins, keeping the other side's own adds and removals (PlayerSync.mergeUpNext).
+            // The newer list wins, keeping the other side's own adds, moves and removals (PlayerSync.mergeUpNext).
             val takeUp = PlayerSync.takeUpNext(phone, d.upNextUpdatedAt)
             val phoneUp = phone.upNext.filter { it in eps }
-            val merged = if (takeUp) PlayerSync.mergeUpNext(phoneUp, d.upNext, d.publishedUpNext)
-            else PlayerSync.mergeUpNext(d.upNext, phoneUp, d.phone?.upNext?.filter { it in eps })
+            val phoneBefore = d.phone?.upNext?.filter { it in eps }
+            val merged = if (takeUp) PlayerSync.mergeUpNext(phoneUp, d.upNext, d.publishedUpNext, phoneBefore)
+            else PlayerSync.mergeUpNext(d.upNext, phoneUp, phoneBefore, d.publishedUpNext)
             val upStamp = when {
                 takeUp && merged == phoneUp -> phone.upNextUpdatedAt
                 !takeUp && merged == d.upNext -> d.upNextUpdatedAt
