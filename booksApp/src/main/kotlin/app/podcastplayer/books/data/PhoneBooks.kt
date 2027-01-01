@@ -21,6 +21,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** A book on its way from the PC: how far, or why it waits. */
 data class Coming(val fraction: Float = 0f, val waits: String? = null)
@@ -78,24 +79,30 @@ class PhoneBooks(private val dir: File, private val scope: CoroutineScope, priva
     }
 
     private val turn = Mutex()
+    /** Counts the calls of [fetch]: one that comes while a round is ending gets a round of its own. */
+    private val asked = AtomicInteger()
 
     /** Gets what's missing, one after another. */
     fun fetch() {
+        asked.incrementAndGet()
         scope.launch(Dispatchers.IO) {
-            if (!turn.tryLock()) return@launch
             var got = false
-            try {
-                while (true) {
-                    val id = wanted().firstOrNull { _coming.value[it]?.waits.let { w -> w == null || w == WAITS } } ?: break
-                    val server = store.other.value.server
-                    if (server == null) { _coming.update { c -> c + wanted().associateWith { Coming(waits = WAITS) } }; break }
-                    _coming.update { it + (id to Coming()) }
-                    try { if (load(id, server)) { _have.update { it + id }; over(id); got = true } } catch (e: IOException) {
-                        Log.w("Books", "fetch", e)
-                        _coming.update { if (id in it) it + (id to Coming(waits = (e as? Waits)?.message ?: "The connection to the PC was lost.")) else it }
+            do {
+                if (!turn.tryLock()) break
+                val seen = asked.get()
+                try {
+                    while (true) {
+                        val id = wanted().firstOrNull { _coming.value[it]?.waits.let { w -> w == null || w == WAITS } } ?: break
+                        val server = store.other.value.server
+                        if (server == null) { _coming.update { c -> c + wanted().associateWith { Coming(waits = WAITS) } }; break }
+                        _coming.update { it + (id to Coming()) }
+                        try { if (load(id, server)) { _have.update { it + id }; over(id); got = true } } catch (e: IOException) {
+                            Log.w("Books", "fetch", e)
+                            _coming.update { if (id in it) it + (id to Coming(waits = (e as? Waits)?.message ?: "The connection to the PC was lost.")) else it }
+                        }
                     }
-                }
-            } finally { turn.unlock() }
+                } finally { turn.unlock() }
+            } while (asked.get() != seen)
             // The PC wants to know what's here.
             if (got) onChange()
         }

@@ -52,6 +52,15 @@ class PhoneBooksTest {
         assertEquals(setOf(A), phone().have.value)
     }
 
+    /** The PC's address can come just as the phone has given up looking for it: then it looks again. */
+    @Test fun thePcTurnsUpAsTheLookingEnds() = repeat(100) { round ->
+        box.clear()
+        val p = PhoneBooks(java.io.File(dir, "$round").apply { mkdirs() }, scope)
+        p.get(A)
+        says(ReadingFile(server = server)); p.sync()
+        until { A in p.have.value }
+    }
+
     @Test fun aPdfStaysAPdf() {
         book = "%PDF-1.7 and so on".toByteArray()
         val p = phone()
