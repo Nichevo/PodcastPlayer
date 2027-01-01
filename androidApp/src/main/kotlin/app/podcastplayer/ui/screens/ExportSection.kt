@@ -146,7 +146,7 @@ private fun PcSyncRow(s: ExportSettings, onChange: ((ExportSettings) -> ExportSe
     Text(
         if (!s.pcSync) "Share Up Next, where you're up to and what you've played with PodcastPlayer on your PC. Listening there counts in your stats."
         else if (last == 0L) "Waiting for the first sync."
-        else "Last synced ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(last))}. Syncs when you pause, open the app, and every half hour.",
+        else "Last synced ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(last))}. Syncs within seconds while the app is open, when you pause, and every half hour.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )

@@ -188,22 +188,57 @@ object PlayerSync {
         remote != null && remote.upNextUpdatedAt > localStamp
 
     /**
-     * The newer Up Next ([winner]) with the other device's own changes kept: what it added or
-     * removed since [otherBase] (its list as last seen here). Taking the newer list whole lost an
-     * episode added on one device whenever the other changed its Up Next before the next sync.
-     * Added episodes go after the one they follow on the other device (or first).
+     * When the phone's Up Next changed, for [upNextStamp]: [changedAt] if it was noted since the last
+     * sync, else now. Calling every change "now" made an old one beat what was done on the PC since.
      */
-    fun mergeUpNext(winner: List<String>, other: List<String>, otherBase: List<String>?): List<String> {
+    fun changeTime(changedAt: Long, lastSyncAt: Long, now: Long): Long = if (changedAt in lastSyncAt + 1..now) changedAt else now
+
+    /**
+     * The newer Up Next ([winner]) with the other device's own changes kept: what it added, removed
+     * or moved since [otherBase] (its list as last seen here). Taking the newer list whole lost an
+     * episode added or moved on one device whenever the other changed its Up Next before the next sync.
+     * Added and moved episodes go after the one they follow on the other device (or first).
+     * An episode moved on both stays where the winner has it; [winnerBase] is the winner's earlier list, to tell.
+     */
+    fun mergeUpNext(winner: List<String>, other: List<String>, otherBase: List<String>?, winnerBase: List<String>? = null): List<String> {
         if (otherBase == null || other == otherBase) return winner
         val baseSet = otherBase.toSet()
         val removed = baseSet - other.toSet()
-        val result = winner.filter { it !in removed }.toMutableList()
+        // A device that took over the other's order didn't move anything itself: a move counts only
+        // when the episode is in another place than in both earlier lists.
+        val movedByWinner = winnerBase?.let { b -> moved(b, winner).filterTo(HashSet()) { displaced(it, otherBase, winner) } }.orEmpty()
+        val movedByOther = moved(otherBase, other).filterTo(HashSet()) { it !in movedByWinner && (winnerBase == null || displaced(it, winnerBase, other)) }
+        val result = winner.filter { it !in removed && it !in movedByOther }.toMutableList()
         other.forEachIndexed { i, k ->
-            if (k in baseSet || k in result) return@forEachIndexed
-            val before = (i - 1 downTo 0).map { other[it] }.firstOrNull { it in result }
+            if (k in result || (k in baseSet && !(k in movedByOther && k in winner))) return@forEachIndexed
+            val before = (i - 1 downTo 0).map { other[it] }.firstOrNull { it in result && it !in movedByWinner }
             result.add(before?.let { result.indexOf(it) + 1 } ?: 0, k)
         }
         return result
+    }
+
+    /** The fewest episodes that, put elsewhere, turn the order [from] into [to] (only those in both). */
+    private fun moved(from: List<String>, to: List<String>): Set<String> {
+        val place = from.withIndex().associate { (i, k) -> k to i }
+        val common = to.filter { it in place }
+        // The longest run that kept its order stayed; the rest moved.
+        val length = IntArray(common.size)
+        val previous = IntArray(common.size) { -1 }
+        for (i in common.indices) for (j in 0 until i) {
+            if (place.getValue(common[j]) < place.getValue(common[i]) && length[j] + 1 > length[i]) { length[i] = length[j] + 1; previous[i] = j }
+        }
+        val stayed = HashSet<String>()
+        var at = common.indices.maxByOrNull { length[it] } ?: -1
+        while (at >= 0) { stayed += common[at]; at = previous[at] }
+        return common.toSet() - stayed
+    }
+
+    /** True when [key] comes before or after another episode in [list] that it was on the other side of in [base]. */
+    private fun displaced(key: String, base: List<String>, list: List<String>): Boolean {
+        val place = base.withIndex().associate { (i, k) -> k to i }
+        val was = place[key] ?: return true
+        val now = list.indexOf(key)
+        return list.withIndex().any { (i, k) -> k != key && place[k]?.let { (it < was) != (i < now) } == true }
     }
 
     /** A PC show change the phone can't apply (its feed won't load, say) is tried for this long. */

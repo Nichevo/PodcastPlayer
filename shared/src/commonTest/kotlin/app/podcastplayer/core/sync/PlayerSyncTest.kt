@@ -100,6 +100,45 @@ class PlayerSyncTest {
     }
 
     @Test
+    fun mergeKeepsTheOtherDevicesMoves() {
+        val base = listOf("a", "b", "c", "d")
+        // The PC moved "d" to the top; then the phone's rules added "n" at the end.
+        assertEquals(listOf("d", "a", "b", "c", "n"), PlayerSync.mergeUpNext(base + "n", listOf("d", "a", "b", "c"), base, base))
+        // The PC moved "a" to the end; the phone finished "b".
+        assertEquals(listOf("c", "d", "a"), PlayerSync.mergeUpNext(listOf("a", "c", "d"), listOf("b", "c", "d", "a"), base, base))
+        // Neighbours swapped.
+        assertEquals(listOf("b", "a", "c", "d", "n"), PlayerSync.mergeUpNext(base + "n", listOf("b", "a", "c", "d"), base, base))
+    }
+
+    @Test
+    fun anEpisodeMovedOnBothStaysWhereTheWinnerHasIt() {
+        val base = listOf("a", "b", "c", "d")
+        assertEquals(listOf("d", "a", "b", "c"), PlayerSync.mergeUpNext(listOf("d", "a", "b", "c"), listOf("a", "d", "b", "c"), base, base))
+        // Different ones moved: both moves are kept.
+        assertEquals(listOf("d", "b", "c", "a"), PlayerSync.mergeUpNext(listOf("d", "a", "b", "c"), listOf("b", "c", "d", "a"), base, base))
+    }
+
+    @Test
+    fun anOrderTakenOverIsNoMoveOfItsOwn() {
+        // The phone moved "c" up and published it; the PC took that over. Then the phone moved "c" down again.
+        val published = listOf("c", "a", "b")
+        assertEquals(listOf("a", "b", "c"), PlayerSync.mergeUpNext(listOf("a", "b", "c"), published, listOf("a", "b", "c", "x"), published))
+    }
+
+    @Test
+    fun aRemovedEpisodeDoesNotComeBackThroughAMove() {
+        val base = listOf("a", "b", "c")
+        assertEquals(listOf("a", "b"), PlayerSync.mergeUpNext(listOf("a", "b"), listOf("c", "a", "b"), base, base))
+    }
+
+    @Test
+    fun aChangeKeepsTheTimeItWasMade() {
+        assertEquals(40, PlayerSync.changeTime(40, lastSyncAt = 30, now = 50))
+        assertEquals(50, PlayerSync.changeTime(20, lastSyncAt = 30, now = 50))
+        assertEquals(50, PlayerSync.changeTime(90, lastSyncAt = 30, now = 50))
+    }
+
+    @Test
     fun oneShowChangeThatFailsDoesNotHoldUpTheRest() {
         val bad = PodcastChange("https://example.com/bad", at = 10, subscribe = true)
         val good = PodcastChange("https://example.com/good", autoAdd = true, at = 20)

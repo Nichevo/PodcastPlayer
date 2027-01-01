@@ -8,8 +8,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import app.podcastplayer.export.PhoneSync
 import app.podcastplayer.ui.AppRoot
 import app.podcastplayer.ui.theme.PodcastPlayerTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     /** Text shared into the app (a feed or podcast link), shown on the Add screen. */
@@ -23,6 +28,8 @@ class MainActivity : ComponentActivity() {
         (application as PodcastApp).player.connect()
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
             .launch(Manifest.permission.POST_NOTIFICATIONS)
+        // Up Next and your place follow the PC while the app is on screen.
+        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { PhoneSync.whileOpen(applicationContext) } }
         // Only for a fresh start: the same intent comes again when the activity is rebuilt (theme change, app restored).
         if (savedInstanceState == null) handleIntent(intent)
         setContent {

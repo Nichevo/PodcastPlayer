@@ -228,6 +228,18 @@ class DropboxTarget(private val appKey: String, private val refreshToken: String
         return if (missing) null else text
     }
 
+    /** Names the file's current version, without fetching it; null when it isn't there. */
+    suspend fun version(path: String): String? {
+        var missing = false
+        val text = call(okCodes = setOf(409), onCode = { missing = it == 409 }) { tok ->
+            Request.Builder().url(METADATA)
+                .header("Authorization", "Bearer $tok")
+                .post("{\"path\":${DropboxAuth.jsonString("/$path")}}".toRequestBody(JSON))
+                .build()
+        }
+        return if (missing) null else (Json.parseToJsonElement(text).jsonObject["rev"] as? JsonPrimitive)?.content
+    }
+
     /** Fetches a bigger file into [to]; false when it isn't there. */
     suspend fun download(path: String, to: File): Boolean = withContext(Dispatchers.IO) {
         val req = Request.Builder().url(DOWNLOAD)
@@ -314,6 +326,7 @@ class DropboxTarget(private val appKey: String, private val refreshToken: String
         private val OCTETS = "application/octet-stream".toMediaType()
         private val JSON = "application/json".toMediaType()
         private const val DOWNLOAD = "https://content.dropboxapi.com/2/files/download"
+        private const val METADATA = "https://api.dropboxapi.com/2/files/get_metadata"
         private const val LIST = "https://api.dropboxapi.com/2/files/list_folder"
         private const val LIST_CONTINUE = "https://api.dropboxapi.com/2/files/list_folder/continue"
 

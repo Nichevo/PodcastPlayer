@@ -271,7 +271,8 @@ To share one listening life with the phone, turn on **Sync with the PC player** 
 
 Each episode state and the Up Next list carry the time they last changed on that device; the newer
 one wins. Listening on the PC is copied into the phone's history, so stats include it. The phone
-syncs when playback pauses, when the app opens and every half hour; the PC every minute and a few
+syncs within seconds of a change while the app is on screen, when playback pauses, and every half hour;
+what was added, moved or removed on either side since they last met is kept. The PC syncs every minute and a few
 seconds after a pause or an Up Next change. Either works alone when the other is off.
 
 ### On HomePods
